@@ -302,7 +302,58 @@ class TIAControl:
     # ----- probe ---------------------------------------------------------
 
     def probe_spec(self) -> dict:
-        raise NotImplementedError(_UNVALIDATED)
+        """One-time COM survey for client-side InstrumentSpec.
+
+        Ported from ``themis_server.py`` (the working precedent), with one
+        difference: every field is gathered independently, so a COM surface
+        that only partly matches the Themis still returns everything it can
+        and reports the failures in band. On first contact with the Talos
+        each miss is a finding, and one broken accessor must not cost the
+        rest of the survey.
+        """
+        spec: dict = {}
+        failures: dict[str, str] = {}
+
+        def gather(field, read):
+            try:
+                spec[field] = read()
+            except Exception as exc:  # noqa: BLE001 — a miss is a finding
+                failures[field] = f"{type(exc).__name__}: {exc}"
+
+        gather(
+            "product_family",
+            lambda: int(self._scope.Configuration.ProductFamily),
+        )
+        gather(
+            "condenser_lens_system",
+            lambda: int(self._scope.Configuration.CondenserLensSystem),
+        )
+        gather("stage_holder", lambda: int(self._stage.Holder))
+        gather(
+            "detector_names",
+            lambda: [
+                self._acq.Detectors.Item(i).Info.Name
+                for i in range(self._acq.Detectors.Count)
+            ],
+        )
+        gather(
+            "camera_names",
+            lambda: [
+                self._acq.Cameras.Item(i).Info.Name
+                for i in range(self._acq.Cameras.Count)
+            ],
+        )
+        gather(
+            "eds_dispersions",
+            lambda: [
+                self._xray.DispersionNames[i]
+                for i in range(self._xray.DispersionNames.count)
+            ],
+        )
+
+        if failures:
+            spec["_unavailable"] = failures
+        return spec
 
 
 # --- ZMQ server loop -----------------------------------------------------

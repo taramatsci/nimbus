@@ -1859,7 +1859,13 @@ def test_A3_stage_position_shape():
         if value is not None and not isinstance(value, (int, float))
     ]
     _detail(f"{'axes that are not numeric':28} -> {not_numeric!r}")
-    assert not absent, f"axes missing from the AutoScript stage position: {absent}"
+    # ``b`` alone may be None: measured on the Talos (2026-08-24) with what is
+    # presumably a single-tilt holder, and _get_stage_pos now records an
+    # absent axis as NaN. Any other axis missing is still a real failure.
+    if absent == ["b"]:
+        _detail("b is None — known shape (single-tilt holder / four-axis stage)")
+    else:
+        assert not absent, f"axes missing from the AutoScript stage position: {absent}"
     assert not not_numeric, f"axes that float() will not accept: {not_numeric}"
 
 

@@ -109,19 +109,19 @@ class AutoScriptTransport:
         return {"reply_message": "pinged", "reply_data": None}
 
     def _get_stage_pos(self, message: dict[str, Any]) -> dict[str, Any]:
-        # UNVERIFIED: the attribute path and the (x, y, z, a, b) unit/axis
-        # assumptions are from documentation, not a live SDK — item 3 of the
-        # wiki's autoscript capture list. The reply is shaped exactly like
-        # themis_server.get_stage_pos so the base class parses it unchanged.
+        # Verified on the Talos (survey A3, 2026-08-24): the attribute path is
+        # right and x, y, z, a come back as floats — but ``b`` was ``None``.
+        # An absent axis is recorded as NaN, not 0.0: zero claims a beta tilt
+        # of zero degrees that nothing measured, while NaN says "no such
+        # axis" and surfaces immediately if anything does arithmetic with it.
+        # The reply is shaped exactly like themis_server.get_stage_pos so the
+        # base class parses it unchanged.
         position = self._client.specimen.stage.position
+        axes = (position.x, position.y, position.z, position.a, position.b)
         return {
             "reply_message": "ok",
-            "reply_data": (
-                float(position.x),
-                float(position.y),
-                float(position.z),
-                float(position.a),
-                float(position.b),
+            "reply_data": tuple(
+                float("nan") if value is None else float(value) for value in axes
             ),
         }
 
