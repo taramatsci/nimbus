@@ -63,9 +63,11 @@ class SpectraMicroscope(TFSMicroscopeBase):
     def connect_autoscript(cls, host: str | None = None) -> "SpectraMicroscope":
         """Reach TFS's own AutoScript service directly — no nimbus server runs.
 
-        Scaffold status: only ``ping`` and ``get_stage_pos`` answer today;
-        every other route raises until validated on-scope. Host resolution is
-        the usual contract (``NIMBUS_MICROSCOPE_HOST`` or explicit, never a
-        default).
+        Stage, focus, blanker, HAADF, point EDS and the screen answer over
+        this path; the routes that need a beam position, a running raster or
+        a camera still raise, and STEM magnification raises permanently
+        because AutoScript has no such property (see the module docstring).
+        Host resolution is the usual contract (``NIMBUS_MICROSCOPE_HOST`` or
+        explicit, never a default).
         """
         return cls(AutoScriptTransport(resolve_host(host)))
