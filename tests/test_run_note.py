@@ -126,12 +126,10 @@ def test_every_experiment_accepts_a_note_and_archives_it(runner, tmp_path):
     calls = {
         "single_frame": lambda m, **k: run_single_frame(m, shape=(32, 32), **k),
         "point_eds": lambda m, **k: run_point_eds(
-            m, beam_position_m=(0.0, 0.0), shape=(32, 32), **k
-        ),
+            m, beam_position_m=(0.0, 0.0), shape=(32, 32), **k, eds_dwell=1.0),
         "eds_map": lambda m, **k: run_eds_map(
-            m, scan_shape=(2, 2), haadf_shape=(32, 32), **k
-        ),
-        "particle_loop": lambda m, **k: run_particle_loop(m, shape=(32, 32), **k),
+            m, scan_shape=(2, 2), haadf_shape=(32, 32), **k, eds_dwell=1.0),
+        "particle_loop": lambda m, **k: run_particle_loop(m, shape=(32, 32), **k, eds_dwell=1.0),
         "tilt_series": lambda m, **k: run_tilt_series(
             m,
             tilt_steps_radians=[math.radians(a) for a in (-2, 0, 2)],

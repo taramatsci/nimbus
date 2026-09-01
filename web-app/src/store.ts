@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import { HOLDER, SESSION_TOKEN } from './api';
 import { levelForAge, type StalenessLevel } from './viewport/staleness';
 
@@ -28,6 +28,8 @@ export interface FrameMeta {
   title: string | null;
   info: string | null;
   source: string;
+  origin: string | null;
+  clientRef: string | null;
   /** Companion arrival time, epoch seconds — companion clock, display only. */
   receivedAt: number;
   /**
@@ -119,6 +121,13 @@ export interface Dose {
   beamOn: boolean;
 }
 
+export interface Busy {
+  command: string;
+  cmdId: string | null;
+  expectedS: number | null;
+  since: number | null;
+}
+
 /**
  * Who put a region in the library. One hue each, and never inferred from
  * anything but what the companion recorded at save time.
@@ -160,6 +169,16 @@ export interface RestoreTicket {
 /** Newest last. The companion keeps the same number and replays it on connect. */
 export const COMMAND_RING_CAP = 200;
 
+export type ConsoleTab = 'live' | 'workflows' | 'review';
+
+export type WorkflowKey = 'tilt' | 'point' | 'roi';
+
+export interface DiskStatus {
+  path: string;
+  freeBytes: number;
+  totalBytes: number;
+}
+
 export interface AppState {
   /** browser <-> companion WebSocket */
   connection: 'connecting' | 'open' | 'closed';
@@ -178,6 +197,7 @@ export interface AppState {
   /** probed by the kernel; drives greying, never hiding */
   capabilities: Record<string, boolean>;
   dose: Dose;
+  busy: Busy | null;
   /** a kernel relay is polling for commands */
   kernelAttached: boolean;
   /** ring, newest last, capped at COMMAND_RING_CAP */
@@ -244,6 +264,16 @@ export interface AppState {
    * blocker in its own right and not a benign initial condition.
    */
   canMove: boolean;
+
+  tab: ConsoleTab;
+  /**
+   * One fact on purpose: which workflow is selected AND whether its wizard is
+   * open (null = the hub). Add a second "wizard open" flag and the two will
+   * eventually disagree about what the operator is looking at.
+   */
+  wf: WorkflowKey | null;
+  sampleId: string | null;
+  disk: DiskStatus | null;
 }
 
 const INITIAL: AppState = {
@@ -257,6 +287,7 @@ const INITIAL: AppState = {
   penMine: false,
   capabilities: {},
   dose: { autoStopInSec: null, beamOn: false },
+  busy: null,
   kernelAttached: false,
   commands: [],
   bookmarks: [],
@@ -268,6 +299,10 @@ const INITIAL: AppState = {
   penSyncPending: false,
   canAcquire: false,
   canMove: false,
+  tab: 'live',
+  wf: null,
+  sampleId: null,
+  disk: null,
 };
 
 let state: AppState = INITIAL;
@@ -330,6 +365,38 @@ export function useAppState(): AppState {
   return useSyncExternalStore(store.subscribe, store.get, store.get);
 }
 
+/**
+ * Subscribe to a slice instead of the whole store, so frame ticks only
+ * re-render components that read frames.
+ *
+ * The contract is load-bearing and invisible from the signature: a selector
+ * must return a primitive or a store-stable reference, never a freshly built
+ * object or array — `Object.is` is the only equality used, so a new `{}` per
+ * call re-renders on every store write and quietly undoes the optimisation.
+ * The cache also keys on state identity, so a selector whose behaviour
+ * changes between renders would read a stale value; keep selectors pure.
+ */
+export function useAppSelector<T>(selector: (state: AppState) => T): T {
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+  const cache = useRef<{ state: AppState; value: T } | null>(null);
+
+  const getSnapshot = useCallback((): T => {
+    const current = store.get();
+    const cached = cache.current;
+    if (cached !== null && cached.state === current) return cached.value;
+    const next = selectorRef.current(current);
+    if (cached !== null && Object.is(cached.value, next)) {
+      cache.current = { state: current, value: cached.value };
+      return cached.value;
+    }
+    cache.current = { state: current, value: next };
+    return next;
+  }, []);
+
+  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+}
+
 /* --------------------------------------------------------------- writers --- */
 
 /** Local arrival times (epoch seconds) of the most recent frames, oldest first. */
@@ -347,15 +414,59 @@ function estimateFps(arrivedAt: number): number | null {
   return intervals / span;
 }
 
+/**
+ * The socket's state — and, for anything but `open`, the invalidation that
+ * travels with it.
+ *
+ * Every fact the companion was maintaining for us — who holds the pen, what the
+ * scope can do, whether a kernel is listening, whether the publisher is up — is
+ * unverifiable the moment the socket is not open, and a remembered `true` is far
+ * more dangerous than an admitted unknown: it would leave the controls live for
+ * a tab that may have lost the pen while it was away. So the drop is part of the
+ * transition rather than a second call the caller has to remember: there is no
+ * reachable state in which the connection is not open and the control facts
+ * survive it. `synced` is cleared with them, and the reconnect burst rebuilds
+ * the lot. The last *frame* stays on screen: it is labelled with its own age and
+ * ages into staleness on its own.
+ */
 export function setConnection(connection: AppState['connection']): void {
-  if (connection !== 'open') {
-    // A dropped socket invalidates the rate estimate; the last frame stays
-    // visible and ages normally, but we must not claim a live frame rate.
-    arrivals = [];
-    set({ connection, fps: null });
+  if (connection === 'open') {
+    set({ connection });
     return;
   }
-  set({ connection });
+  penRev = null;
+  penWsSeen = false;
+  // A dropped socket invalidates the rate estimate; the last frame stays
+  // visible and ages normally, but we must not claim a live frame rate.
+  arrivals = [];
+  set({
+    connection,
+    fps: null,
+    publisher: 'unknown',
+    pen: null,
+    penSyncPending: false,
+    synced: false,
+    capabilities: {},
+    dose: { autoStopInSec: null, beamOn: false },
+    busy: null,
+    kernelAttached: false,
+    // Whether the scope is scanning is a fact only the companion can vouch for,
+    // and a remembered `false` would keep telling the operator the beam is
+    // blanked while nothing is watching it.
+    live: null,
+    // We can no longer be told how a restore ended, so stop implying we are
+    // watching one. The bookmark *list* survives — it is persisted data the
+    // companion owns, not control state, and blanking it would only flash an
+    // empty library at the operator on every blip. Whether this companion
+    // *serves* the library does not survive: the answer belongs to the
+    // connection that gave it, the next sync re-probes, and until it answers
+    // "we have not asked" is the honest value.
+    restoring: {},
+    bookmarksSupported: null,
+    // Disk space is the companion's fact; a remembered value would count down
+    // confidence we no longer have.
+    disk: null,
+  });
 }
 
 export function setPublisher(publisher: AppState['publisher']): void {
@@ -385,19 +496,52 @@ export function setStage(stage: Stage, ts: number): void {
  * when the *level* changes, so it samples slower and emits nothing while the
  * level holds. Otherwise every panel in the app would re-render four times a
  * second for a value that changes twice a minute.
+ *
+ * It runs whenever there is a frame to age, and stops when there is not —
+ * rather than for the lifetime of the module, which in tests and hot reloads is
+ * a timer outliving the page it was started for. Deliberately *not* also gated
+ * on having subscribers: a consumer reads its snapshot before it subscribes, so
+ * a ticker that waited for the first listener would hand that first render the
+ * level it had frozen at. The level this samples gates movement, and 4 Hz on an
+ * open console is not a price worth paying to be briefly wrong about it.
  */
 const STALENESS_TICK_MS = 250;
 let stalenessTimer: ReturnType<typeof setInterval> | null = null;
 
+function stalenessTickerWanted(): boolean {
+  return state.frame !== null;
+}
+
+function tickStaleness(): void {
+  const frame = state.frame;
+  if (!frame) return;
+  const age = Math.max(0, Date.now() / 1000 - frame.meta.localArrivedAt);
+  const level = levelForAge(age);
+  if (level !== state.staleness) set({ staleness: level });
+}
+
+function stopStalenessTicker(): void {
+  if (stalenessTimer === null) return;
+  clearInterval(stalenessTimer);
+  stalenessTimer = null;
+}
+
 function startStalenessTicker(): void {
-  if (stalenessTimer !== null) return;
+  if (stalenessTimer !== null || !stalenessTickerWanted()) return;
+  tickStaleness();
   stalenessTimer = setInterval(() => {
-    const frame = state.frame;
-    if (!frame) return;
-    const age = Math.max(0, Date.now() / 1000 - frame.meta.localArrivedAt);
-    const level = levelForAge(age);
-    if (level !== state.staleness) set({ staleness: level });
+    if (!stalenessTickerWanted()) {
+      stopStalenessTicker();
+      return;
+    }
+    tickStaleness();
   }, STALENESS_TICK_MS);
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    stopStalenessTicker();
+  });
 }
 
 /* ------------------------------------------------------- command relay --- */
@@ -420,7 +564,13 @@ let penWsSeen = false;
 
 function applyPen(pen: Pen | null, rev: number | undefined): void {
   if (rev !== undefined) penRev = rev;
-  set({ pen, penSyncPending: false });
+  // The rev can arrive on the envelope while the pen dict itself omits it
+  // (older companions, and some release paths). The break-glass dialog pins
+  // `pen.rev` as its consent premise, so the stored pen must carry whichever
+  // rev was actually applied — otherwise a release/reclaim by the same holder
+  // would leave a stale premise open.
+  const stamped = pen !== null && rev !== undefined && pen.rev !== rev ? { ...pen, rev } : pen;
+  set({ pen: stamped, penSyncPending: false });
 }
 
 /** A broadcast. Authoritative unless a newer rev has already been applied. */
@@ -440,40 +590,6 @@ export function applyPenFromRest(pen: Pen | null, rev?: number): void {
   applyPen(pen, rev);
 }
 
-/**
- * The socket dropped.
- *
- * Every fact the companion was maintaining for us — who holds the pen, what the
- * scope can do, whether a kernel is listening — is now unverifiable, and a
- * remembered `true` is far more dangerous than an admitted unknown: it would
- * leave the controls live for a tab that may have lost the pen while it was
- * away. Drop the lot, clear `synced`, and let the reconnect burst rebuild it.
- * The last *frame* stays on screen: it is labelled with its own age and ages
- * into staleness on its own.
- */
-export function resetForDisconnect(): void {
-  penRev = null;
-  penWsSeen = false;
-  set({
-    pen: null,
-    penSyncPending: false,
-    synced: false,
-    capabilities: {},
-    dose: { autoStopInSec: null, beamOn: false },
-    kernelAttached: false,
-    // Whether the scope is scanning is a fact only the companion can vouch for,
-    // and a remembered `false` would keep telling the operator the beam is
-    // blanked while nothing is watching it.
-    live: null,
-    // We can no longer be told how a restore ended, so stop implying we are
-    // watching one. The bookmark *list* survives — it is persisted data the
-    // companion owns, not control state, and blanking it would only flash an
-    // empty library at the operator on every blip. `bookmarksSupported` is
-    // re-probed after the next sync, in case the companion came back newer.
-    restoring: {},
-  });
-}
-
 /** We know a transition happened; we cannot say what it produced. */
 export function markPenSyncPending(): void {
   set({ penSyncPending: true });
@@ -491,8 +607,47 @@ export function setDose(dose: Dose): void {
   set({ dose });
 }
 
+export function setBusy(busy: Busy | null): void {
+  set({ busy });
+}
+
 export function setKernelAttached(attached: boolean): void {
   set({ kernelAttached: attached });
+}
+
+export function setTab(tab: ConsoleTab): void {
+  if (tab === state.tab) return;
+  set({ tab });
+}
+
+export function setWorkflow(wf: WorkflowKey | null): void {
+  if (wf === state.wf) return;
+  set({ wf });
+}
+
+export function openWorkflow(wf: WorkflowKey): void {
+  set({ wf, tab: 'workflows' });
+}
+
+export function setSampleId(sampleId: string | null): void {
+  const next = sampleId === null ? null : sampleId.trim() || null;
+  if (next === state.sampleId) return;
+  set({ sampleId: next });
+}
+
+export function setDisk(disk: DiskStatus | null): void {
+  const prev = state.disk;
+  if (
+    disk === prev ||
+    (disk !== null &&
+      prev !== null &&
+      disk.path === prev.path &&
+      disk.freeBytes === prev.freeBytes &&
+      disk.totalBytes === prev.totalBytes)
+  ) {
+    return;
+  }
+  set({ disk });
 }
 
 /**
@@ -535,7 +690,7 @@ export function markRestore(bookmarkId: string, clientRef: string): void {
   // our own POST has returned. If the log already has a terminal row for this
   // ref there is nothing left to wait for, and marking would strand the ring.
   const settled = state.commands.some(
-    (r) => r.clientRef === clientRef && RANK[r.status] === 2,
+    (r) => r.clientRef === clientRef && isTerminal(r.status),
   );
   if (settled) return;
 
@@ -575,6 +730,18 @@ function clearRestoreByRef(clientRef: string): void {
  * burst. A `queued` arriving after `done` must not un-finish a command in the
  * audit trail — a log that walks backwards is worse than no log, because the
  * operator reads it to find out what actually happened.
+ *
+ * The three terminal answers share a rank because none of them precedes
+ * another: ordering *between* them is not a rank question at all, it is a
+ * first-one-wins question, and `upsertCommand` settles it there. Ranking them
+ * against each other would only pick a different arbitrary winner; refusing to
+ * rewrite an outcome we have already shown the operator is the honest rule, and
+ * it is stable however the network reorders the rows.
+ *
+ * First-one-wins is a rule about *reported* outcomes, so it binds only rows the
+ * companion sent. A synthetic row is this tab's own guess at an outcome it was
+ * never told — "outcome unknown" written when a POST came back empty — and the
+ * server's answer is the fact that guess was standing in for. It always wins.
  */
 const RANK: Record<CommandStatus, number> = {
   queued: 0,
@@ -583,6 +750,12 @@ const RANK: Record<CommandStatus, number> = {
   rejected: 2,
   error: 2,
 };
+
+const TERMINAL_RANK = 2;
+
+function isTerminal(status: CommandStatus): boolean {
+  return RANK[status] === TERMINAL_RANK;
+}
 
 /**
  * Ids evicted from the ring, so a late transition for one of them is dropped
@@ -635,6 +808,8 @@ export function upsertCommand(row: CommandRow): void {
   if (at >= 0) {
     const prev = commands[at];
     if (RANK[row.status] < RANK[prev.status]) return; // never regress
+    // First reported outcome wins; a synthetic one is not a reported outcome.
+    if (row.status !== prev.status && isTerminal(prev.status) && !isLocal(prev)) return;
     // Merge rather than replace: a transition that omits `ms` or `reason` must
     // not erase what an earlier one told us.
     commands[at] = { ...prev, ...row };
@@ -651,7 +826,7 @@ export function upsertCommand(row: CommandRow): void {
   // A restore stops being "in progress" the moment the log has an outcome for
   // it — done, rejected or the local "outcome unknown" row alike. The audit
   // trail, not the card, is where the operator reads *which* of those it was.
-  if (row.clientRef && RANK[row.status] === 2) clearRestoreByRef(row.clientRef);
+  if (row.clientRef && isTerminal(row.status)) clearRestoreByRef(row.clientRef);
 }
 
 /**
@@ -663,7 +838,7 @@ export function upsertCommand(row: CommandRow): void {
  * copy of the truth that could disagree with the log the operator is reading.
  */
 export function commandSettled(clientRef: string): boolean {
-  return state.commands.some((r) => r.clientRef === clientRef && RANK[r.status] === 2);
+  return state.commands.some((r) => r.clientRef === clientRef && isTerminal(r.status));
 }
 
 /** Never collides, even across tabs sharing nothing but a clock. */

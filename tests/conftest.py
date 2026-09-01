@@ -17,6 +17,27 @@ from nimbus.runs.storage import DATA_ROOT_ENV_VAR
 
 
 @pytest.fixture(autouse=True)
+def _no_session(tmp_path_factory, monkeypatch):
+    """No test inherits whoever is logged in on this machine.
+
+    ``nimbus login`` writes ``~/.nimbus/session.json``, and the operator and
+    the data folder are both resolved from it. That is the intent in
+    production — a session should affect later commands — but it means a
+    developer who is logged in would otherwise see every layout test fail,
+    with runs landing in their own folder. Isolated here rather than in each
+    test, for the same reason the data root is.
+    """
+    from nimbus.metadata import operator
+
+    monkeypatch.setattr(
+        operator,
+        "SESSION_PATH",
+        tmp_path_factory.mktemp("nimbus-session") / "session.json",
+    )
+    operator.reset_warning_state()
+
+
+@pytest.fixture(autouse=True)
 def _data_root(tmp_path_factory, monkeypatch):
     root = tmp_path_factory.mktemp("nimbus-data")
     monkeypatch.setenv(DATA_ROOT_ENV_VAR, str(root))

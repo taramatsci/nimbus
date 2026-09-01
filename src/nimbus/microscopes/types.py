@@ -38,11 +38,30 @@ class HAADFFrame:
 
 @dataclass(slots=True)
 class EDSSpectrum:
-    """Single EDS spectrum."""
+    """Single EDS spectrum, and where on the specimen it was taken."""
 
     counts: np.ndarray
     dispersion_ev: float
     offset_ev: float
+
+    #: The survey the beam was positioned within, where the mechanism takes
+    #: one. On JEOL the external controller acquires it as part of the same
+    #: sequence and FEMTUS positions inside it, so it is the only frame the
+    #: spectrum can honestly be registered to.
+    haadf: "HAADFFrame | None" = None
+
+    #: Where the beam sat, as ``(row, col)`` in pixels of ``haadf.image`` **as
+    #: stored**, rotation already applied.
+    #:
+    #: A spectrum without this records what was measured but not where, and
+    #: the survey beside it is then only a picture of the neighbourhood. The
+    #: same gap ``EDSMap.region_px`` closes for a spectrum image.
+    point_px: tuple[int, int] | None = None
+
+    #: The position as it was actually sent, a fraction of the scan field in
+    #: ``[-1, 1]``. Kept beside the pixel because it is what the instrument
+    #: was given; the pixel is derived from it for display.
+    beam_fraction: tuple[float, float] | None = None
 
 
 @dataclass(slots=True)
@@ -61,6 +80,38 @@ class EDSMap:
     haadf: HAADFFrame
     beam_positions_m: np.ndarray  # (rows, cols, 2)
     scan_shape: tuple[int, int]  # (rows, cols)
+
+    #: Where the map sits in its own survey: ``(left, top, width, height)`` in
+    #: pixels of ``haadf.image`` **as returned**, rotation already applied.
+    #:
+    #: This is what lets a map be drawn as a box on its survey. Without it a
+    #: spectrum image records what was collected but not where, which no
+    #: amount of later processing can recover — the survey and the cube are
+    #: both intact and the relationship between them is simply gone.
+    #:
+    #: ``None`` where the mechanism does not report one: the software-rastered
+    #: path knows its positions in metres instead (``beam_positions_m``), and
+    #: on JEOL the reverse is true.
+    region_px: tuple[int, int, int, int] | None = None
+
+
+@dataclass(slots=True)
+class EDSMapBand:
+    """One row band of an :class:`EDSMap`, acquired on its own.
+
+    ``cube`` and ``beam_positions_m`` cover rows ``row_start`` (inclusive) to
+    ``row_end`` (exclusive) of the map's grid; the caller stitches them.
+    ``haadf`` is the companion survey when this band asked for one — only the
+    first band of a map needs to, the rest describe the same field.
+    """
+
+    cube: np.ndarray  # (row_end - row_start, cols, channels)
+    dispersion_ev: float
+    offset_ev: float
+    beam_positions_m: np.ndarray  # (row_end - row_start, cols, 2)
+    row_start: int
+    row_end: int
+    haadf: HAADFFrame | None = None
 
 
 @dataclass(slots=True)

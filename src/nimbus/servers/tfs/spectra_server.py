@@ -848,6 +848,26 @@ class TIAControl:
         self._acq_manager.unlinkAllSignals()
         return cube, dispersion, haadf_image, calX, unit_name, beam_positions
 
+    # ----- drift compensation (option (b) scope experiment) ---------------
+
+    def set_drift_rate(self, x, y):
+        """``ScanningServer.SetDriftRate`` — units and effect UNVALIDATED.
+
+        TIA lists the members and documents no semantics: whether the rate
+        applies to spot-mode ``AcquireSet`` positions (which is what an EDS map
+        is made of), and in what units, is exactly what the next scope session
+        is meant to settle. Ported whole from the Themis — the Talos survey
+        found the same ``ScanningServer`` — and unvalidated on both.
+        """
+        self._scan.SetDriftRate(float(x), float(y))
+        return self.get_drift_rate()
+
+    def get_drift_rate(self):
+        try:
+            return (float(self._scan.DriftRateX), float(self._scan.DriftRateY))
+        except Exception:
+            return None
+
     # ----- ED (electron diffraction) -------------------------------------
 
     def acquire_point_ed_without_window(
@@ -948,6 +968,7 @@ _READ_ONLY = frozenset(
         "get_instrument_state",
         "get_beam_blank",
         "get_stem_magnification",
+        "get_drift_rate",
         "probe_spec",
         "lock_status",
     }
@@ -1008,6 +1029,11 @@ def _dispatch(microscope: TIAControl, msg: dict, lock=None) -> dict:
             msg["spotnumber"],
         )
         return {"reply_message": "ok", "reply_data": data}
+    elif instruction == "set_drift_rate":
+        data = microscope.set_drift_rate(msg["x"], msg["y"])
+        return {"reply_message": "ok", "reply_data": data}
+    elif instruction == "get_drift_rate":
+        return {"reply_message": "ok", "reply_data": microscope.get_drift_rate()}
     elif instruction == "point_ed_without_window":
         data = microscope.acquire_point_ed_without_window(
             msg["ExposureTime"],

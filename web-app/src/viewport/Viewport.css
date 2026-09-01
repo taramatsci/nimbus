@@ -1,47 +1,57 @@
 .vp {
-  --ui: var(--font-ui, "Plus Jakarta Sans", system-ui, sans-serif);
-  --mono: var(--font-mono, "JetBrains Mono", ui-monospace, SFMono-Regular, monospace);
-
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  background: var(--viewport);
   overflow: hidden;
 }
 
-/* ---------------------------------------------------------------- header */
+/* ------------------------------------------------------------- tab strip */
 
-.vp-head {
+.vp-tabs {
   flex: 0 0 auto;
-  height: 34px;
+  height: var(--viewport-tabs-h);
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 10px;
-  background: var(--surface-2);
+  gap: var(--space-lg);
+  padding: 0 var(--space-2xl);
+  background: var(--viewport-bar);
   border-bottom: 1px solid var(--border);
 }
 
-.vp-detector {
-  font-family: var(--mono);
-  font-weight: 700;
-  font-size: 11px;
-  letter-spacing: 0.02em;
-  color: var(--ink);
+.vp-tabs__group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
 }
 
-.vp-context {
-  font-family: var(--ui);
-  font-weight: 400;
-  font-size: 11px;
-  color: var(--ink-3);
+.vp-tab {
+  display: flex;
+  align-items: center;
+  height: var(--h-26);
+  padding: 0 var(--space-lg);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: none;
+  font-family: inherit;
+  font-size: var(--fs-base);
+  font-weight: var(--fw-medium);
+  color: var(--text-muted);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.vp-tab:hover:not([aria-selected='true']) {
+  background: var(--surface-hover-2);
+  color: var(--text);
+}
+
+.vp-tab[aria-selected='true'] {
+  background: var(--surface-tab);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
 }
 
 .vp-spacer {
@@ -51,62 +61,53 @@
 .vp-agechip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 99px;
-  font-family: var(--mono);
-  font-weight: 600;
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
+  gap: var(--space-xs);
+  height: var(--h-26);
+  padding: 0 var(--space-lg);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
   white-space: nowrap;
 }
 
-.vp-agechip[data-level="fresh"] {
-  color: var(--fresh);
-  background: oklch(0.30 0.05 158);
-  border: 1px solid oklch(0.42 0.07 158);
+.vp-agechip[data-level='fresh'] {
+  color: var(--green-text);
+  background: var(--green-fill);
+  border-color: var(--green-line);
 }
 
-.vp-agechip[data-level="aging"] {
-  color: var(--aging);
-  background: oklch(0.30 0.05 70);
-  border: 1px solid oklch(0.44 0.08 70);
+.vp-agechip[data-level='aging'] {
+  color: var(--amber-text);
+  background: var(--amber-fill);
+  border-color: var(--amber-line);
 }
 
-.vp-agechip[data-level="stale"] {
-  color: var(--stale);
-  background: oklch(0.30 0.06 25);
-  border: 1px solid oklch(0.44 0.09 25);
+.vp-agechip[data-level='stale'] {
+  color: var(--danger-text);
+  background: var(--danger-fill);
+  border-color: var(--danger-line);
 }
 
 /* Paused: the frame is old on purpose, so the chip states it in the quiet ink
    the rest of the header uses. No warning hue, no creeping dot — an alarm the
    operator caused themselves is an alarm they learn to ignore. */
-.vp-agechip[data-level="paused"] {
-  color: var(--ink-3);
-  background: var(--surface-3);
-  border: 1px solid var(--border-2);
+.vp-agechip[data-level='paused'] {
+  color: var(--text-muted);
+  background: var(--inset);
+  border-color: var(--border);
 }
 
 .vp-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 99px;
+  width: var(--dot);
+  height: var(--dot);
+  border-radius: var(--radius-round);
   background: currentColor;
   flex: 0 0 auto;
 }
 
-.vp-agechip[data-level="aging"] .vp-dot {
-  animation: vp-creep 1.4s ease-in-out infinite;
-}
-
-@keyframes vp-creep {
-  0%, 100% { opacity: 0.45; }
-  50% { opacity: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .vp-agechip[data-level="aging"] .vp-dot { animation: none; }
+.vp-agechip[data-level='aging'] .vp-dot {
+  animation: creep 1.4s ease-in-out infinite;
 }
 
 /* ------------------------------------------------------------- live chip */
@@ -115,61 +116,23 @@
    answer to "what is the microscope doing right now" — but this one is a
    control, so it carries a hover, a focus ring and a disabled state. */
 .vp-livechip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 99px;
-  font-family: var(--mono);
-  font-weight: 700;
-  font-size: 10.5px;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-  cursor: pointer;
   flex: 0 0 auto;
+  font-family: inherit;
+  cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-/* Filled, because live scanning is the state with the beam on the sample and it
-   should be the loudest thing in the header. */
-.vp-livechip[data-state="live"] {
-  color: oklch(0.16 0.02 285);
-  background: var(--fresh);
-  border: 1px solid oklch(0.66 0.11 158);
+.vp-livechip[data-state='live']:hover:not(:disabled) {
+  background: var(--green-fill-toast);
 }
 
-.vp-livechip[data-state="live"]:hover:not(:disabled) {
-  background: oklch(0.80 0.10 158);
-}
-
-.vp-livechip[data-state="live"] .vp-dot {
-  animation: vp-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes vp-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.35; transform: scale(0.72); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .vp-livechip[data-state="live"] .vp-dot { animation: none; }
-}
-
-/* Paused wears the aging tint: nothing is wrong, but the view has stopped
-   tracking the scope and that is worth a glance. */
-.vp-livechip[data-state="paused"] {
-  color: var(--aging);
-  background: oklch(0.30 0.05 70);
-  border: 1px solid oklch(0.44 0.08 70);
-}
-
-.vp-livechip[data-state="paused"]:hover:not(:disabled) {
-  background: oklch(0.34 0.06 70);
+.vp-livechip[data-state='paused']:hover:not(:disabled) {
+  background: var(--amber-hover);
 }
 
 /* In flight. The companion has to stop or start a scan loop before anything
    here changes, so the chip says it is working rather than looking dead. */
-.vp-livechip[data-pending="true"] {
+.vp-livechip[data-pending='true'] {
   animation: creep 1.2s ease-in-out infinite;
 }
 
@@ -179,11 +142,8 @@
 }
 
 .vp-frameid {
-  font-family: var(--mono);
-  font-weight: 400;
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-4);
+  font-size: var(--fs-sm);
+  color: var(--text-5);
   white-space: nowrap;
 }
 
@@ -195,10 +155,16 @@
   min-height: 0;
   display: grid;
   place-items: center;
-  background: var(--void);
+  background: var(--viewport);
   overflow: hidden;
   touch-action: none;
   container-type: size;
+}
+
+.vp-stage--flat {
+  touch-action: auto;
+  container-type: normal;
+  padding: var(--space-5xl);
 }
 
 /* The image is letterboxed at the detector's own aspect ratio (--vp-aspect,
@@ -233,7 +199,7 @@
   height: 100%;
 }
 
-.vp-canvas[data-pixelated="true"] {
+.vp-canvas[data-pixelated='true'] {
   image-rendering: pixelated;
 }
 
@@ -250,11 +216,11 @@
   pointer-events: none;
 }
 
-.vp-pan[data-level="aging"] {
+.vp-pan[data-level='aging'] {
   filter: saturate(0.9);
 }
 
-.vp-pan[data-level="stale"] {
+.vp-pan[data-level='stale'] {
   filter: grayscale(1) brightness(0.52) contrast(0.9);
 }
 
@@ -265,38 +231,46 @@
   pointer-events: none;
 }
 
-.vp-ring[data-level="fresh"] {
-  box-shadow: inset 0 0 0 2px oklch(0.74 0.10 158 / 0.55);
+.vp-ring[data-level='fresh'] {
+  box-shadow: inset 0 0 0 2px oklch(0.74 0.16 148 / 0.55);
 }
 
-.vp-ring[data-level="aging"] {
-  box-shadow: inset 0 0 0 2px oklch(0.78 0.12 70 / 0.8);
+.vp-ring[data-level='aging'] {
+  box-shadow: inset 0 0 0 2px oklch(0.72 0.13 70 / 0.8);
 }
 
-.vp-ring[data-level="stale"] {
-  box-shadow: inset 0 0 0 2px var(--stale);
+.vp-ring[data-level='stale'] {
+  box-shadow: inset 0 0 0 2px var(--danger);
 }
 
 /* Paused gets a neutral ring rather than the fresh one: the image is not
    current, it is just not unexpectedly old. Note there is deliberately no
    `.vp-pan[data-level="paused"]` filter — a paused frame is shown exactly as it
    was acquired, because it is still the frame the operator chose to work from. */
-.vp-ring[data-level="paused"] {
-  box-shadow: inset 0 0 0 2px oklch(0.48 0.012 285 / 0.85);
+.vp-ring[data-level='paused'] {
+  box-shadow: inset 0 0 0 2px oklch(0.48 0.012 246 / 0.85);
 }
 
 .vp-grab {
   cursor: grab;
 }
 
-.vp-grab[data-dragging="true"] {
+.vp-grab[data-dragging='true'] {
   cursor: grabbing;
 }
 
 /* Segment mode: the cursor says "this click places a point", because in this
    mode it no longer drags. */
-.vp-grab[data-segment="true"],
-.vp-grab[data-segment="true"][data-dragging="true"] {
+.vp-grab[data-segment='true'],
+.vp-grab[data-segment='true'][data-dragging='true'],
+.vp-grab[data-eds='point'],
+.vp-grab[data-eds='map'],
+.vp-grab[data-eds='points'],
+.vp-grab[data-eds='roi'],
+.vp-grab[data-eds='point'][data-dragging='true'],
+.vp-grab[data-eds='map'][data-dragging='true'],
+.vp-grab[data-eds='points'][data-dragging='true'],
+.vp-grab[data-eds='roi'][data-dragging='true'] {
   cursor: crosshair;
 }
 
@@ -305,27 +279,28 @@
 .vp-seg {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-xs);
   flex: 0 0 auto;
 }
 
 .vp-seg-btn {
-  font-family: var(--ui);
-  font-weight: 600;
-  font-size: 10px;
-  color: var(--ink-3);
-  background: var(--surface-3);
-  border: 1px solid var(--border-2);
-  border-radius: 6px;
-  padding: 2px 7px;
+  font-family: inherit;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  background: var(--inset);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  height: var(--h-26);
+  padding: 0 var(--space-md);
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .vp-seg-btn:hover:not(:disabled) {
-  background: var(--border);
-  color: var(--ink);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .vp-seg-btn:disabled {
@@ -334,7 +309,7 @@
 }
 
 /* The fourth hue again — provisional, see roi.css. */
-.vp-seg-btn[aria-pressed="true"] {
+.vp-seg-btn[aria-pressed='true'] {
   color: oklch(0.16 0.02 285);
   background: oklch(0.72 0.12 200);
   border-color: oklch(0.62 0.12 200);
@@ -342,28 +317,23 @@
 
 /* Inference is 50–300 ms warm and a couple of seconds cold, which is long
    enough that a button which just sat there would read as a dead click. */
-.vp-seg-run[data-running="true"] {
-  color: var(--aging);
-  border-color: oklch(0.44 0.08 70);
+.vp-seg-run[data-running='true'] {
+  color: var(--amber-text);
+  border-color: var(--amber-line);
   animation: creep 1.2s ease-in-out infinite;
 }
 
 .vp-seg-count {
-  font-family: var(--mono);
-  font-weight: 500;
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-4);
+  font-size: var(--fs-xs);
+  color: var(--text-6);
   white-space: nowrap;
 }
 
 .vp-seg-note {
-  font-family: var(--ui);
-  font-weight: 500;
-  font-size: 10px;
-  color: var(--aging);
+  font-size: var(--fs-xs);
+  color: var(--amber-text);
   white-space: nowrap;
-  max-width: 260px;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -373,112 +343,152 @@
 .vp-overlay {
   position: absolute;
   pointer-events: none;
-  font-family: var(--mono);
   font-variant-numeric: tabular-nums;
-  text-shadow: 0 1px 4px #000;
 }
 
 .vp-tl {
-  top: 10px;
-  left: 12px;
+  top: var(--space-2xl);
+  left: var(--space-4xl);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--space-2xs);
 }
 
-.vp-magline {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.vp-mag {
-  font-weight: 700;
-  font-size: 12px;
-  color: oklch(0.97 0 0);
-}
-
-.vp-unconf {
-  font-family: var(--ui);
-  font-weight: 700;
-  font-size: 9px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--aging);
-  background: oklch(0.20 0.012 285 / 0.78);
-  border-radius: 5px;
-  padding: 2px 5px;
-  text-shadow: none;
-}
-
-.vp-nomag {
-  font-weight: 500;
-  font-size: 11px;
-  color: var(--ink-4);
+.vp-watermark {
+  font-size: var(--fs-title);
+  font-weight: var(--fw-semibold);
+  color: var(--on-image);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
 }
 
 .vp-sub {
-  font-weight: 500;
-  font-size: 10.5px;
-  color: oklch(0.85 0 0);
+  font-size: var(--fs-micro);
+  color: var(--on-image-muted);
+  text-shadow: var(--shadow-on-image);
 }
 
 .vp-stageline {
-  font-weight: 500;
-  font-size: 10.5px;
-  color: oklch(0.80 0 0);
-  letter-spacing: 0.01em;
+  font-size: var(--fs-micro);
+  color: var(--on-image-muted);
+  text-shadow: var(--shadow-on-image);
 }
 
 .vp-bl {
-  left: 12px;
-  bottom: 12px;
+  left: var(--space-4xl);
+  bottom: var(--space-4xl);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-xs);
   align-items: flex-start;
 }
 
 .vp-bar {
-  height: 3px;
-  background: oklch(0.97 0 0);
-  border-radius: 1px;
+  height: 6px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
 }
 
 .vp-barlabel {
-  font-weight: 600;
-  font-size: 10.5px;
-  color: oklch(0.97 0 0);
+  font-size: var(--fs-mono-md);
+  color: #fff;
+  text-shadow: var(--shadow-on-image);
 }
 
 .vp-br {
-  right: 12px;
-  bottom: 12px;
-  font-weight: 500;
-  font-size: 10px;
-  color: var(--ink-4);
-  background: oklch(0.20 0.012 285 / 0.78);
-  border-radius: 5px;
-  padding: 3px 7px;
-  text-shadow: none;
+  right: var(--space-4xl);
+  bottom: var(--space-4xl);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-sm);
+}
+
+.vp-zoom {
+  font-size: var(--fs-micro);
+  color: var(--on-image-muted);
+  background: var(--scrim-pill);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2xs) var(--space-sm);
+}
+
+.vp-readout {
+  display: flex;
+  gap: var(--space-5xl);
+  padding: var(--space-md) var(--space-2xl);
+  border-radius: var(--radius-control-lg);
+  background: var(--scrim);
+  border: 1px solid var(--hairline-light);
+}
+
+.vp-readout__label {
+  font-size: var(--fs-micro);
+  letter-spacing: var(--ls-cap-2);
+  color: var(--on-image-muted);
+}
+
+.vp-readout__value {
+  font-size: var(--fs-mono-2xl);
+  color: var(--text);
+  margin-top: var(--space-2xs);
+}
+
+.vp-unconf {
+  display: inline-block;
+  margin-top: var(--space-2xs);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-cap);
+  text-transform: uppercase;
+  color: var(--amber-text);
+}
+
+.vp-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 80px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 2;
 }
 
 /* --------------------------------------------------------- warning states */
 
+.vp-blank {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: var(--scrim-blank);
+}
+
+.vp-blank__card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+  padding: var(--space-lg) var(--space-3xl);
+  border-radius: var(--radius-card);
+  background: var(--scrim-heavy);
+  border: 1px solid var(--amber-line-2);
+  font-size: var(--fs-xl);
+  color: var(--amber-text-2);
+}
+
 .vp-aging-badge {
   position: absolute;
-  top: 10px;
+  top: var(--space-md);
   left: 50%;
   transform: translateX(-50%);
   pointer-events: none;
-  font-family: var(--ui);
   font-weight: 800;
-  font-size: 12px;
-  letter-spacing: 0.14em;
-  color: var(--aging);
-  background: oklch(0.20 0.012 285 / 0.78);
-  border-radius: 7px;
-  padding: 6px 12px;
+  font-size: var(--fs-xs);
+  letter-spacing: var(--ls-cap-3);
+  color: var(--amber-text);
+  background: var(--scrim-pill-2);
+  border-radius: var(--radius-control);
+  padding: var(--space-xs) var(--space-lg);
   white-space: nowrap;
 }
 
@@ -488,32 +498,29 @@
   right: 0;
   top: 50%;
   transform: translateY(-50%);
-  height: 44px;
+  height: var(--h-44);
   z-index: 3;
   pointer-events: none;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 14px;
+  gap: var(--space-lg);
+  padding: 0 var(--space-xl);
   background: oklch(0.35 0.10 25 / 0.92);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
 }
 
 .vp-stale-word {
-  font-family: var(--ui);
   font-weight: 800;
-  font-size: 12px;
-  letter-spacing: 0.14em;
+  font-size: var(--fs-xs);
+  letter-spacing: var(--ls-cap-3);
   color: oklch(0.97 0 0);
   flex: 0 0 auto;
 }
 
 .vp-stale-text {
-  font-family: var(--ui);
-  font-weight: 400;
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: var(--fs-label);
+  line-height: var(--lh-body);
   color: oklch(0.93 0.01 25);
   text-wrap: pretty;
   flex: 1 1 auto;
@@ -521,20 +528,94 @@
 }
 
 .vp-stale-text code {
-  font-family: var(--mono);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums;
   color: oklch(0.97 0 0);
 }
 
 .vp-stale-id {
-  font-family: var(--mono);
-  font-weight: 500;
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-xs);
   color: oklch(0.90 0.01 25);
   flex: 0 0 auto;
   white-space: nowrap;
+}
+
+/* ------------------------------------------------------- spectrum surface */
+
+.vp-spectrum {
+  width: 100%;
+  max-width: 900px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.vp-spectrum__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-lg);
+}
+
+.vp-spectrum__title {
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.vp-spectrum__spacer {
+  flex: 1 1 auto;
+}
+
+.vp-spectrum__meta {
+  font-size: var(--fs-xs);
+  color: var(--text-6);
+}
+
+.vp-spectrum__foot {
+  font-size: var(--fs-xs);
+  color: var(--text-8);
+}
+
+.vp-chart {
+  position: relative;
+  height: 320px;
+  border-radius: var(--radius-control-lg);
+  background: var(--well);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.vp-chart__svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.vp-chart__axis {
+  position: absolute;
+  font-size: var(--fs-micro);
+  color: var(--text-8);
+}
+
+.vp-chart__axis.is-peak {
+  top: var(--space-xs);
+  left: var(--space-sm);
+}
+
+.vp-chart__axis.is-start {
+  bottom: var(--space-xs);
+  left: var(--space-sm);
+}
+
+.vp-chart__axis.is-mid {
+  bottom: var(--space-xs);
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.vp-chart__axis.is-end {
+  bottom: var(--space-xs);
+  right: var(--space-sm);
 }
 
 /* ------------------------------------------------------------ empty state */
@@ -542,17 +623,8 @@
 .vp-empty {
   max-width: 380px;
   text-align: center;
-  font-family: var(--ui);
-  font-weight: 400;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--ink-4);
+  font-size: var(--fs-body);
+  line-height: var(--lh-relaxed);
+  color: var(--text-8);
   text-wrap: pretty;
-}
-
-.vp-empty code {
-  font-family: var(--mono);
-  font-weight: 500;
-  font-size: 11px;
-  color: var(--ink-3);
 }

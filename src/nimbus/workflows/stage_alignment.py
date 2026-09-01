@@ -126,10 +126,27 @@ def measure_actual_displacement(
     displacement of the target relative to the reference, in metres.
     """
     target = microscope.acquire_haadf(dwell, shape, offset)
+    dx_m, dy_m = displacement_between(
+        reference, target, upsample_factor=upsample_factor
+    )
+    return dx_m, dy_m, target
+
+
+def displacement_between(
+    reference: HAADFFrame,
+    target: HAADFFrame,
+    *,
+    upsample_factor: int = 100,
+) -> tuple[float, float]:
+    """Sub-pixel displacement of ``target`` relative to ``reference``,
+    as ``(dx, dy)`` in metres of the target's pixel size.
+
+    The single place the project turns a correlation into metres: the
+    beam-shift calibration measures through it and the ROI alignment
+    corrects through it, so their sign conventions cannot diverge.
+    """
     shift_px, _error, _phase = phase_cross_correlation(
         reference.image, target.image, upsample_factor=upsample_factor
     )
     row_shift, col_shift = float(shift_px[0]), float(shift_px[1])
-    dx_m = col_shift * target.pixel_size_m
-    dy_m = row_shift * target.pixel_size_m
-    return dx_m, dy_m, target
+    return col_shift * target.pixel_size_m, row_shift * target.pixel_size_m

@@ -31,12 +31,12 @@ def _mock():
 @pytest.mark.parametrize(
     "call",
     [
-        lambda m: run_point_eds(m, beam_position_m=(0.0, 0.0), shape=(16, 16)),
-        lambda m: run_eds_map(m, scan_shape=(2, 2), haadf_shape=(16, 16)),
+        lambda m: run_point_eds(m, beam_position_m=(0.0, 0.0), shape=(16, 16), eds_dwell=1.0),
+        lambda m: run_eds_map(m, scan_shape=(2, 2), haadf_shape=(16, 16), eds_dwell=1.0),
         lambda m: run_tilt_series(
             m, tilt_steps_radians=[0.0], shape=(16, 16), use_live_scan=False
         ),
-        lambda m: run_particle_loop(m, shape=(16, 16)),
+        lambda m: run_particle_loop(m, shape=(16, 16), eds_dwell=1.0),
     ],
 )
 def test_sample_id_is_required_at_every_entry_point(call):
@@ -54,8 +54,7 @@ def test_a_malformed_sample_id_is_rejected_before_acquiring():
     mic = _mock()
     with pytest.raises(ValueError):
         run_point_eds(
-            mic, sample_id="NOT VALID", beam_position_m=(0.0, 0.0), shape=(16, 16)
-        )
+            mic, sample_id="NOT VALID", beam_position_m=(0.0, 0.0), shape=(16, 16), eds_dwell=1.0)
     assert mic.calls == []
 
 
@@ -64,8 +63,7 @@ def test_a_malformed_sample_id_is_rejected_before_acquiring():
 
 def test_point_eds_metadata_carries_state_and_parameters():
     result = run_point_eds(
-        _mock(), sample_id=SAMPLE, beam_position_m=(0.0, 0.0), shape=(16, 16)
-    )
+        _mock(), sample_id=SAMPLE, beam_position_m=(0.0, 0.0), shape=(16, 16), eds_dwell=1.0)
     md = result.metadata
 
     # Inputs, as before — nothing was lost in the change.
@@ -91,8 +89,7 @@ def test_sample_source_reaches_the_saved_metadata(tmp_path):
         sample_id=SAMPLE,
         sample_source=source,
         beam_position_m=(0.0, 0.0),
-        shape=(16, 16),
-    )
+        shape=(16, 16), eds_dwell=1.0)
     assert result.metadata["sample"]["atom_types"] == "Ti,O"
     assert "sample.atom_types" not in result.metadata["nulls"]
 
@@ -170,6 +167,5 @@ def test_saved_archives_contain_the_snapshot(tmp_path):
         beam_position_m=(0.0, 0.0),
         shape=(16, 16),
         save_dir=str(tmp_path),
-        save_basename="probe",
-    )
+        save_basename="probe", eds_dwell=1.0)
     assert (tmp_path / "probe.zip").exists()

@@ -5,8 +5,14 @@ never by importing a catalog client at the call site.
 """
 
 from .backends.base import CatalogBackend
+from .backends.kadi import KadiCatalog
 from .backends.memory import MemoryCatalog
-from .config import PAT_ENV_VAR, CatalogConfig
+from .config import (
+    EXTERNAL_BASE_URI_ENV_VAR,
+    HOST_ENV_VAR,
+    PAT_ENV_VAR,
+    CatalogConfig,
+)
 from .record import (
     CatalogRecord,
     extras_from_tree,
@@ -19,7 +25,10 @@ __all__ = [
     "CatalogBackend",
     "CatalogConfig",
     "CatalogRecord",
+    "KadiCatalog",
     "MemoryCatalog",
+    "EXTERNAL_BASE_URI_ENV_VAR",
+    "HOST_ENV_VAR",
     "PAT_ENV_VAR",
     "extras_from_tree",
     "make_identifier",

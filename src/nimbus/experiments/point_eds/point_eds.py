@@ -55,7 +55,11 @@ def run_point_eds(
     shape: tuple[int, int] = (512, 512),
     offset: tuple[float, float] = (0.0, 0.0),
     run_eds: bool = True,
-    eds_dwell: float = 50.0,
+    #: **No default.** How long an EDS spectrum needs is set by the count
+    #: rate, which is a property of this spectrometer, this beam current and
+    #: this specimen — not something that can be written down here for every
+    #: instrument. Required whenever ``run_eds`` is on.
+    eds_dwell: Optional[float] = None,
     #: FEMTUS collection mode: "Sweep" repeats the region ``eds_sweep_count``
     #: times, "Endless" runs until stopped. The right choice differs between a
     #: point and a map, so it is the caller's.
@@ -64,8 +68,16 @@ def run_point_eds(
     #: FEMTUS DwellTime sent verbatim, bypassing the conversion from seconds.
     #: For settling the contested unit on the instrument.
     eds_dwell_time_raw: Optional[int] = None,
-    dispersion_index: int = 13,
-    spot_size: int = 3,
+    #: **Defer to the instrument.** ``None`` lets each client resolve its own
+    #: ``DEFAULT_DISPERSION_INDEX`` — 0 on JEOL, 14 on TFS. This was hardcoded
+    #: to 13, which is neither: a shared-layer constant was overriding both
+    #: vendors' declared defaults with a number belonging to no instrument.
+    dispersion_index: Optional[int] = None,
+    #: ``None`` defers to the instrument's ``DEFAULT_STEM_SPOT_SIZE``. Both
+    #: vendors currently declare 3, which is exactly why hardcoding it here
+    #: was easy to miss — it would have silently diverged the moment one
+    #: changed.
+    spot_size: Optional[int] = None,
     run_ed: bool = False,
     ed_exposure: float = 0.5,
     ed_image_size: int = 2,
@@ -92,6 +104,32 @@ def run_point_eds(
     # Fail before the instrument is touched: a malformed join key found
     # after an hour-long acquisition is an hour wasted.
     validate_sample_id(sample_id)
+
+    # Resolved FROM THE INSTRUMENT, not from a constant here. Passing None
+    # down would let each client apply its own default, but then the archive
+    # would record None where a number was used — and what was actually
+    # applied is the thing a reader needs. Asking the microscope keeps the
+    # vendor as the source and the record honest.
+    if dispersion_index is None:
+        dispersion_index = getattr(microscope, "DEFAULT_DISPERSION_INDEX", None)
+    if spot_size is None:
+        spot_size = getattr(microscope, "DEFAULT_STEM_SPOT_SIZE", None)
+
+    if run_eds and eds_dwell is None:
+        if eds_dwell_time_raw is None:
+            raise TypeError(
+                "run_point_eds needs eds_dwell — seconds of EDS collection. "
+                "There is no default: how long a spectrum needs is set by the "
+                "count rate, which belongs to the spectrometer, the beam "
+                "current and the specimen, and a duration that suits one "
+                "instrument is not a sensible default for another. Pass "
+                "eds_dwell_time_raw with eds_sweep_count instead to specify "
+                "the acquisition exactly rather than as a duration."
+            )
+        # A verbatim dwell and an explicit sweep count already determine the
+        # acquisition, so there is no budget to divide up. Zero rather than
+        # None: it is passed on as a duration and means "not sized by time".
+        eds_dwell = 0.0
 
     if save_dir is not None:
         warn_save_dir_deprecated("point_eds")
@@ -167,7 +205,26 @@ def run_point_eds(
             # black?" can only be answered by opening HDF5 — which is how a
             # black survey went unnoticed through several on-scope attempts.
             if haadf is not None:
-                run_files.offer_preview(haadf.image, haadf.pixel_size_m)
+                # Mark where the beam actually went. The survey alone says
+                # which area was looked at; the crosshair says which point the
+                # spectrum belongs to, and only one of those is recoverable
+                # afterwards.
+                #
+                # ``beam_fraction`` is the position as sent, so the marker
+                # follows the same number the instrument was given rather than
+                # a second calculation that could drift from it.
+                point_px = None
+                if beam_fraction is not None:
+                    from ...microscopes.geometry import normalised_to_pixel
+
+                    point_px = normalised_to_pixel(
+                        beam_fraction,
+                        haadf.image.shape,
+                        getattr(haadf, "rot90_k", 0),
+                    )
+                run_files.offer_preview(
+                    haadf.image, haadf.pixel_size_m, point_px=point_px
+                )
 
             ed: Optional[DiffractionFrame] = None
             if run_ed:

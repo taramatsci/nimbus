@@ -28,7 +28,10 @@ from ...microscopes.capabilities import (
     EDSSpectrometer,
     STEMImager,
 )
-from ...microscopes.geometry import pixel_to_beam_position_m
+from ...microscopes.geometry import (
+    pixel_to_beam_position_m,
+    pixel_to_normalised,
+)
 from ...microscopes.types import (
     DiffractionFrame,
     EDSSpectrum,
@@ -218,9 +221,21 @@ def run_particle_loop(
     # Per-particle acquisition params.
     per_particle_haadf_dwell: float = 3e-5,
     run_eds: bool = True,
-    eds_dwell: float = 5.0,
-    dispersion_index: int = 13,
-    spot_size: int = 3,
+    #: **No default.** How long an EDS spectrum needs is set by the count
+    #: rate, which is a property of this spectrometer, this beam current and
+    #: this specimen — not something that can be written down here for every
+    #: instrument. Required whenever ``run_eds`` is on.
+    eds_dwell: Optional[float] = None,
+    #: **Defer to the instrument.** ``None`` lets each client resolve its own
+    #: ``DEFAULT_DISPERSION_INDEX`` — 0 on JEOL, 14 on TFS. This was hardcoded
+    #: to 13, which is neither: a shared-layer constant was overriding both
+    #: vendors' declared defaults with a number belonging to no instrument.
+    dispersion_index: Optional[int] = None,
+    #: ``None`` defers to the instrument's ``DEFAULT_STEM_SPOT_SIZE``. Both
+    #: vendors currently declare 3, which is exactly why hardcoding it here
+    #: was easy to miss — it would have silently diverged the moment one
+    #: changed.
+    spot_size: Optional[int] = None,
     run_ed: bool = False,
     ed_exposure: float = 0.5,
     ed_image_size: int = 2,
@@ -256,8 +271,38 @@ def run_particle_loop(
     if save_dir is not None:
         warn_save_dir_deprecated("particle_loop")
 
+    # Resolved FROM THE INSTRUMENT, not from a constant here. Passing None
+    # down would let each client apply its own default, but then the archive
+    # would record None where a number was used — and what was actually
+    # applied is the thing a reader needs. Asking the microscope keeps the
+    # vendor as the source and the record honest.
+    if dispersion_index is None:
+        dispersion_index = getattr(microscope, "DEFAULT_DISPERSION_INDEX", None)
+    if spot_size is None:
+        spot_size = getattr(microscope, "DEFAULT_STEM_SPOT_SIZE", None)
+
     if run_eds and not isinstance(microscope, EDSSpectrometer):
         raise TypeError("run_eds=True requires an EDSSpectrometer microscope.")
+
+    # Whether this instrument's EDS runs on its own scan controller. The same
+    # probe run_point_eds uses: an instrument offering acquire_eds_with_survey
+    # positions EDS in a normalised field rather than in metres.
+    #
+    # **This relies on the two rasters covering the same field of view**, which
+    # is confirmed on the F200 — the TEM raster and the MDP show the same area
+    # at the same magnification. pixel_to_normalised is purely positional and
+    # uses no pixel size, so a particle 25% across the survey is 25% across the
+    # MDP's field whatever either calibration says. If a future instrument
+    # rasters a different area with each controller, this breaks and the
+    # survey has to come from the controller that positions the beam, the way
+    # verify-targeting does it.
+    external_scan = run_eds and hasattr(microscope, "acquire_eds_with_survey")
+    if run_eds and eds_dwell is None:
+        raise TypeError(
+            "particle_loop needs eds_dwell — seconds of EDS at each particle. "
+            "There is no default: the count rate that decides it belongs to "
+            "the spectrometer, the beam current and the specimen."
+        )
     if run_ed and not isinstance(microscope, Diffractor):
         raise TypeError("run_ed=True requires a Diffractor microscope.")
 
@@ -307,7 +352,18 @@ def run_particle_loop(
         # The survey, not a particle: it is the frame showing where the run
         # went, and offer_preview keeps the first, so an interrupted loop still
         # leaves a picture of what it was working on.
-        run_files.offer_preview(survey.survey.image, survey.survey.pixel_size_m)
+        #
+        # Marked with the particles this run will actually visit -- ``blobs``
+        # is already the selected subset, so a run that took 3 of 8 shows 3
+        # markers, not 8. Numbered in loop order, which is the order the
+        # acquisitions land in the archive. The survey's own pixel frame is
+        # the preview's frame (the rotation was applied at acquire time), so
+        # these go on unrotated; ``rot90_k`` is for the beam, not the picture.
+        run_files.offer_preview(
+            survey.survey.image,
+            survey.survey.pixel_size_m,
+            points_px=[(int(y), int(x)) for y, x, _r in blobs],
+        )
 
         with run_context(
             "particle_loop",
@@ -339,8 +395,23 @@ def run_particle_loop(
 
                 eds: Optional[EDSSpectrum] = None
                 if run_eds:
+                    # SAME SIGNATURE, DIFFERENT UNITS. ``acquire_eds`` takes
+                    # metres on TFS and a **fraction of the scan field** on
+                    # JEOL, whose EDS is driven by a separate controller with
+                    # no pixel calibration of its own.
+                    #
+                    # This loop sent metres to both. A particle at 1.6e-7 m
+                    # read as a fraction of [-1, 1] is indistinguishable from
+                    # zero, so every spectrum came from the centre of the
+                    # field — ten particles, ten identical positions, and
+                    # nothing to report a problem. run_point_eds already
+                    # refuses that mistake; this had no such guard.
                     eds = microscope.acquire_eds(  # type: ignore[union-attr]
-                        beam_position=(beam_x_m, beam_y_m),
+                        beam_position=(
+                            pixel_to_normalised((y, x), shape, rot90_k)
+                            if external_scan
+                            else (beam_x_m, beam_y_m)
+                        ),
                         dwell=eds_dwell,
                         dispersion_index=dispersion_index,
                         spot_size=spot_size,
@@ -376,6 +447,16 @@ def run_particle_loop(
                     parameters={
                         "particle_index": i,
                         "beam_position_m": (beam_x_m, beam_y_m),
+                        # What the EDS was actually given, when that is not
+                        # metres. Recorded rather than left implicit: the same
+                        # physical point has two representations here, and a
+                        # reader should not have to know which vendor this was
+                        # to work out what was sent.
+                        "beam_fraction": (
+                            pixel_to_normalised((y, x), shape, rot90_k)
+                            if external_scan
+                            else None
+                        ),
                         "pixel_position": (int(y), int(x)),
                         "survey_dwell_s": survey_dwell,
                         "haadf_dwell_s": per_particle_haadf_dwell,

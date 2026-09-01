@@ -62,6 +62,7 @@ def mirror(
                 frame,
                 title=f"mirror · frame {n}",
                 info=f"{elapsed:5.1f}s · {fps:4.1f} fps",
+                origin="live",
             )
             if publish_stage:
                 try:

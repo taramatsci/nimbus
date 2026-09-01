@@ -14,8 +14,9 @@ deposit.
 
 **``term_iri`` is load-bearing, not decoration.** With no schema-aware catalog
 in the stack, those bindings to NXem concept paths are the only thing making
-these records interpretable outside this Kadi instance. A record whose extras
-are bare strings is a record only this lab can read.
+these records interpretable outside the system that wrote them — a different
+ELN, or none at all. A record whose extras are bare strings is a record only
+this lab can read, and a deposit nobody else can use is not a FAIR deposit.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 from ..metadata.conventions import (
-    KADI_IDENTIFIER_MAX_LEN,
+    CATALOG_IDENTIFIER_MAX_LEN,
     RUN_SUFFIX_BUDGET,
     validate_sample_id,
 )
@@ -92,7 +93,7 @@ def make_identifier(sample_id: str, run_id: str | None = None) -> str:
     cleaned = "".join(
         c for c in run_id.lower().replace("_", "-") if c.isalnum() or c == "-"
     )
-    budget = min(RUN_SUFFIX_BUDGET, KADI_IDENTIFIER_MAX_LEN - len(sample_id) - 1)
+    budget = min(RUN_SUFFIX_BUDGET, CATALOG_IDENTIFIER_MAX_LEN - len(sample_id) - 1)
     if budget <= 0:
         return sample_id
 
@@ -167,11 +168,26 @@ def record_from_tree(
         # rest are added by whoever creates those records.
         links.append(("parent", parent_id))
 
+    tags = ["nimbus", "electron-microscopy"]
+
+    # An interrupted run is deposited rather than withheld, so the catalog has
+    # to say so somewhere findable. `entry.nimbus.complete` is already in the
+    # extras, but extras are per-record detail: nobody browsing a Kadi
+    # collection sees them, and "show me the runs that did not finish" is a
+    # search, not an inspection. A tag is the thing Kadi filters on.
+    #
+    # Only tagged when the tree actually says false. A tree that does not
+    # record completeness is not evidence the run finished, and tagging it
+    # either way would be a claim rather than a report.
+    completeness = extras.get("entry.nimbus.complete")
+    if isinstance(completeness, dict) and not completeness.get("value", 1):
+        tags.append("incomplete")
+
     return CatalogRecord(
         identifier=make_identifier(sample_id, run_id),
         title=title or f"{sample_id} acquisition",
         record_type=record_type,
         extras=extras,
         links=links,
-        tags=["nimbus", "electron-microscopy"],
+        tags=tags,
     )

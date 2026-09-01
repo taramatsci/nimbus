@@ -28,7 +28,10 @@ Design constraints:
   microscope state. Querying the scope for them would cost a round-trip per
   frame and, worse, interleave with whatever the routine is doing.
 
-See ``CONTRACT.md`` for the wire format; it is frozen.
+The wire format lives in ``server.pack_frame_message``/``validate_frame`` and
+their tests; existing fields are frozen, new fields are added optional-only so
+an older peer on either side keeps working (``origin``/``client_ref`` are the
+precedent).
 """
 
 from __future__ import annotations
@@ -38,7 +41,8 @@ import math
 import time
 import uuid
 import warnings
-from typing import Any, Optional
+from contextlib import contextmanager
+from typing import Any, Iterator, Optional
 
 import numpy as np
 import zmq
@@ -50,6 +54,17 @@ from ..microscopes.types import HAADFFrame
 ALLOWED_DTYPES = ("uint8", "uint16", "int32", "float32", "float64")
 
 DEFAULT_ADDRESS = "tcp://127.0.0.1:8642"
+
+# What produced the pixels, as a machine field rather than a display string.
+# ``title`` is prose and gets copy-edited; a browser that has to know whether
+# the frame on screen is the one *it* asked for cannot key off prose.
+#
+# * ``live``     — the free-running acquisition loop.
+# * ``acquire``  — a frame taken to serve one browser command; carries that
+#                  command's ``client_ref``.
+# * ``workflow`` — streamed from a multi-step experiment (tilt series, teach
+#                  pass, ROI study); no single command owns it, so no ref.
+ORIGINS = ("live", "acquire", "workflow")
 
 # One warning per process, not per frame: a workflow publishing a bad array at
 # 5 fps would otherwise bury the notebook in identical warnings.
@@ -126,6 +141,12 @@ class CompanionView:
         self.capabilities = capabilities
         self.pixel_size_m: Optional[float] = None
         self.unit = "m"
+        # Provenance stamped on frames published without an explicit one. A
+        # workflow handed ``live=view`` calls ``update(image, title=...)`` and
+        # cannot be asked to label its own frames, so the caller that handed
+        # the view over sets this instead — see :meth:`publishing_as`.
+        self.origin: Optional[str] = None
+        self.client_ref: Optional[str] = None
 
         self._frame_id = 0
         self._closed = False
@@ -202,11 +223,13 @@ class CompanionView:
         title: Optional[str],
         info: Optional[str],
         ts: float,
+        origin: Optional[str] = None,
+        client_ref: Optional[str] = None,
     ) -> dict[str, Any]:
         # Every value is sanitised here rather than trusted: the calibration
         # attributes are public and a caller may well have parked a numpy
         # scalar, a nan or an arbitrary object in one of them.
-        return {
+        meta: dict[str, Any] = {
             "frame_id": frame_id,
             "ts": _num(ts),
             "dtype": str(img.dtype),
@@ -219,6 +242,15 @@ class CompanionView:
             "info": _text(info),
             "source": _text(self.source) or "unknown",
         }
+        # Omitted rather than sent as null when unknown: absent is exactly what
+        # an older kernel sends, so a browser needs one code path for both.
+        provenance = _text(origin if origin is not None else self.origin)
+        if provenance is not None:
+            meta["origin"] = provenance
+        ref = _text(client_ref if client_ref is not None else self.client_ref)
+        if ref is not None:
+            meta["client_ref"] = ref
+        return meta
 
     def update(
         self,
@@ -226,9 +258,12 @@ class CompanionView:
         *,
         title: Optional[str] = None,
         info: Optional[str] = None,
+        origin: Optional[str] = None,
+        client_ref: Optional[str] = None,
     ) -> None:
         """Publish one frame. Signature matches ``LiveView.update`` so a
-        routine cannot tell the two apart.
+        routine cannot tell the two apart — the two provenance fields are
+        keyword-only extras a plain ``LiveView`` caller never passes.
 
         Never raises: a frame that cannot be converted or encoded is dropped.
         """
@@ -238,7 +273,8 @@ class CompanionView:
             img = _wire_array(np.asarray(image))
             frame_id = self._frame_id + 1
             meta = self._meta(
-                img, frame_id=frame_id, title=title, info=info, ts=time.time()
+                img, frame_id=frame_id, title=title, info=info, ts=time.time(),
+                origin=origin, client_ref=client_ref,
             )
             parts = [b"frame", _dumps(meta), img.tobytes()]
         except (KeyboardInterrupt, SystemExit):
@@ -256,6 +292,8 @@ class CompanionView:
         *,
         title: Optional[str] = None,
         info: Optional[str] = None,
+        origin: Optional[str] = None,
+        client_ref: Optional[str] = None,
     ) -> None:
         """Publish a full :class:`HAADFFrame`, adopting its calibration.
 
@@ -275,7 +313,29 @@ class CompanionView:
             self.dropped += 1
             _warn_dropped("frame", exc)
             return
-        self.update(image, title=title, info=info)
+        self.update(
+            image, title=title, info=info, origin=origin, client_ref=client_ref
+        )
+
+    @contextmanager
+    def publishing_as(
+        self, origin: Optional[str], *, client_ref: Optional[str] = None
+    ) -> Iterator["CompanionView"]:
+        """Stamp every frame published inside the block with this provenance.
+
+        For the frames a routine publishes through the ``live=`` duck type,
+        which knows nothing about commands or the companion. Restores the
+        previous stamp on the way out — nested blocks (a workflow that runs
+        inside a commanded step) leave the outer one intact — and never
+        raises, so it cannot break the routine it wraps.
+        """
+        previous = (self.origin, self.client_ref)
+        self.origin = origin
+        self.client_ref = client_ref
+        try:
+            yield self
+        finally:
+            self.origin, self.client_ref = previous
 
     # -- state -------------------------------------------------------------
 
@@ -337,6 +397,8 @@ class CompanionView:
                     payload[str(key)] = value
                 elif isinstance(value, (int, float)):
                     payload[str(key)] = _num(value)
+                elif isinstance(value, (list, tuple)):
+                    payload[str(key)] = [_wire_scalar(v) for v in value]
                 else:
                     payload[str(key)] = _text(value)
             parts = [b"state", _dumps(payload)]
@@ -423,6 +485,15 @@ def _wire_array(img: np.ndarray) -> np.ndarray:
     if str(img.dtype) not in ALLOWED_DTYPES:
         img = img.astype(np.float32)
     return np.ascontiguousarray(img)
+
+
+# Lists cross the wire whole (a 4096-channel spectrum must not be elided);
+# each element passes through here. Raw ndarrays still stringify — callers
+# convert with .tolist() first.
+def _wire_scalar(v: Any) -> Any:
+    if v is None or isinstance(v, (bool, int, str)):
+        return v
+    return _num(v)
 
 
 def _num(v: Any) -> Optional[float]:

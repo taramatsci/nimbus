@@ -23,6 +23,21 @@ import numpy as np
 
 from .tree import Group, collection, nxdata
 
+#: Name for the NXuser group. NXem declares ``name="userID"`` with
+#: ``nameType="partial"``, so the name is a pattern rather than a literal.
+#:
+#: **Checked against the validator, which turned out not to police it.**
+#: ``user1``, ``user_1``, ``userOperator`` and ``user`` all validate with no
+#: finding, so this is a choice rather than a requirement — ``user1`` because
+#: ``maxOccurs="unbounded"`` means a second operator would be ``user2``, and a
+#: numbered name says that where ``userOperator`` would not.
+#:
+#: Recorded because the expectation going in was that only one name would
+#: validate, on the ``AXISNAME_indices`` precedent. It was worth checking and
+#: the answer was the opposite; leaving the guess in the comment would have
+#: made a free choice look like a constraint.
+USER_GROUP_NAME = "user1"
+
 #: NXem requires these and nothing else can supply them. Named here so a
 #: missing one is a recognisable condition rather than a validator surprise.
 ELN_REQUIRED = ("atom_types", "preparation_date")
@@ -121,6 +136,46 @@ def _stage_group(parent: Group, snapshot: dict[str, Any]) -> None:
     stage.field("rotation", 0.0, units="rad")
 
 
+def _user_group(entry: Group, snapshot: dict[str, Any]) -> None:
+    """Who acquired this, when anybody said.
+
+    **Created only when there is an operator.** NXem declares ``userID`` with
+    ``minOccurs="0"``, so an archive without one is valid, and an empty
+    ``NXuser`` would be a claim that somebody was recorded rather than a
+    silence. Same rule ``_instrument_group`` follows for ``optics``.
+
+    ``identifier_orcid`` needs no ``type_custom``: ORCID is in NeXus's own
+    registered enumeration, unlike the deliberately local sample scheme. The
+    conditional is shared with ``_sample_group`` rather than written twice, so
+    a change to that list cannot leave the two disagreeing.
+    """
+    operator = snapshot.get("operator")
+    if not operator or not operator.get("name"):
+        return
+
+    user = entry.group(USER_GROUP_NAME, "NXuser")
+    user.field("name", operator["name"])
+
+    # NXem defines ``email`` on NXuser natively, so this needs no invention
+    # and reaches the catalog through extras_from_tree like everything else.
+    #
+    # It is also personal data, and every archive carrying it goes into the
+    # catalog. That is a decision for the lab rather than a default to slip
+    # in — it is written only when the operator supplied one.
+    if operator.get("email"):
+        user.field("email", operator["email"])
+
+    orcid = operator.get("orcid")
+    if orcid:
+        scheme = "ORCID"
+        custom = (
+            {"type_custom": True}
+            if scheme not in _REGISTERED_IDENTIFIER_SCHEMES
+            else {}
+        )
+        user.field("identifier_orcid", orcid, type=scheme, **custom)
+
+
 def _sample_group(root: Group, snapshot: dict[str, Any]) -> Group:
     sample_info = snapshot.get("sample", {})
     sample = root.group("sample", "NXsample")
@@ -207,6 +262,7 @@ def build_nxem_tree(
     eds_spectrum: Any = None,
     eds_cube: Any = None,
     diffraction: Any = None,
+    point: Any = None,
 ) -> Group:
     """Assemble one NXentry from a snapshot and whichever arrays were acquired.
 
@@ -227,6 +283,7 @@ def build_nxem_tree(
     if snapshot.get("note"):
         entry.field("experiment_description", snapshot["note"])
 
+    _user_group(entry, snapshot)
     _sample_group(entry, snapshot)
 
     measurement = entry.group("measurement", "NXem_measurement")
@@ -261,10 +318,48 @@ def build_nxem_tree(
     if eds_spectrum is not None:
         spectrum = event.group("spectrum", "NXspectrum")
         spectrum.children["spectrum_0d"] = _spectrum_0d(eds_spectrum)
+        # WHERE the spectrum was taken, matching region_of_interest on a
+        # spectrum image. Both the pixel and the fraction that was sent: the
+        # pixel is what a reader draws, the fraction is what the instrument
+        # was actually given, and keeping only the derived one would lose the
+        # evidence if the derivation were ever wrong.
+        # Named ``point_px`` rather than ``point``: the ``point`` parameter of
+        # this function is the run's own per-point record, and shadowing it
+        # here silently replaced a dict with a pixel pair.
+        point_px = getattr(eds_spectrum, "point_px", None)
+        fraction = getattr(eds_spectrum, "beam_fraction", None)
+        if point_px is not None or fraction is not None:
+            fields = {"reference_frame": "companion HAADF survey, as stored"}
+            if point_px is not None:
+                fields["row_pixel"] = int(point_px[0])
+                fields["column_pixel"] = int(point_px[1])
+            if fraction is not None:
+                fields["scan_field_x"] = float(fraction[0])
+                fields["scan_field_y"] = float(fraction[1])
+            spectrum.children["beam_position"] = collection(**fields)
 
     if eds_cube is not None:
         cube = event.group("spectrum_image", "NXspectrum")
         cube.children["spectrum_2d"] = _spectrum_2d(eds_cube)
+        # WHERE the map was taken, not just what it collected. The survey and
+        # the cube are both archived; without this the relationship between
+        # them is gone, and no later processing recovers it.
+        #
+        # In pixels of the companion HAADF as archived, rotation applied, so a
+        # reader can draw the box without knowing the vendor's conventions.
+        region = getattr(eds_cube, "region_px", None)
+        if region is not None:
+            left, top, width, height = (int(v) for v in region)
+            cube.children["region_of_interest"] = collection(
+                left_pixel=left,
+                top_pixel=top,
+                width_pixels=width,
+                height_pixels=height,
+                reference_frame="companion HAADF survey, as stored",
+            )
+
+    if point:
+        event.children["nimbus_point"] = collection(**dict(point))
 
     if eds_spectrum is not None or eds_cube is not None:
         _eds_indexing(entry, snapshot)
@@ -352,10 +447,18 @@ def _image_2d(frame: Any) -> Group:
 def _energy_axis(spectrum: Any, channels: int) -> tuple[Any, str | None]:
     """Energy axis in eV, or channel index when there is no calibration.
 
-    On JEOL there is no calibration to be had — PyJEM exposes no eV-per-channel
-    or offset anywhere — so this returns bare channel numbers and no units
-    rather than a fabricated energy scale. A wrong energy axis is worse than an
-    absent one: it looks usable.
+    **The JEOL note here was wrong, and is corrected 2026-08-25.** It read
+    "PyJEM exposes no eV-per-channel or offset anywhere". It does: every EDS
+    graph carries ``{'Scale': 0.01, 'Offset': 0, 'Unit': 'keV'}`` at
+    ``Clump.Information.MeasurementInformation.CalibrationCoefficients`` — 10
+    eV per channel. It is not on the acquisition API, which is where the
+    earlier search stopped, and an absence of evidence was written down as
+    evidence of absence.
+
+    The fallback stays exactly as it was, because it is still right when there
+    genuinely is no calibration: bare channel numbers and no units rather than
+    a fabricated energy scale. A wrong energy axis is worse than an absent one,
+    because it looks usable.
     """
     dispersion = float(getattr(spectrum, "dispersion_ev", 0.0) or 0.0)
     offset = float(getattr(spectrum, "offset_ev", 0.0) or 0.0)

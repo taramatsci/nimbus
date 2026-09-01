@@ -487,7 +487,8 @@ class TestAttendRestore:
         monkeypatch.setattr(workflow, "restore_state", _fake_restore)
         scope = _Scope()
         status, reason = attend_module._dispatch(
-            scope, _DummyView(), self._row(bookmark_id="bm_1", name="particle 3", **POSE),
+            scope, _DummyView(), _DummyLink(),
+            self._row(bookmark_id="bm_1", name="particle 3", **POSE),
             dwell=1e-6, shape=(64, 64), offset=(0.0, 0.0), caps={},
             state=attend_module._LoopState(),
         )
@@ -510,7 +511,8 @@ class TestAttendRestore:
         scope = _Scope()
         scope.move_stage_by(dx=5e-6, dy=5e-6, dz=1e-6, da=0.5, db=0.3)
         status, _ = attend_module._dispatch(
-            scope, _DummyView(), self._row(bookmark_id="bm_1", **POSE),
+            scope, _DummyView(), _DummyLink(),
+            self._row(bookmark_id="bm_1", **POSE),
             dwell=1e-6, shape=(64, 64), offset=(0.0, 0.0), caps={},
             state=attend_module._LoopState(),
         )
@@ -526,7 +528,8 @@ class TestAttendRestore:
         attend_module = _attend_module()
 
         status, reason = attend_module._dispatch(
-            _Scope(), _DummyView(), self._row(bookmark_id="bm_1"),
+            _Scope(), _DummyView(), _DummyLink(),
+            self._row(bookmark_id="bm_1"),
             dwell=1e-6, shape=(64, 64), offset=(0.0, 0.0), caps={},
             state=attend_module._LoopState(),
         )
@@ -567,8 +570,24 @@ class _DummyView:
         self.dwell_us = None
         self.frames: list = []
 
-    def publish_frame(self, frame, *, title=None, info=None) -> None:
+    def publish_frame(self, frame, *, title=None, info=None, origin=None,
+                      client_ref=None) -> None:
         self.frames.append((frame, title, self.dwell_us))
+
+
+class _DummyLink:
+    """Just enough KernelRelay for the dispatcher — the kinds tested here
+    never poll it."""
+    displaced = False
+
+    def __init__(self) -> None:
+        self.results: list[tuple] = []
+
+    def poll(self, wait=0.0) -> list:
+        return []
+
+    def report(self, cmd_id, status, ms=None, reason=None) -> None:
+        self.results.append((cmd_id, status, reason))
 
 
 # -- acquire_frame settings -------------------------------------------------
@@ -602,7 +621,7 @@ class TestAcquireSettings:
         view = _DummyView()
         view.dwell_us = 1.0
         status, _ = attend_module._dispatch(
-            scope, view,
+            scope, view, _DummyLink(),
             {"id": "cmd_1", "kind": "acquire_frame",
              "params": {"dwell_us": 8.0, "size": 256}},
             dwell=1e-6, shape=(64, 64), offset=(0.0, 0.0), caps={},
@@ -622,7 +641,8 @@ class TestAcquireSettings:
         view = _DummyView()
         view.dwell_us = 1.0
         attend_module._dispatch(
-            scope, view, {"id": "cmd_1", "kind": "acquire_frame", "params": {}},
+            scope, view, _DummyLink(),
+            {"id": "cmd_1", "kind": "acquire_frame", "params": {}},
             dwell=2e-6, shape=(64, 64), offset=(0.0, 0.0), caps={},
             state=attend_module._LoopState(),
         )

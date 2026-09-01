@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..microscopes.capabilities import InstrumentState, ScreenReadable, Tiltable
+from .operator import current_operator
 from .conventions import (
     CONVENTIONS_VERSION,
     NO_PARENT,
@@ -347,6 +348,18 @@ def acquisition_metadata(
         sample_source=sample_source,
         vendor=vendor,
     )
+    # Who ran it. Read from the environment rather than passed through every
+    # experiment, because it is session state like the data root — see
+    # ``metadata/operator.py`` for why it is emphatically NOT taken from the
+    # login name.
+    #
+    # Set here rather than in ``acquisition_snapshot`` so the warning fires on
+    # the path that actually archives, not on every internal snapshot a
+    # workflow happens to take.
+    operator = current_operator()
+    if operator:
+        snapshot["operator"] = operator
+
     snapshot["parameters"] = parameters
     # Normalised here rather than at each entry point, so every caller agrees
     # on what an empty note means. Whitespace-only is absence: a key holding ""

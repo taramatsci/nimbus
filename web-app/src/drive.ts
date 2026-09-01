@@ -261,6 +261,11 @@ export function acquireGateReason(s: AppState): string | null {
  * Why the controls that *move* the microscope are locked. Everything the
  * acquire gate blocks, plus the two view conditions.
  */
+// Exported: the Acquire panel's map gate blocks on the same condition and
+// must say it in the same words.
+export const STALE_VIEW_REASON =
+  'View is stale — this is not what the microscope is looking at now. Commands stay blocked until a fresh frame arrives.';
+
 export function gateReason(s: AppState): string | null {
   const base = acquireGateReason(s);
   if (base !== null) return base;
@@ -273,7 +278,7 @@ export function gateReason(s: AppState): string | null {
     // The companion applies the same threshold, so a command issued now would
     // be refused anyway. The way out is a fresh frame, which the kernel's live
     // loop produces on its own once it is running again.
-    return 'View is stale — this is not what the microscope is looking at now. Commands stay blocked until a fresh frame arrives.';
+    return STALE_VIEW_REASON;
   }
   return null;
 }
@@ -369,6 +374,11 @@ export function nudgeBeamShift(dxSteps: number, dySteps: number): void {
 export function acquireFrame(): void {
   if (!allowAcquire()) return;
   void postCommand('acquire_frame', acquisitionParams());
+}
+
+export function applyScanToLiveView(): void {
+  if (!allowAcquire()) return;
+  void postCommand('set_scan', acquisitionParams());
 }
 
 /**

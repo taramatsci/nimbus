@@ -1,127 +1,209 @@
-/* NIMBUS Companion — design tokens.
-   Colours are authored in oklch and copied verbatim from the design spec.
-   Nothing in the app should hard-code a colour: use var(--…). The only sanctioned
-   exceptions live inside the image canvas and the pure-white scale bar. */
-
-/* ---------------------------------------------------------------- fonts --- */
-/* Self-hosted latin subsets. The runtime has no external network dependency. */
-
-@font-face {
-  font-family: 'Plus Jakarta Sans';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('/fonts/plus-jakarta-sans-400.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'Plus Jakarta Sans';
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url('/fonts/plus-jakarta-sans-500.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'Plus Jakarta Sans';
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url('/fonts/plus-jakarta-sans-600.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'Plus Jakarta Sans';
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url('/fonts/plus-jakarta-sans-700.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'Plus Jakarta Sans';
-  font-style: normal;
-  font-weight: 800;
-  font-display: swap;
-  src: url('/fonts/plus-jakarta-sans-800.woff2') format('woff2');
-}
-
-@font-face {
-  font-family: 'JetBrains Mono';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('/fonts/jetbrains-mono-400.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'JetBrains Mono';
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url('/fonts/jetbrains-mono-500.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'JetBrains Mono';
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url('/fonts/jetbrains-mono-600.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'JetBrains Mono';
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url('/fonts/jetbrains-mono-700.woff2') format('woff2');
-}
-
-/* --------------------------------------------------------------- tokens --- */
-
 :root {
-  /* Surfaces & ink */
-  --canvas: oklch(0.145 0.010 285);
-  --bg: oklch(0.195 0.012 285);
-  --surface: oklch(0.255 0.013 285);
-  --surface-2: oklch(0.238 0.012 285);
-  --surface-3: oklch(0.290 0.014 285);
-  --border: oklch(0.330 0.014 285);
-  --border-2: oklch(0.400 0.016 285);
-  --ink: oklch(0.95 0.008 285);
-  --ink-2: oklch(0.78 0.012 285);
-  --ink-3: oklch(0.62 0.012 285);
-  --ink-4: oklch(0.50 0.012 285);
-  --void: oklch(0.115 0.008 285);
+  --window: oklch(0.315 0.024 246);
+  --panel: oklch(0.272 0.023 246);
+  --chrome: oklch(0.255 0.023 246);
+  --viewport-bar: oklch(0.245 0.022 246);
+  --inset: oklch(0.225 0.022 246);
+  --input: oklch(0.235 0.022 246);
+  --well: oklch(0.20 0.02 246);
+  --viewport: oklch(0.14 0.012 246);
 
-  /* Accent & semantics — each colour means exactly one thing. */
-  --accent: oklch(0.70 0.13 285);
-  --accent-deep: oklch(0.62 0.14 285);
-  --accent-soft: oklch(0.32 0.06 285);
-  --fresh: oklch(0.74 0.10 158);
-  --aging: oklch(0.78 0.12 70);
-  --stale: oklch(0.72 0.15 25);
-  --agent: oklch(0.72 0.11 45);
-  --notebook: oklch(0.72 0.03 255);
+  --surface-hover: oklch(0.30 0.024 246);
+  --surface-hover-2: oklch(0.33 0.024 246);
+  --surface-hover-3: oklch(0.35 0.025 246);
+  --surface-step-hover: oklch(0.34 0.03 246);
+  --surface-raised: oklch(0.355 0.038 246);
+  --surface-tab: oklch(0.36 0.025 246);
+  --surface-selected: oklch(0.40 0.03 246);
+  --surface-disabled: oklch(0.34 0.024 246);
 
-  /* Tinted backfills for status bands and chips */
-  --agent-fill: oklch(0.28 0.05 45);
-  --agent-line: oklch(0.45 0.07 45);
-  --notebook-fill: oklch(0.32 0.02 255);
-  --notebook-line: oklch(0.42 0.03 255);
+  --border: oklch(0.22 0.022 246);
+  --border-hairline: oklch(0.24 0.022 246);
+  --border-control: oklch(0.34 0.02 246);
+  --border-strong: oklch(0.40 0.02 246);
+  --border-bright: oklch(0.70 0.01 240);
+  --border-toggle: oklch(0.45 0.02 246);
+  --track: oklch(0.32 0.02 246);
 
-  /* Type */
-  --font-ui: 'Plus Jakarta Sans', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --text: oklch(0.96 0.006 240);
+  --text-muted: oklch(0.80 0.008 240);
+  --text-faint: oklch(0.66 0.008 240);
+  /* --text-2..9 is a lightness ramp (0.90 -> 0.58) mined from the prototype's
+     in-between greys; the number tracks position on the ramp, not importance.
+     Prefer the three named roles above when one fits. */
+  --text-2: oklch(0.90 0.008 240);
+  --text-3: oklch(0.78 0.008 240);
+  --text-4: oklch(0.74 0.008 240);
+  --text-5: oklch(0.72 0.008 240);
+  --text-6: oklch(0.64 0.008 240);
+  --text-7: oklch(0.62 0.008 240);
+  --text-8: oklch(0.60 0.008 240);
+  --text-9: oklch(0.58 0.008 240);
+  --text-disabled: oklch(0.44 0.01 240);
 
-  /* Geometry (direction 1a) */
+  --accent: oklch(0.68 0.14 244);
+  --accent-hover: oklch(0.75 0.15 244);
+  --accent-on: oklch(0.18 0.03 246);
+  --accent-on-alt: oklch(0.20 0.03 246);
+  --accent-fill: oklch(0.30 0.05 244);
+  --accent-fill-2: oklch(0.33 0.055 244);
+  --accent-line: oklch(0.52 0.09 244);
+  --accent-text: oklch(0.90 0.06 244);
+  --accent-text-2: oklch(0.93 0.03 244);
+  --accent-text-3: oklch(0.88 0.03 244);
+
+  --amber: oklch(0.72 0.13 70);
+  --amber-solid: oklch(0.55 0.13 70);
+  --amber-solid-line: oklch(0.72 0.14 70);
+  --amber-on: oklch(0.18 0.03 70);
+  --amber-fill: oklch(0.30 0.04 70);
+  --amber-fill-2: oklch(0.32 0.055 70);
+  --amber-fill-3: oklch(0.29 0.045 60);
+  --amber-hover: oklch(0.38 0.06 70);
+  --amber-line: oklch(0.50 0.09 70);
+  --amber-line-2: oklch(0.62 0.12 70);
+  --amber-line-3: oklch(0.60 0.11 70);
+  --amber-line-soft: oklch(0.55 0.06 70);
+  --amber-line-warm: oklch(0.45 0.10 60);
+  --amber-text: oklch(0.90 0.10 70);
+  --amber-text-2: oklch(0.92 0.09 70);
+  --amber-text-3: oklch(0.88 0.10 70);
+  --amber-text-soft: oklch(0.78 0.05 70);
+  --amber-icon: oklch(0.84 0.14 70);
+
+  --green: oklch(0.74 0.16 148);
+  --green-fill: oklch(0.30 0.06 148);
+  --green-fill-2: oklch(0.28 0.045 148);
+  --green-fill-strong: oklch(0.42 0.10 148);
+  --green-fill-toast: oklch(0.32 0.06 148);
+  --green-line: oklch(0.45 0.10 148);
+  --green-line-2: oklch(0.45 0.08 148);
+  --green-line-strong: oklch(0.62 0.14 148);
+  --green-line-toast: oklch(0.55 0.11 148);
+  --green-text: oklch(0.88 0.13 148);
+  --green-text-2: oklch(0.88 0.09 148);
+  --green-text-strong: oklch(0.93 0.09 148);
+  --green-icon: oklch(0.86 0.14 148);
+
+  --danger: oklch(0.55 0.19 25);
+  --danger-line: oklch(0.55 0.14 25);
+  --danger-line-soft: oklch(0.50 0.13 25);
+  --danger-fill: oklch(0.32 0.07 25);
+  --danger-text: oklch(0.80 0.15 25);
+  --danger-text-soft: oklch(0.78 0.15 25);
+
+  --marker: oklch(0.85 0.16 95);
+  --marker-text: oklch(0.90 0.14 95);
+
+  --el-ti: #e85d5d;
+  --el-sr: #5fd98a;
+  --el-o: #5ca8f5;
+
+  --scrim: rgba(10, 14, 18, 0.72);
+  --scrim-strong: rgba(10, 14, 18, 0.84);
+  --scrim-heavy: rgba(10, 14, 18, 0.86);
+  --scrim-pill: rgba(8, 12, 17, 0.78);
+  --scrim-pill-2: rgba(8, 12, 17, 0.82);
+  --scrim-blank: rgba(6, 9, 13, 0.72);
+  --hairline-light: rgba(255, 255, 255, 0.10);
+  --hairline-light-2: rgba(255, 255, 255, 0.14);
+  --hairline-light-3: rgba(255, 255, 255, 0.25);
+  --ghost-fill: rgba(255, 255, 255, 0.14);
+  --ghost-fill-hover: rgba(255, 255, 255, 0.24);
+  --on-image: rgba(255, 255, 255, 0.85);
+  --on-image-muted: rgba(255, 255, 255, 0.55);
+  --shadow-toast: 0 18px 40px rgba(0, 0, 0, 0.5);
+  --shadow-on-image: 0 1px 4px rgba(0, 0, 0, 0.8);
+
+  --font-ui: 'Noto Sans', 'Segoe UI', Roboto, Helvetica, Arial, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', 'Cascadia Mono',
+    Consolas, 'Liberation Mono', monospace;
+
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+
+  --fs-micro: 11px;
+  --fs-label: 11.5px;
+  --fs-xs: 12px;
+  --fs-sm: 12.5px;
+  --fs-13: 13px;
+  --fs-body: var(--fs-13);
+  --fs-base: 13.5px;
+  --fs-md: 14px;
+  --fs-lg: 14.5px;
+  --fs-xl: 15px;
+  --fs-2xl: 16px;
+  --fs-card-title: 16.5px;
+  --fs-title: 20px;
+  --fs-page: 26px;
+
+  --fs-mono-xs: 12px;
+  --fs-mono-sm: 12.5px;
+  --fs-mono-md: 14px;
+  --fs-mono-lg: 14.5px;
+  --fs-mono-xl: 15px;
+  --fs-mono-2xl: 17px;
+  --fs-mono-20: 20px;
+
+  --ls-tab: 0.1em;
+  --ls-cap: 0.12em;
+  --ls-cap-2: 0.13em;
+  --ls-cap-3: 0.14em;
+  --ls-label: 0.16em;
+  --ls-label-2: 0.15em;
+  --ls-brand: 0.17em;
+  --ls-title: -0.01em;
+
+  --lh-tight: 1.4;
+  --lh-body: 1.5;
+  --lh-relaxed: 1.55;
+
+  --space-3xs: 2px;
+  --space-2xs: 3px;
+  --space-xs: 6px;
+  --space-sm: 8px;
+  --space-md: 10px;
+  --space-lg: 12px;
+  --space-xl: 14px;
+  --space-2xl: 16px;
+  --space-3xl: 18px;
+  --space-4xl: 22px;
+  --space-5xl: 26px;
+  --space-6xl: 32px;
+
+  --radius-xs: 2px;
+  --radius-sm: 6px;
+  --radius-control: 7px;
+  --radius-control-lg: 8px;
+  --radius-card: 9px;
+  --radius-card-lg: 10px;
   --radius-panel: 12px;
-  --radius-control: 8px;
-  --radius-chip: 7px;
   --radius-pill: 99px;
-  --page-pad: 12px;
-  --gap: 10px;
-  --topbar-h: 48px;
-  --rail-w: 400px;
+  --radius-round: 50%;
+
+  --h-26: 26px;
+  --h-30: 30px;
+  --h-32: 32px;
+  --h-34: 34px;
+  --h-38: 38px;
+  --h-44: 44px;
+  --h-48: 48px;
+  --h-52: 52px;
+
+  --titlebar-h: 52px;
+  --statusbar-h: 42px;
+  --viewport-tabs-h: 38px;
+  --rail-w: 300px;
+  --task-panel-w: 364px;
+  --wizard-panel-w: 430px;
+
+  --dot: 7px;
+  --dot-lg: 8px;
 
   color-scheme: dark;
 }
-
-/* ---------------------------------------------------------------- base --- */
 
 *,
 *::before,
@@ -137,11 +219,11 @@ body,
 
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--ink-2);
+  background: var(--window);
+  color: var(--text);
   font-family: var(--font-ui);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: var(--fs-md);
+  line-height: var(--lh-body);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   overflow: hidden;
@@ -162,23 +244,28 @@ textarea {
   color: inherit;
 }
 
-/* Keyboard-first app: focus rings are not optional. */
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-/* -------------------------------------------------------------- motion --- */
+@keyframes nb-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
 
 @keyframes pulse {
   0%,
   100% {
     opacity: 1;
-    transform: scale(1);
   }
   50% {
     opacity: 0.35;
-    transform: scale(0.82);
   }
 }
 

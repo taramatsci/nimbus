@@ -165,6 +165,79 @@ def test_publish_frame_adopts_calibration(sub):
     view.close()
 
 
+def test_frame_provenance_travels_as_its_own_fields(sub):
+    """``origin``/``client_ref`` are machine fields, not prose.
+
+    The browser adopts the frame *its own* acquire produced; keying that off
+    the display title makes a copy edit a functional change, so the provenance
+    rides its own keys and the title is left alone.
+    """
+    sock, addr = sub
+    view = CompanionView(addr, source="prov")
+    _sync(view, sock)
+    frame = HAADFFrame(
+        image=np.ones((2, 2), dtype=np.float32), pixel_size_m=1e-9, unit="m"
+    )
+    view.publish_frame(
+        frame, title="attend · acquired on request", origin="acquire",
+        client_ref="ref-7",
+    )
+
+    meta = json.loads(_recv_topic(sock, b"frame")[1])
+    assert meta["origin"] == "acquire"
+    assert meta["client_ref"] == "ref-7"
+    assert meta["title"] == "attend · acquired on request"
+    view.close()
+
+
+def test_a_frame_with_no_provenance_carries_no_provenance_keys(sub):
+    """Absent, not null: a header from a kernel too old to know the fields
+    looks exactly like this one, so the browser needs one code path."""
+    sock, addr = sub
+    view = CompanionView(addr, source="bare")
+    _sync(view, sock)
+    view.update(np.zeros((2, 2), dtype=np.float32), title="attend · frame 1")
+
+    meta = json.loads(_recv_topic(sock, b"frame")[1])
+    assert "origin" not in meta
+    assert "client_ref" not in meta
+    view.close()
+
+
+def test_publishing_as_stamps_the_frames_a_workflow_publishes(sub):
+    """A routine handed ``live=view`` labels nothing — it does not know what a
+    command is. The caller that lends it the view stamps the provenance, and
+    gets its own back afterwards."""
+    sock, addr = sub
+    view = CompanionView(addr, source="wf")
+    _sync(view, sock)
+    with view.publishing_as("workflow"):
+        view.update(np.zeros((2, 2), dtype=np.float32), title="tilt 1")
+        meta = json.loads(_recv_topic(sock, b"frame")[1])
+        assert meta["origin"] == "workflow"
+        assert "client_ref" not in meta
+        # An explicit stamp still wins inside the block.
+        view.update(np.zeros((2, 2), dtype=np.float32), origin="acquire",
+                    client_ref="r1")
+        meta = json.loads(_recv_topic(sock, b"frame")[1])
+        assert (meta["origin"], meta["client_ref"]) == ("acquire", "r1")
+    assert view.origin is None and view.client_ref is None
+    view.close()
+
+
+def test_provenance_is_sanitised_like_every_other_header_field():
+    """Anything stringifiable, and never a raised exception into the kernel."""
+    view = _voidview()
+    meta = view._meta(
+        np.zeros((2, 2), dtype=np.float32), frame_id=1, title=None, info=None,
+        ts=1.0, origin=np.str_("acquire"), client_ref=7,
+    )
+    assert meta["origin"] == "acquire"
+    assert meta["client_ref"] == "7"
+    json.dumps(meta, allow_nan=False)
+    view.close()
+
+
 @pytest.mark.parametrize("as_dict", [False, True])
 def test_publish_stage_passes_radians_through(sub, as_dict):
     sock, addr = sub
@@ -186,6 +259,47 @@ def test_publish_stage_passes_radians_through(sub, as_dict):
         "alpha": pytest.approx(0.21),
         "beta": 0.0,
     }
+    view.close()
+
+
+def test_publish_state_sends_a_whole_spectrum(sub):
+    sock, addr = sub
+    view = CompanionView(addr)
+    _sync(view, sock)
+    counts = list(range(4096))
+    view.publish_state(
+        "eds_spectrum",
+        run_id="run-1",
+        x_px=10.0,
+        y_px=4.0,
+        counts=counts,
+        energy_start_ev=None,
+        energy_per_channel_ev=10.0,
+    )
+
+    msg = json.loads(_recv_topic(sock, b"state")[1])
+    assert msg["kind"] == "eds_spectrum"
+    assert msg["counts"] == counts
+    assert msg["energy_start_ev"] is None
+    assert msg["energy_per_channel_ev"] == 10.0
+    view.close()
+
+
+def test_publish_state_makes_a_numpy_list_json_safe(sub):
+    sock, addr = sub
+    view = CompanionView(addr)
+    _sync(view, sock)
+    view.publish_state(
+        "eds_map",
+        status="done",
+        total_counts=np.arange(4, dtype=np.float32).tolist(),
+        beam_positions=np.array([1.0, np.nan], dtype=np.float32),
+    )
+
+    msg = json.loads(_recv_topic(sock, b"state")[1])
+    assert msg["total_counts"] == [0.0, 1.0, 2.0, 3.0]
+    assert msg["status"] == "done"
+    assert isinstance(msg["beam_positions"], str)
     view.close()
 
 
@@ -442,6 +556,53 @@ class TestServer:
         assert json.loads(msg[4 : 4 + n].decode("utf-8")) == header
         assert msg[4 + n :] == payload
 
+    def test_provenance_round_trips_through_pack_and_validate(self):
+        """What the kernel stamps is what the browser unpacks — the companion
+        forwards the header whole, including fields it has no opinion on."""
+        from nimbus.companion.server import (
+            _Hub, _handle, pack_frame_message, validate_frame,
+        )
+
+        meta = {
+            "frame_id": 4, "ts": 2.0, "dtype": "float32", "shape": [2, 2],
+            "pixel_size_m": 1e-9, "unit": "m", "dwell_us": None,
+            "mag_kx": None, "title": "attend · acquired on request",
+            "info": None, "source": "s", "origin": "acquire",
+            "client_ref": "ref-9",
+        }
+        payload = np.zeros(4, dtype=np.float32).tobytes()
+        assert validate_frame(meta, payload) is None
+
+        hub = _Hub()
+        _handle(hub, [b"frame", json.dumps(meta).encode(), payload])
+        header, blob = hub.last_frame
+        assert (header["origin"], header["client_ref"]) == ("acquire", "ref-9")
+
+        msg = pack_frame_message(header, blob)
+        (n,) = struct.unpack("<I", msg[:4])
+        unpacked = json.loads(msg[4 : 4 + n].decode("utf-8"))
+        assert unpacked["origin"] == "acquire"
+        assert unpacked["client_ref"] == "ref-9"
+        assert unpacked["title"] == "attend · acquired on request"
+
+    def test_a_frame_from_a_kernel_with_no_provenance_still_arrives(self):
+        """The fields are optional end to end: a companion newer than the
+        kernel must not drop, or invent, what the kernel never sent."""
+        from nimbus.companion.server import _Hub, _handle
+
+        meta = {
+            "frame_id": 1, "ts": 1.0, "dtype": "uint16", "shape": [2, 2],
+            "pixel_size_m": None, "unit": "m", "dwell_us": None,
+            "mag_kx": None, "title": "mirror · frame 1", "info": None,
+            "source": "old-kernel",
+        }
+        payload = np.zeros(4, dtype=np.uint16).tobytes()
+        hub = _Hub()
+        _handle(hub, [b"frame", json.dumps(meta).encode(), payload])
+        header, _blob = hub.last_frame
+        assert "origin" not in header
+        assert "client_ref" not in header
+
     def test_ws_initial_burst_and_streaming(self):
         from fastapi.testclient import TestClient
 
@@ -497,6 +658,19 @@ class TestServer:
         assert validate_frame({**good, "frame_id": "1"}, payload) is not None
         assert validate_frame({**good, "mag_kx": float("nan")}, payload) is not None
         assert validate_frame("not a dict", payload) is not None
+        # Provenance is optional in both directions: absent (an older kernel)
+        # is valid, a string is valid, and an ``origin`` this build has never
+        # heard of is forwarded rather than costing the pixels.
+        assert validate_frame(
+            {**good, "origin": "acquire", "client_ref": "ref-3"}, payload
+        ) is None
+        assert validate_frame(
+            {**good, "origin": "something-new"}, payload
+        ) is None
+        assert validate_frame({**good, "origin": 3}, payload) is not None
+        assert validate_frame(
+            {**good, "client_ref": ["r"]}, payload
+        ) is not None
 
         # A rejected frame must not be cached, and must not mark the publisher
         # alive on the strength of a header we do not trust.
@@ -509,6 +683,35 @@ class TestServer:
         _handle(hub, [b"frame", json.dumps(good).encode(), payload])
         assert hub.last_frame is not None
         assert hub.publisher_status == "connected"
+
+    def test_an_eds_message_reaches_the_browser_without_evicting_the_stage(
+        self,
+    ):
+        from nimbus.companion.server import _Client, _Hub, _handle
+
+        sent: list[str] = []
+
+        class _WS:
+            async def send_text(self, text):
+                sent.append(text)
+
+            async def send_bytes(self, payload):
+                pass
+
+        hub = _Hub()
+        client = _Client(_WS())
+        hub.clients.add(client)
+        stage = {"kind": "stage", "stage": {"x": 1e-6, "y": 0.0, "z": 0.0,
+                                            "alpha": 0.0, "beta": 0.0}}
+        _handle(hub, [b"state", json.dumps(stage).encode()])
+        _handle(hub, [b"state", json.dumps(
+            {"kind": "eds_spectrum", "counts": [1, 2, 3]}).encode()])
+
+        assert hub.last_state["kind"] == "stage"
+        assert hub.stage_pose() is not None
+        messages = [json.loads(payload) for _, payload in client._out]
+        kinds = [m["kind"] for m in messages if "kind" in m]
+        assert kinds == ["stage", "eds_spectrum"]
 
     def test_one_stalled_client_does_not_stall_the_others(self):
         from nimbus.companion.server import _Client, _Hub

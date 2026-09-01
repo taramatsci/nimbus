@@ -13,6 +13,7 @@ instrument wrote it, under which conventions, and what it could not measure.
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,7 @@ def event_group_name(step_index: int) -> str:
 
 
 KNOWN_PAYLOAD_KEYS = frozenset(
-    {"haadf", "eds", "eds_map", "diffraction", "metadata", "_filename"}
+    {"haadf", "eds", "eds_map", "diffraction", "point", "metadata", "_filename"}
 )
 
 
@@ -204,6 +205,7 @@ class ZarrSink:
             eds_spectrum=payload.get("eds"),
             eds_cube=payload.get("eds_map"),
             diffraction=payload.get("diffraction"),
+            point=payload.get("point"),
         )
         event = step_tree.get("/entry/measurement/event")
         if not isinstance(event, Group):
@@ -237,12 +239,39 @@ class ZarrSink:
         if self.closed or self._root is None:
             self.closed = True
             return
+
+        # Recorded before anything that can fail. A run interrupted before its
+        # first append has no snapshot to build an entry from, and writing one
+        # from ``{}`` raises — which used to take the ``complete`` flag down
+        # with it, leaving a store that says nothing about whether it finished.
+        self._root.attrs["steps"] = self.steps_written
+        self._root.attrs["complete"] = not self._failed
+
         # A run that appended nothing still gets its entry, so an aborted or
         # empty run produces a well-formed store rather than a rootless one.
         # Forced, because there may be no snapshot to build it from.
-        self._write_static_half(self.snapshot or self.first_snapshot, force=True)
+        #
+        # Guarded so that failing to describe the instrument cannot also cost
+        # the run state below. The static half is metadata about the
+        # acquisition; ``complete`` and consolidation are what make the store
+        # readable and honest about whether it finished, and losing those to a
+        # metadata error would turn a recoverable run into an unreadable one.
+        try:
+            self._write_static_half(self.snapshot or self.first_snapshot, force=True)
+        except Exception as exc:  # noqa: BLE001 - must not cost the run state
+            from ..runs.logging import get_logger
 
-        self._root.attrs["steps"] = self.steps_written
-        self._root.attrs["complete"] = not self._failed
+            get_logger().warning(
+                "no entry written for %s: %s: %s", self.path, type(exc).__name__, exc
+            )
+            warnings.warn(
+                f"the static half of the store could not be written "
+                f"({type(exc).__name__}: {exc}), so this archive may lack "
+                "sample identity and start time. The acquired data and the "
+                "run state are intact.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
         consolidate(self.path)
         self.closed = True

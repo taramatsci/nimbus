@@ -38,6 +38,13 @@ class MemoryCatalog:
         if edge not in self.links:
             self.links.append(edge)
 
+    def relations(self, identifier: str) -> list[tuple[str, str]]:
+        return [
+            (relation, target)
+            for source, target, relation in self.links
+            if source == identifier
+        ]
+
     def attach(self, identifier: str, path: str, *, external: bool = False) -> None:
         self.attachments.append(
             {"identifier": identifier, "path": path, "external": external}

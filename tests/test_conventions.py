@@ -26,7 +26,7 @@ from nimbus.metadata.conventions import (
     UNVERIFIED,
     CONVENTIONS_VERSION,
     INSTITUTE_CODE,
-    KADI_IDENTIFIER_MAX_LEN,
+    CATALOG_IDENTIFIER_MAX_LEN,
     MATERIAL_VOCABULARY,
     NO_PARENT,
     PIXEL_CALIBRATION_SOURCES,
@@ -71,7 +71,7 @@ def test_budget_leaves_room_for_a_kadi_run_identifier():
     Kadi's own limit is 50. If either number is edited without the other, a
     Phase 5 record identifier silently overflows and Kadi rejects the push.
     """
-    assert SAMPLE_ID_MAX_LEN + RUN_SUFFIX_BUDGET <= KADI_IDENTIFIER_MAX_LEN
+    assert SAMPLE_ID_MAX_LEN + RUN_SUFFIX_BUDGET <= CATALOG_IDENTIFIER_MAX_LEN
 
 
 def test_nested_subsamples_are_representable():

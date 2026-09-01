@@ -45,14 +45,11 @@ EXPERIMENTS = {
         mic, sample_id=SAMPLE, shape=(32, 32), **kw
     ),
     "point_eds": lambda mic, **kw: run_point_eds(
-        mic, sample_id=SAMPLE, beam_position_m=(0.0, 0.0), shape=(32, 32), **kw
-    ),
+        mic, sample_id=SAMPLE, beam_position_m=(0.0, 0.0), shape=(32, 32), **kw, eds_dwell=1.0),
     "eds_map": lambda mic, **kw: run_eds_map(
-        mic, sample_id=SAMPLE, scan_shape=(2, 2), haadf_shape=(32, 32), **kw
-    ),
+        mic, sample_id=SAMPLE, scan_shape=(2, 2), haadf_shape=(32, 32), **kw, eds_dwell=1.0),
     "particle_loop": lambda mic, **kw: run_particle_loop(
-        mic, sample_id=SAMPLE, shape=(32, 32), **kw
-    ),
+        mic, sample_id=SAMPLE, shape=(32, 32), **kw, eds_dwell=1.0),
     "tilt_series": lambda mic, **kw: run_tilt_series(
         mic,
         sample_id=SAMPLE,
@@ -294,3 +291,160 @@ def test_the_manifest_identifies_the_instrument(name, tmp_path):
     assert manifest["instrument_model"] == "mock"
     assert manifest["vendor"], f"{name} archived under no vendor conventions"
     assert manifest["started_utc"], "a run with no start time cannot be ordered"
+
+
+# --- a run that did not finish -------------------------------------------
+
+
+class _FailingEDS(MockMicroscope):
+    """A microscope whose EDS dies part-way through a map.
+
+    ``error`` is the class to raise, so the same double covers a detector
+    fault and an operator's Ctrl-C — the two differ only in that one is not an
+    ``Exception``, which is exactly the distinction that let ``KeyboardInterrupt``
+    slip past a bare ``except Exception``.
+    """
+
+    def __init__(self, error, fail_after=2, **kwargs):
+        super().__init__(**kwargs)
+        self._error = error
+        self._fail_after = fail_after
+        self._calls = 0
+
+    def acquire_eds(self, *args, **kwargs):
+        self._calls += 1
+        if self._calls > self._fail_after:
+            raise self._error("EDS stopped part-way through the map")
+        return super().acquire_eds(*args, **kwargs)
+
+
+def _store_complete_flag(run):
+    import zarr
+
+    return zarr.open_group(str(run / STORE_NAME), mode="r").attrs.get("complete")
+
+
+def test_an_exception_mid_map_still_archives_as_incomplete(tmp_path):
+    """The observed defect: an interrupted map left no manifest at all.
+
+    A run directory with a store and no ``run.json`` is invisible to every
+    sweep and gallery there is, so the hours of data in it may as well not
+    exist. A run that started gets a record; whether it finished is a field in
+    that record, not the difference between having one and not.
+    """
+    mic = _FailingEDS(RuntimeError, rng=np.random.default_rng(0))
+
+    with pytest.raises(RuntimeError, match="stopped part-way"):
+        run_eds_map(
+            mic, sample_id=SAMPLE, scan_shape=(2, 2), haadf_shape=(32, 32),
+            eds_dwell=1.0, data_root=tmp_path,
+        )
+
+    run = _only_run(tmp_path)
+    manifest = json.loads((run / MANIFEST_NAME).read_text())
+    assert manifest["experiment"] == "eds_map"
+    assert manifest["complete"] is False
+    assert _store_complete_flag(run) is False
+
+
+def test_a_keyboard_interrupt_mid_map_archives_and_still_propagates(tmp_path):
+    """Ctrl-C is how an operator ends a run, not an error to be swallowed."""
+    mic = _FailingEDS(KeyboardInterrupt, rng=np.random.default_rng(0))
+
+    with pytest.raises(KeyboardInterrupt):
+        run_eds_map(
+            mic, sample_id=SAMPLE, scan_shape=(2, 2), haadf_shape=(32, 32),
+            eds_dwell=1.0, data_root=tmp_path,
+        )
+
+    run = _only_run(tmp_path)
+    manifest = json.loads((run / MANIFEST_NAME).read_text())
+    assert manifest["complete"] is False
+    assert _store_complete_flag(run) is False
+
+
+def test_an_aborted_tracked_tilt_series_says_it_is_incomplete(tmp_path):
+    """A series stopped at the operator's word is partial, not finished.
+
+    It archives through the success path — the frames it did take are worth
+    keeping — but a sweep must not count twelve tilts of sixty as a completed
+    tomogram.
+    """
+    seen = []
+
+    def should_stop():
+        seen.append(len(seen))
+        return len(seen) > 1
+
+    result = EXPERIMENTS["tracked_tilt_series"](
+        _mock(), data_root=tmp_path, should_stop=should_stop
+    )
+
+    assert result.aborted is True
+    run = _only_run(tmp_path)
+    manifest = json.loads((run / MANIFEST_NAME).read_text())
+    assert manifest["complete"] is False
+    assert _store_complete_flag(run) is False
+    assert (run / ARCHIVE_NAME).is_file(), "the frames it did take were dropped"
+
+
+def test_a_tracked_series_that_runs_to_the_end_stays_complete(tmp_path):
+    """The marking must be the exception, or ``complete`` means nothing."""
+    result = EXPERIMENTS["tracked_tilt_series"](
+        _mock(), data_root=tmp_path, should_stop=lambda: False
+    )
+
+    assert result.aborted is False
+    run = _only_run(tmp_path)
+    assert json.loads((run / MANIFEST_NAME).read_text())["complete"] is True
+    assert _store_complete_flag(run) is True
+
+
+# --- the map's quick-look ------------------------------------------------
+
+
+def test_the_eds_map_writes_a_preview_like_every_other_experiment(tmp_path):
+    """Observed on the scope: point_eds left a preview and eds_map did not.
+
+    "Did the counts come from the feature" is the question asked of a map in
+    the thirty seconds after it finishes, and answering it by opening HDF5 is
+    how a black survey went unnoticed for several attempts.
+    """
+    pytest.importorskip("matplotlib", reason="the map preview is a figure")
+
+    run_eds_map(
+        _mock(), sample_id=SAMPLE, scan_shape=(2, 2), haadf_shape=(32, 32),
+        eds_dwell=1.0, data_root=tmp_path,
+    )
+
+    run = _only_run(tmp_path)
+    preview = run / "preview.png"
+    assert preview.is_file(), "the map archived no quick-look image"
+    assert preview.stat().st_size > 0
+    manifest = json.loads((run / MANIFEST_NAME).read_text())
+    assert manifest["files"]["preview"] == "preview.png"
+
+
+def test_a_preview_that_cannot_be_written_does_not_fail_the_map(monkeypatch, tmp_path):
+    """A convenience file must never cost an acquisition.
+
+    Matplotlib is not a hard dependency and a figure can fail on a headless
+    box for reasons that have nothing to do with the data already on disk.
+    """
+    import nimbus.nxem.preview as preview_module
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("no display, no figure")
+
+    monkeypatch.setattr(preview_module, "write_map_preview", explode)
+
+    run_eds_map(
+        _mock(), sample_id=SAMPLE, scan_shape=(2, 2), haadf_shape=(32, 32),
+        eds_dwell=1.0, data_root=tmp_path,
+    )
+
+    run = _only_run(tmp_path)
+    manifest = json.loads((run / MANIFEST_NAME).read_text())
+    assert manifest["complete"] is True, "a failed preview failed the run"
+    assert "preview" not in manifest["files"]
+    assert (run / ARCHIVE_NAME).is_file()

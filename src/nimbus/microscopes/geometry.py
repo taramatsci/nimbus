@@ -98,3 +98,71 @@ def pixel_to_normalised(
         normalised_axis(col_orig, cols_orig),
         normalised_axis(row_orig, rows_orig),
     )
+
+
+def rotate_region_px(
+    region: tuple[int, int, int, int],
+    survey_shape: tuple[int, int],
+    rot90_k: int,
+) -> tuple[int, int, int, int]:
+    """Carry a ``(left, top, width, height)`` box through ``np.rot90``.
+
+    An EDS map's region is expressed in the *raw* survey's pixels, but the
+    companion HAADF is rotated by ``rot90_k`` before anyone sees it. Drawing
+    the raw box on the rotated image puts it somewhere else entirely — and it
+    would look plausible, which is the dangerous part.
+
+    ``survey_shape`` is the raw ``(rows, cols)``, before rotation.
+    """
+    left, top, width, height = (int(v) for v in region)
+    rows, cols = int(survey_shape[0]), int(survey_shape[1])
+    k = int(rot90_k) % 4
+    if k == 0:
+        return left, top, width, height
+    if k == 1:
+        # np.rot90(m)[i, j] == m[j, cols - 1 - i]: a column becomes a row.
+        return top, cols - left - width, height, width
+    if k == 2:
+        return cols - left - width, rows - top - height, width, height
+    return rows - top - height, left, height, width
+
+
+def normalised_to_pixel(
+    fraction: tuple[float, float],
+    shape: tuple[int, int],
+    rot90_k: int = 0,
+) -> tuple[int, int]:
+    """``(x, y)`` in ``[-1, 1]`` -> the ``(row, col)`` it came from.
+
+    The inverse of :func:`pixel_to_normalised`, and the reason a point EDS
+    spectrum can be shown as a marker on its own survey: the beam position is
+    recorded as a fraction of the scan field, and a preview needs a pixel.
+
+    Round-trips with ``pixel_to_normalised`` for every pixel of a frame; the
+    tests assert that rather than trusting the algebra.
+    """
+    x, y = float(fraction[0]), float(fraction[1])
+    rows_post, cols_post = int(shape[0]), int(shape[1])
+    k = int(rot90_k) % 4
+
+    rows_orig, cols_orig = (
+        (rows_post, cols_post) if k in (0, 2) else (cols_post, rows_post)
+    )
+
+    # normalised_axis is ``-1 + 2 * index / count`` — a LEFT-EDGE convention
+    # spanning [-1, 1) and dividing by ``count``, not ``count - 1``. Inverting
+    # it as though the axis were pixel-centred puts every point half a pixel
+    # out and lands the last column outside the frame entirely.
+    def _index(value: float, n: int) -> int:
+        return int(round((value + 1.0) * n / 2.0))
+
+    col_orig = _index(x, cols_orig)
+    row_orig = _index(y, rows_orig)
+
+    if k == 0:
+        return row_orig, col_orig
+    if k == 1:
+        return cols_orig - 1 - col_orig, row_orig
+    if k == 2:
+        return rows_orig - 1 - row_orig, cols_orig - 1 - col_orig
+    return col_orig, rows_orig - 1 - row_orig

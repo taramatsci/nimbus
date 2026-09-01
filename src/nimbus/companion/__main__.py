@@ -50,6 +50,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     p.add_argument(
+        "--data-root",
+        default=None,
+        help=(
+            "Directory the REVIEW tab lists runs from "
+            "(default: $NIMBUS_DATA_ROOT, which every experiment writes under)"
+        ),
+    )
+    p.add_argument(
         "--publisher-timeout",
         type=float,
         default=15.0,
@@ -105,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         kernel_token=token,
         max_clients=args.max_clients,
         bookmarks_file=args.bookmarks_file,
+        data_root=args.data_root,
     )
     print(f"[companion] http://{args.host}:{args.port}  frames <- {frames_address}")
     if token is not None:

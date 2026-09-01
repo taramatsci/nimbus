@@ -20,7 +20,7 @@ from nimbus.catalog import (
     record_from_tree,
     term_iri_for,
 )
-from nimbus.metadata.conventions import KADI_IDENTIFIER_MAX_LEN
+from nimbus.metadata.conventions import CATALOG_IDENTIFIER_MAX_LEN
 from nimbus.metadata.sample import StaticSampleSource
 from nimbus.metadata.snapshot import acquisition_snapshot
 from nimbus.microscopes.mock import MockMicroscope
@@ -121,7 +121,7 @@ def test_runs_in_the_same_minute_do_not_collide():
 def test_identifiers_fit_the_backend_limit():
     long_sample = "fkf-steel-20261231-99-g2-l1"
     identifier = make_identifier(long_sample, "run-20260810T142550-9f2c1a")
-    assert len(identifier) <= KADI_IDENTIFIER_MAX_LEN
+    assert len(identifier) <= CATALOG_IDENTIFIER_MAX_LEN
 
 
 def test_the_sample_id_is_never_mangled():
@@ -302,3 +302,46 @@ def test_camera_length_travels_with_the_mode_that_makes_it_meaningful():
     extras = extras_from_tree(_tree())
     assert "entry.measurement.event.instrument.optics.camera_length" in extras
     assert extras["entry.nimbus.imaging_mode"]["value"] in ("TEM", "STEM")
+
+
+# --- the optional extra -----------------------------------------------------
+
+
+def test_kadi_absent_names_the_extra_to_install(monkeypatch):
+    """A bare ModuleNotFoundError mid-session is a puzzle; an install line is
+    an instruction. Same rule as the analysis and companion extras.
+
+    Verified before kadi-apy was installed on this machine and pinned here so
+    it stays true once it is — the failure only appears on a host without it,
+    which is exactly the host least able to debug it.
+    """
+    import builtins
+
+    import pytest
+
+    from nimbus.catalog import CatalogConfig, KadiCatalog
+
+    real_import = builtins.__import__
+
+    def _no_kadi(name, *args, **kwargs):
+        if name == "kadi_apy" or name.startswith("kadi_apy."):
+            raise ImportError("No module named 'kadi_apy'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_kadi)
+
+    catalog = KadiCatalog(CatalogConfig(host="https://kadi.invalid"))
+    with pytest.raises(ImportError) as excinfo:
+        catalog.manager
+
+    message = str(excinfo.value)
+    assert "nimbus[catalog]" in message, "the message must name the extra"
+    assert "Depositing to Kadi4Mat" in message, "and what was being attempted"
+
+
+def test_constructing_a_catalog_needs_neither_token_nor_network():
+    """A run that ends up not depositing must not have required credentials to
+    get that far — the manager is built on first use, not at construction."""
+    from nimbus.catalog import CatalogConfig, KadiCatalog
+
+    KadiCatalog(CatalogConfig(host="https://kadi.invalid"))

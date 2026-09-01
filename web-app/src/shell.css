@@ -1,339 +1,470 @@
-/* Console shell — direction 1a "Rail console".
-   Viewport hero + one 400px right rail. Nothing scrolls at 1600x900. */
-
-.app {
+.console {
   position: relative;
   height: 100vh;
-  padding: var(--page-pad);
-  display: grid;
-  /* top bar · the console · the audit strip, which takes what it asks for. */
-  grid-template-rows: var(--topbar-h) minmax(0, 1fr) auto;
-  gap: var(--gap);
-  background: var(--bg);
-}
-
-.app-main {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--rail-w);
-  gap: 12px;
-  min-height: 0;
-}
-
-.app-hero {
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-}
-
-.app-rail {
-  min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  background: var(--window);
+  color: var(--text);
 }
 
-/* Below the design's target width the rail is the first thing to go.
-   No mobile layout is intended. */
-@media (max-width: 1279px) {
-  .app-main {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .app-rail {
-    display: none;
-  }
+.console__body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
 }
 
-/* ------------------------------------------------------------- top bar --- */
-
-.topbar {
-  height: var(--topbar-h);
+.titlebar {
+  height: var(--titlebar-h);
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 12px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
+  gap: var(--space-3xl);
+  padding-left: var(--space-3xl);
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
 }
 
-.topbar-spacer {
-  flex: 1 1 auto;
-}
-
-.wordmark {
+.titlebar__centre {
+  flex: 1;
   display: flex;
   align-items: center;
-  gap: 9px;
+  justify-content: center;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.titlebar__right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xl);
+  padding-right: var(--space-lg);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: none;
   user-select: none;
 }
 
-.wordmark-mark {
-  width: 12px;
-  height: 12px;
-  border-radius: 3px;
-  transform: rotate(45deg);
-  background: linear-gradient(140deg, var(--accent), var(--accent-deep));
+.brand__mark {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border: 2.5px solid var(--accent);
+  border-radius: var(--radius-round);
+}
+
+.brand__name {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-brand);
+}
+
+.titlebar .seg {
   flex: none;
 }
 
-.wordmark-text {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  white-space: nowrap;
-}
-
-.wordmark-name {
-  font-family: var(--font-ui);
-  font-weight: 700;
-  font-size: 12.5px;
-  letter-spacing: 0.05em;
-  color: var(--ink);
-}
-
-.wordmark-sub {
-  font-family: var(--font-ui);
-  font-weight: 500;
-  font-size: 12.5px;
-  color: var(--ink-3);
-}
-
-.topbar-divider {
-  width: 1px;
-  height: 20px;
-  background: var(--border);
+.mirror {
   flex: none;
-}
-
-/* Mode badge — mutually exclusive, always visible. */
-.mode {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.mode-badge {
-  font-family: var(--font-mono);
-  font-weight: 700;
+  padding: var(--space-3xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  background: var(--inset);
   font-size: 10px;
-  letter-spacing: 0.1em;
-  padding: 4px 8px;
-  border-radius: 6px;
-  color: var(--notebook);
-  background: var(--notebook-fill);
-  border: 1px solid var(--notebook-line);
-}
-
-.mode-caption {
-  font-family: var(--font-ui);
-  font-weight: 400;
-  font-size: 10.5px;
-  color: var(--ink-4);
-}
-
-/* Connection cluster — calm by design; a kernel restart is not an error. */
-.conn {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-tab);
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
-.conn-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
-  flex: none;
-}
-
-.conn-dot--fresh {
-  background: var(--fresh);
-  animation: pulse 2.4s ease-in-out infinite;
-}
-
-.conn-dot--aging {
-  background: var(--aging);
-  animation: creep 1.4s ease-in-out infinite;
-}
-
-.conn-dot--stale {
-  background: var(--stale);
-}
-
-.conn-text {
-  font-family: var(--font-ui);
-  font-weight: 500;
-  font-size: 10.5px;
-  color: var(--ink-2);
-}
-
-.conn-fps {
-  font-family: var(--font-mono);
-  font-weight: 600;
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-3);
-}
-
-/* Icon buttons. */
-.icon-btn {
-  width: 28px;
-  height: 28px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border-radius: 7px;
-  background: var(--surface-3);
-  border: 1px solid var(--border-2);
-  color: var(--ink-3);
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-
-.icon-btn:hover:not(:disabled) {
-  background: var(--surface);
-  border-color: var(--ink-4);
-}
-
-.icon-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-/* --------------------------------------------------------- pen indicator --- */
-/* First-class and impossible to miss: the chip is filled and bordered in the
-   holder's own colour, so "who is driving" is answered by hue before it is
-   read as text. */
+/* pen */
 
 .pen {
   display: flex;
   align-items: center;
-  gap: 7px;
-  flex: none;
-  padding: 5px 10px;
-  border-radius: 7px;
+  gap: 13px;
+  height: 36px;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0 var(--space-xs) 0 var(--space-xl);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control-lg);
   white-space: nowrap;
-  border: 1px solid var(--border-2);
-  background: var(--surface-3);
-  color: var(--ink-2);
+}
+
+.pen--mine {
+  background: var(--accent-fill-2);
+  border-color: var(--accent);
+  color: var(--accent-text);
 }
 
 .pen--web {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: var(--accent-deep);
+  background: var(--accent-fill);
+  border-color: var(--accent-line);
+  color: var(--accent-text);
 }
 
 .pen--notebook {
-  color: var(--notebook);
-  background: var(--notebook-fill);
-  border-color: var(--notebook-line);
+  background: var(--amber-fill-2);
+  border-color: var(--amber-line-2);
+  color: var(--amber-text-2);
 }
 
+/* The design's token set has no violet "agent" family, so a claude-held pen
+   borrows the overlay-marker yellow over the darkest well — distinct from the
+   operator's accent and the notebook's amber without inventing a colour. */
 .pen--claude {
-  color: var(--agent);
-  background: var(--agent-fill);
-  border-color: var(--agent-line);
+  background: var(--well);
+  border-color: var(--marker);
+  color: var(--marker-text);
 }
 
 .pen--free {
-  color: var(--ink-3);
+  background: var(--inset);
+  border-color: var(--border-control);
+  color: var(--text-muted);
 }
 
-.pen-eyebrow {
-  font-family: var(--font-ui);
-  font-weight: 700;
-  font-size: 9px;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  opacity: 0.75;
+.pen__status {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
-.pen-holder {
-  font-family: var(--font-ui);
-  font-weight: 600;
-  font-size: 11.5px;
-  color: currentColor;
+.pen:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
-.pen-divider {
+.pen__label {
+  flex: none;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-cap-2);
+  opacity: 0.8;
+}
+
+.pen__holder {
+  flex: none;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+}
+
+.pen__divider {
   width: 1px;
-  height: 12px;
-  background: currentColor;
-  opacity: 0.3;
+  height: 18px;
+  flex: none;
+  background: var(--hairline-light-3);
 }
 
-.pen-reason {
-  font-family: var(--font-ui);
-  font-weight: 400;
-  font-size: 10.5px;
-  opacity: 0.85;
+.pen__reason {
+  font-size: var(--fs-md);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.pen-duration {
+.pen__time {
+  flex: none;
   font-family: var(--font-mono);
-  font-weight: 500;
-  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
+  font-size: var(--fs-mono-xs);
   opacity: 0.85;
 }
 
-/* A missing kernel is a calm statement of fact with the fix in it, not an error. */
-.kernel-chip {
+.pen .btn--overlay {
   flex: none;
-  padding: 4px 9px;
-  border-radius: 6px;
-  background: var(--bg);
+  margin-left: var(--space-2xs);
+}
+
+.pen .btn--overlay:disabled {
+  background: none;
+  border-color: transparent;
+  color: currentColor;
+  opacity: 0.4;
+}
+
+/* session controls */
+
+.sample {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  height: var(--h-30);
+  flex: none;
+  padding: 0 var(--space-md);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+}
+
+.sample__label {
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-cap-2);
+  color: var(--text-8);
+}
+
+.sample__input {
+  width: 128px;
+  border: none;
+  background: none;
+  outline: none;
+  font-size: var(--fs-mono-xs);
+  color: var(--text);
+}
+
+.sample__input::placeholder {
+  color: var(--text-9);
+}
+
+.sample:focus-within {
+  border-color: var(--accent);
+}
+
+.kernel {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex: none;
+  font-size: var(--fs-body);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.kernel__dot {
+  width: var(--dot);
+  height: var(--dot);
+  flex: none;
+  border-radius: var(--radius-round);
+  background: var(--green);
+}
+
+.kernel__name {
+  font-size: var(--fs-mono-xs);
+  color: var(--text);
+}
+
+.kernel--absent {
+  padding: 0 var(--space-md);
+  height: var(--h-26);
+  border: 1px solid var(--amber-line);
+  border-radius: var(--radius-sm);
+  background: var(--amber-fill);
+  color: var(--amber-text);
+  font-size: var(--fs-label);
+}
+
+/* rail */
+
+.rail {
+  width: var(--rail-w);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+
+.rail__head {
+  flex: none;
+  padding: var(--space-md) var(--space-3xl) 0;
+}
+
+.rail__head--lower {
+  padding-top: var(--space-lg);
+}
+
+.rail__body {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  padding: var(--space-sm) var(--space-xl) var(--space-2xl);
+  min-height: var(--space-lg);
+}
+
+.rail__lower {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--chrome);
+  border-top: 1px solid var(--border);
+}
+
+.rail__body--lower {
+  padding-bottom: var(--space-sm);
+}
+
+.rail__spacer {
+  flex: 1;
+}
+
+.rail__footer {
+  flex: none;
+  padding: 0 var(--space-xl) var(--space-xl);
+}
+
+.rail__library {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  height: 36px;
+  padding: 0 11px;
   border: 1px solid var(--border);
-  font-family: var(--font-ui);
-  font-weight: 500;
-  font-size: 10.5px;
-  color: var(--ink-3);
-  white-space: nowrap;
+  border-radius: var(--radius-control-lg);
+  background: var(--inset);
+  font-size: var(--fs-body);
+  color: var(--text-9);
 }
 
-/* --------------------------------------------------------- bar buttons --- */
+.rail__library-label {
+  flex: 1;
+}
 
-.btn--bar {
+/* live */
+
+.live {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+}
+
+.live__stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--viewport);
+}
+
+.task-panel {
+  width: var(--task-panel-w);
   flex: none;
-  padding: 6px 11px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+}
+
+.task-panel__head {
+  flex: none;
+  padding: var(--space-xl) var(--space-3xl) 0;
+}
+
+/* placeholder pages */
+
+.page {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--space-6xl);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5xl);
+}
+
+.page__head {
+  max-width: 720px;
+}
+
+.page__title {
+  margin: 0;
+  font-size: var(--fs-page);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-title);
+}
+
+.page__lede {
+  margin: var(--space-sm) 0 0;
+  font-size: var(--fs-base);
+  color: var(--text-muted);
+  line-height: var(--lh-relaxed);
+  text-wrap: pretty;
+}
+
+.page__card {
+  max-width: 560px;
+  padding: var(--space-3xl);
+}
+
+.page__note {
+  margin: var(--space-md) 0 0;
+  font-size: var(--fs-body);
+  color: var(--text-6);
+  line-height: var(--lh-relaxed);
+  text-wrap: pretty;
+}
+
+/* status bar */
+
+.statusbar {
+  height: var(--statusbar-h);
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xl);
+  padding: 0 var(--space-3xl);
+  background: var(--chrome);
+  border-top: 1px solid var(--border);
+}
+
+.statusbar__dot {
+  width: var(--dot-lg);
+  height: var(--dot-lg);
+  flex: none;
+  border-radius: var(--radius-round);
+}
+
+.statusbar__dot--fresh {
+  background: var(--green);
+  animation: pulse 1.8s infinite;
+}
+
+.statusbar__dot--aging {
+  background: var(--amber);
+  animation: creep 1.4s ease-in-out infinite;
+}
+
+.statusbar__dot--stale {
+  background: var(--danger);
+}
+
+.statusbar__clock {
+  flex: none;
+  font-size: var(--fs-mono-sm);
+  color: var(--text-5);
+}
+
+.statusbar__event {
+  font-size: var(--fs-base);
+  color: var(--text-2);
+  overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-.btn--accent {
-  background: var(--accent);
-  border-color: var(--accent-deep);
-  color: oklch(0.16 0.02 285);
+.statusbar__spacer {
+  flex: 1;
 }
 
-.btn--accent:hover:not(:disabled) {
-  background: var(--accent-deep);
-  border-color: var(--accent-deep);
-  color: oklch(0.16 0.02 285);
+.statusbar__metrics {
+  flex: none;
+  display: flex;
+  gap: var(--space-4xl);
+  font-size: var(--fs-mono-sm);
+  color: var(--text-5);
 }
 
-/* Break glass is outlined, never filled: it must read as an interruption, not
-   as the obvious next thing to press. */
-.btn--glass {
-  background: transparent;
-  border-color: var(--stale);
-  color: var(--stale);
-}
-
-.btn--glass:hover:not(:disabled) {
-  background: oklch(0.35 0.10 25 / 0.35);
-  border-color: var(--stale);
-  color: var(--stale);
-}
-
-.btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-/* ------------------------------------------------------- ambient border --- */
-/* Someone else is driving. Rings the whole console in their colour. */
+/* ambient ring */
 
 .ambient {
   position: absolute;
@@ -342,15 +473,45 @@
   z-index: 40;
 }
 
+.ambient--web {
+  box-shadow: inset 0 0 0 3px var(--accent);
+}
+
 .ambient--notebook {
-  box-shadow: inset 0 0 0 3px var(--notebook);
+  box-shadow: inset 0 0 0 3px var(--amber);
 }
 
 .ambient--claude {
-  box-shadow: inset 0 0 0 3px var(--agent);
+  box-shadow: inset 0 0 0 3px var(--marker);
 }
 
-/* --------------------------------------------------------------- modal --- */
+/* toast */
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 64px;
+  transform: translateX(-50%);
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+  max-width: min(720px, calc(100vw - 48px));
+  padding: var(--space-xl) var(--space-4xl);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card-lg);
+  font-size: var(--fs-md);
+  box-shadow: var(--shadow-toast);
+  text-wrap: pretty;
+}
+
+.toast--amber {
+  background: var(--amber-fill-2);
+  border-color: var(--amber-line-2);
+  color: var(--amber-text-2);
+}
+
+/* modal */
 
 .scrim {
   position: fixed;
@@ -358,79 +519,115 @@
   z-index: 60;
   display: grid;
   place-items: center;
-  background: oklch(0.115 0.008 285 / 0.72);
+  background: var(--scrim-strong);
   backdrop-filter: blur(3px);
 }
 
 .modal {
-  width: min(520px, calc(100vw - 48px));
-  padding: 20px;
+  width: min(560px, calc(100vw - 48px));
+  padding: var(--space-4xl);
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  border-radius: 22px;
-  background: var(--surface);
-  border: 1px solid var(--border-2);
+  gap: var(--space-lg);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
 }
 
-.modal-title {
+.modal__title {
   margin: 0;
-  font-family: var(--font-ui);
-  font-weight: 700;
-  font-size: 15px;
-  color: var(--ink);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-title);
+  color: var(--text);
 }
 
-.modal-copy {
+.modal__copy {
   margin: 0;
-  font-family: var(--font-ui);
-  font-weight: 400;
-  font-size: 12px;
+  font-size: var(--fs-body);
   line-height: 1.6;
-  color: var(--ink-2);
+  color: var(--text-muted);
   text-wrap: pretty;
 }
 
-.modal-mono {
+.modal__mono {
   font-family: var(--font-mono);
-  font-weight: 500;
-  font-size: 11.5px;
-  color: var(--ink);
+  font-size: var(--fs-mono-xs);
+  color: var(--text);
 }
 
-.modal-actions {
+/* The always-present break-glass trigger is deliberately an outline: in any
+   one flow the dialog's confirm is the only solid danger button, so "danger,
+   solid, filled" always means "this click is the irreversible one". */
+.btn--glass {
+  background: none;
+  border-color: var(--danger-line-soft);
+  border-style: dashed;
+  color: var(--danger-text-soft);
+  font-weight: var(--fw-regular);
+  font-size: var(--fs-body);
+}
+
+.btn--glass:hover:not(:disabled):not([aria-disabled='true']) {
+  border-style: solid;
+  background: var(--danger-fill);
+  color: var(--danger-text);
+}
+
+.btn--danger-solid {
+  background: var(--danger-fill);
+  border-color: var(--danger-line);
+  color: var(--danger-text);
+  font-weight: var(--fw-semibold);
+}
+
+.btn--danger-solid:hover:not(:disabled):not([aria-disabled='true']) {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--text);
+}
+
+.modal__actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
+  gap: var(--space-sm);
+  margin-top: var(--space-xs);
 }
 
-/* ----------------------------------------------------- shortcut overlay --- */
+/* shortcut overlay */
 
 .glass {
-  width: min(440px, calc(100vw - 48px));
-  padding: 16px 18px;
+  width: min(460px, calc(100vw - 48px));
+  padding: var(--space-3xl);
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  border-radius: 11px;
-  background: oklch(0.20 0.012 285 / 0.88);
-  border: 1px solid var(--border-2);
-  backdrop-filter: blur(6px);
+  gap: var(--space-md);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  box-shadow: var(--shadow-toast);
+}
+
+.panel-eyebrow {
+  font-size: var(--fs-label);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-label);
+  text-transform: uppercase;
+  color: var(--text-faint);
 }
 
 .shortcuts {
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-xs);
 }
 
 .shortcut {
   display: grid;
   grid-template-columns: 108px 1fr;
   align-items: baseline;
-  gap: 10px;
+  gap: var(--space-md);
 }
 
 .shortcut dt {
@@ -439,27 +636,25 @@
 
 .shortcut dd {
   margin: 0;
-  font-family: var(--font-ui);
-  font-size: 11px;
-  color: var(--ink-2);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
 }
 
 .glass-note {
   margin: 0;
-  font-family: var(--font-ui);
-  font-size: 10.5px;
-  line-height: 1.55;
-  color: var(--ink-4);
+  font-size: var(--fs-label);
+  line-height: var(--lh-relaxed);
+  color: var(--text-9);
+  text-wrap: pretty;
 }
 
 kbd {
   display: inline-block;
-  padding: 2px 5px;
-  border-radius: 5px;
-  background: var(--surface-3);
-  border: 1px solid var(--border-2);
+  padding: var(--space-3xs) var(--space-xs);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background: var(--inset);
   font-family: var(--font-mono);
-  font-weight: 500;
-  font-size: 10px;
-  color: var(--ink-2);
+  font-size: var(--fs-micro);
+  color: var(--text-muted);
 }

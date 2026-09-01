@@ -10,7 +10,12 @@ and forgets the copy, the USB stick carries a version that is subtly behind and
 nothing says so. This copies from the **installed package** at the moment you
 run it, so the bundle cannot be older than the code it came from.
 
-What lands on the stick::
+Two vendors, two bundles, one mechanism. ``--vendor jeol`` (the default) stages
+the JEOL server; ``--vendor tfs`` stages the TFS/Themis server. What differs is
+the file list, the launcher's pre-flight checks and whether a wheel has to
+travel with it — not how any of it is produced.
+
+What lands on the stick for ``--vendor jeol``::
 
     nimbus/
       deps/                          <- extract the pyzmq wheel here
@@ -18,15 +23,32 @@ What lands on the stick::
         nimbus/__init__.py
         nimbus/servers/__init__.py
         nimbus/servers/runlock.py
+        nimbus/servers/lutscan.py
         nimbus/servers/jeol/__init__.py
         nimbus/servers/jeol/server.py
       start-jeol-server.cmd
 
-Five Python files, two of which are real code — ``server.py`` imports exactly
-one internal module, and a test asserts it stays that way. The other three are
-package markers, and none of them imports anything.
+and for ``--vendor tfs``::
+
+    nimbus/
+      server/
+        nimbus/__init__.py
+        nimbus/servers/__init__.py
+        nimbus/servers/runlock.py
+        nimbus/servers/tfs/__init__.py
+        nimbus/servers/tfs/themis_server.py
+      start-themis-server.cmd
+
+The Themis bundle has no ``deps`` folder because that machine already has
+numpy, pyzmq and comtypes on its system Python — the JEOL PC does not have
+pyzmq, which is the only reason the wheel travels at all.
+
+Each server imports exactly one internal module, and a test asserts it stays
+that way for both. The rest are package markers, and none of them imports
+anything.
 
     nimbus stage-server --dest ~/usb --model f200
+    nimbus stage-server --dest ~/usb --vendor tfs
 """
 
 from __future__ import annotations
@@ -35,19 +57,55 @@ import argparse
 import shutil
 from pathlib import Path
 
-#: Package-relative paths that must travel, in import order.
-SERVER_FILES = (
-    "__init__.py",
-    "servers/__init__.py",
-    "servers/runlock.py",
-    # Beam positions for the MDP lookup-table scan. Ships with the bundle
-    # because the server uses it and imports nothing from the rest of nimbus.
-    "servers/lutscan.py",
-    "servers/jeol/__init__.py",
-    "servers/jeol/server.py",
-)
+#: Package-relative paths that must travel, per vendor, in import order.
+VENDOR_FILES = {
+    "jeol": (
+        "__init__.py",
+        "servers/__init__.py",
+        "servers/runlock.py",
+        # Beam positions for the MDP lookup-table scan. Ships with the bundle
+        # because the server uses it and imports nothing from the rest of
+        # nimbus.
+        "servers/lutscan.py",
+        "servers/jeol/__init__.py",
+        "servers/jeol/server.py",
+    ),
+    "tfs": (
+        "__init__.py",
+        "servers/__init__.py",
+        "servers/runlock.py",
+        "servers/tfs/__init__.py",
+        "servers/tfs/themis_server.py",
+    ),
+}
 
-LAUNCHER_NAME = "start-jeol-server.cmd"
+VENDORS = tuple(VENDOR_FILES)
+
+#: Kept for the JEOL callers that predate ``--vendor``.
+SERVER_FILES = VENDOR_FILES["jeol"]
+
+#: The one real server file in each bundle, derived rather than restated so a
+#: rename cannot leave the launcher pointing at a module that no longer exists.
+SERVER_SOURCES = {
+    vendor: next(
+        relative
+        for relative in files
+        if relative.startswith(f"servers/{vendor}/")
+        and not relative.endswith("__init__.py")
+    )
+    for vendor, files in VENDOR_FILES.items()
+}
+
+SERVER_MODULES = {
+    vendor: "nimbus." + relative[: -len(".py")].replace("/", ".")
+    for vendor, relative in SERVER_SOURCES.items()
+}
+
+LAUNCHER_NAMES = {"jeol": "start-jeol-server.cmd", "tfs": "start-themis-server.cmd"}
+
+LAUNCHER_NAME = LAUNCHER_NAMES["jeol"]
+
+DEFAULT_PORTS = {"jeol": 7002, "tfs": 7001}
 
 #: Windows launcher. ``PYTHONPATH`` is set inside the window rather than
 #: system-wide on purpose: nothing about conda, the registry or the machine is
@@ -92,7 +150,7 @@ python -c "import PyJEM; print('PyJEM ok')" || (
   echo PyJEM did not import. Wrong conda environment?
   pause & exit /b 1
 )
-python -c "import nimbus.servers.jeol.server; print('server module ok')" || (
+python -c "import {module}; print('server module ok')" || (
   echo.
   echo The server module did not import. Is {root}\\server\\nimbus present?
   pause & exit /b 1
@@ -100,7 +158,69 @@ python -c "import nimbus.servers.jeol.server; print('server module ok')" || (
 
 echo.
 echo --- starting server (add --offline to rehearse with the beam off) ---
-python -m nimbus.servers.jeol.server --model {model} --port {port} %*
+python -m {module} --model {model} --port {port} %*
+pause
+"""
+
+#: The Themis launcher, deliberately the same shape as the JEOL one: set
+#: PYTHONPATH for this window only, check each import separately, then start
+#: the server with ``python -m``.
+#:
+#: What is missing is the point. There is no ``conda activate``: the Themis PC
+#: runs plain ``python`` from cmd, with numpy, pyzmq and comtypes already on
+#: the system interpreter, and the TEM/TIA scripting COM objects registered
+#: machine-wide. Adding an environment step would invent a dependency the
+#: machine does not have.
+#:
+#: The four checks run before the server binds its socket or touches COM, so a
+#: failure names the layer that failed. numpy is checked separately from pyzmq
+#: because on this machine it must stay below 2.0 — the client pickles numpy
+#: scalars over the wire, and a numpy 1.x server cannot unpickle what numpy 2.x
+#: writes. The version the check prints is the fastest way to see that.
+TFS_LAUNCHER_TEMPLATE = """@echo off
+REM nimbus Themis server launcher — generated by nimbus.tools.stage_server.
+REM
+REM Run this from a plain command prompt on the Themis PC. There is no conda
+REM environment to activate and nothing to install: the system Python already
+REM has numpy, pyzmq and comtypes, and the TEM/TIA scripting COM objects are
+REM registered machine-wide.
+REM
+REM PYTHONPATH is set for this window only. Nothing on the machine is
+REM modified, so closing the window undoes everything.
+REM
+REM The server is started with `python -m`, not the `nimbus` command: nimbus is
+REM not installed on this PC and never will be. These are copied files run off
+REM PYTHONPATH, so there is no console script to call.
+
+set PYTHONPATH={root}\\server
+
+echo --- checking imports before touching the instrument ---
+python -c "import zmq; print('pyzmq', zmq.__version__)" || (
+  echo.
+  echo pyzmq did not import. Is this the same python the scope software uses?
+  pause & exit /b 1
+)
+python -c "import numpy; print('numpy', numpy.__version__)" || (
+  echo.
+  echo numpy did not import. It must be present, and below version 2.0:
+  echo the control PC pickles numpy scalars over the wire and a numpy 1.x
+  echo reader cannot unpickle what numpy 2.x wrote.
+  pause & exit /b 1
+)
+python -c "import comtypes; print('comtypes ok')" || (
+  echo.
+  echo comtypes did not import. Without it there is no COM, and no column.
+  pause & exit /b 1
+)
+python -c "import {module}; print('server module ok')" || (
+  echo.
+  echo The server module did not import. Is {root}\\server\\nimbus present?
+  pause & exit /b 1
+)
+
+echo.
+echo --- starting server ---
+python -m {module} --port {port} %*
 pause
 """
 
@@ -133,16 +253,63 @@ Nothing here installs anything. PYTHONPATH is set inside the launcher's window,
 so closing it leaves the machine exactly as it was.
 """
 
+TFS_README_TEMPLATE = """nimbus Themis server bundle
+===========================
+
+Generated by `nimbus.tools.stage_server`. Copy the whole `nimbus` folder to
+`{root}` on the Themis PC — USB stick, network share, whatever that machine
+accepts. It is offline, so there is no pip, no git and nothing to install.
+
+1. Check what the machine already has. From a plain command prompt:
+
+     python --version
+     python -c "import numpy, zmq, comtypes; print(numpy.__version__)"
+
+   Python 3.8 is expected and fine — the staged files are written to run on
+   it. numpy must be below 2.0: the control PC pickles numpy scalars over the
+   wire, and a numpy 1.x reader cannot unpickle what numpy 2.x wrote.
+
+2. Start the server:
+
+     {root}\\{launcher}
+
+   It prints one line per layer — pyzmq, numpy, comtypes, then the server
+   module — before it binds the socket or touches COM, so a failure names
+   what failed. The server then listens on port {port}.
+
+   There is no offline rehearsal mode here: unlike PyJEM, the TEM scripting
+   COM objects have no stub, so the first real check is on the instrument.
+   Nothing is moved until the control PC asks for it.
+
+3. From the control PC:
+
+     export NIMBUS_MICROSCOPE_HOST=<this machine's address on the private link>
+     nimbus check-link
+
+Nothing here installs anything. PYTHONPATH is set inside the launcher's window,
+so closing it leaves the machine exactly as it was.
+"""
+
 
 def stage(
     dest: Path,
     *,
+    vendor: str = "jeol",
     model: str = "f200",
-    port: int = 7002,
+    port: int | None = None,
     env: str = "vjem312",
     root: str = r"D:\nimbus",
 ) -> list[Path]:
-    """Write the bundle under ``dest/nimbus``. Returns the files written."""
+    """Write the bundle under ``dest/nimbus``. Returns the files written.
+
+    ``vendor`` selects which server travels: ``jeol`` (the default) or ``tfs``.
+    ``model`` and ``env`` are JEOL-only — the Themis server declares neither.
+    """
+    if vendor not in VENDOR_FILES:
+        raise ValueError(f"unknown vendor {vendor!r}; expected one of {list(VENDORS)}")
+    if port is None:
+        port = DEFAULT_PORTS[vendor]
+
     package_root = Path(__file__).resolve().parent.parent
     bundle = Path(dest) / "nimbus"
     server_root = bundle / "server" / "nimbus"
@@ -151,57 +318,83 @@ def stage(
         shutil.rmtree(bundle)
 
     written: list[Path] = []
-    for relative in SERVER_FILES:
+    for relative in VENDOR_FILES[vendor]:
         source = package_root / relative
         if not source.exists():
             raise FileNotFoundError(f"{source} is missing from the installed package")
         target = server_root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         # copy, not copy2: mtimes from a build machine are noise on the target,
-        # and __pycache__ is never copied because only these five paths are.
+        # and __pycache__ is never copied because only these paths are.
         shutil.copy(source, target)
         written.append(target)
 
-    deps = bundle / "deps"
-    deps.mkdir(parents=True, exist_ok=True)
-    placeholder = deps / "EXTRACT_THE_PYZMQ_WHEEL_HERE.txt"
-    placeholder.write_text(
-        "Extract the pyzmq wheel into this folder:\n\n"
-        f"    python -m zipfile -e <wheel>.whl {root}\\deps\\\n\n"
-        "You want the wheel matching the microscope PC's interpreter — for\n"
-        "CPython 3.12 on 64-bit Windows that is cp312 (an abi3 wheel is also\n"
-        "correct, and is built against the stable ABI for 3.12 and later).\n"
-        "Delete this file afterwards.\n",
-        encoding="utf-8",
-    )
-    written.append(placeholder)
+    if vendor == "jeol":
+        deps = bundle / "deps"
+        deps.mkdir(parents=True, exist_ok=True)
+        placeholder = deps / "EXTRACT_THE_PYZMQ_WHEEL_HERE.txt"
+        placeholder.write_text(
+            "Extract the pyzmq wheel into this folder:\n\n"
+            f"    python -m zipfile -e <wheel>.whl {root}\\deps\\\n\n"
+            "You want the wheel matching the microscope PC's interpreter — for\n"
+            "CPython 3.12 on 64-bit Windows that is cp312 (an abi3 wheel is also\n"
+            "correct, and is built against the stable ABI for 3.12 and later).\n"
+            "Delete this file afterwards.\n",
+            encoding="utf-8",
+        )
+        written.append(placeholder)
 
-    launcher = bundle / LAUNCHER_NAME
-    launcher.write_text(
-        LAUNCHER_TEMPLATE.format(env=env, root=root, model=model, port=port),
-        encoding="utf-8",
-        newline="\r\n",
-    )
+    launcher_name = LAUNCHER_NAMES[vendor]
+    module = SERVER_MODULES[vendor]
+
+    if vendor == "jeol":
+        launcher_text = LAUNCHER_TEMPLATE.format(
+            env=env, root=root, model=model, port=port, module=module
+        )
+        readme_text = README_TEMPLATE.format(
+            root=root, env=env, launcher=launcher_name
+        )
+    else:
+        launcher_text = TFS_LAUNCHER_TEMPLATE.format(
+            root=root, port=port, module=module
+        )
+        readme_text = TFS_README_TEMPLATE.format(
+            root=root, launcher=launcher_name, port=port
+        )
+
+    launcher = bundle / launcher_name
+    launcher.write_text(launcher_text, encoding="utf-8", newline="\r\n")
     written.append(launcher)
 
     readme = bundle / "README.txt"
-    readme.write_text(
-        README_TEMPLATE.format(root=root, env=env, launcher=LAUNCHER_NAME),
-        encoding="utf-8",
-        newline="\r\n",
-    )
+    readme.write_text(readme_text, encoding="utf-8", newline="\r\n")
     written.append(readme)
     return written
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Stage the JEOL server files for copying to a microscope PC."
+        description="Stage a microscope server's files for copying to its PC."
     )
     parser.add_argument("--dest", default=".", help="where to write the bundle")
-    parser.add_argument("--model", default="f200", help="declared instrument model")
-    parser.add_argument("--port", type=int, default=7002)
-    parser.add_argument("--env", default="vjem312", help="conda env holding PyJEM")
+    parser.add_argument(
+        "--vendor",
+        default="jeol",
+        choices=sorted(VENDORS),
+        help="which server travels: jeol (default) or tfs (Themis)",
+    )
+    parser.add_argument(
+        "--model", default="f200", help="declared instrument model (JEOL only)"
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="port the server listens on (default 7002 for jeol, 7001 for tfs)",
+    )
+    parser.add_argument(
+        "--env", default="vjem312", help="conda env holding PyJEM (JEOL only)"
+    )
     parser.add_argument(
         "--root",
         default=r"D:\nimbus",
@@ -211,20 +404,27 @@ def main(argv: list[str] | None = None) -> int:
 
     written = stage(
         Path(args.dest).expanduser(),
+        vendor=args.vendor,
         model=args.model,
         port=args.port,
         env=args.env,
         root=args.root,
     )
     bundle = Path(args.dest).expanduser() / "nimbus"
+    launcher_name = LAUNCHER_NAMES[args.vendor]
     print(f"staged {len(written)} files in {bundle}")
     for path in written:
         print(f"  {path.relative_to(bundle.parent)}")
     print()
-    print(f"Copy the 'nimbus' folder to {args.root} on the microscope PC,")
-    print("extract the pyzmq wheel into its deps folder, then run")
-    print(f"  {args.root}\\{LAUNCHER_NAME} --offline")
-    print("from the Miniconda Prompt.")
+    if args.vendor == "jeol":
+        print(f"Copy the 'nimbus' folder to {args.root} on the microscope PC,")
+        print("extract the pyzmq wheel into its deps folder, then run")
+        print(f"  {args.root}\\{launcher_name} --offline")
+        print("from the Miniconda Prompt.")
+    else:
+        print(f"Copy the 'nimbus' folder to {args.root} on the Themis PC, then run")
+        print(f"  {args.root}\\{launcher_name}")
+        print("from a plain command prompt. Nothing needs installing there.")
     return 0
 
 

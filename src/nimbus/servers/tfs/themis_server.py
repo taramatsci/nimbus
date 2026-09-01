@@ -15,7 +15,11 @@ with the following changes:
                 for client-side ``InstrumentSpec`` — used by Phase 1.5
                 runtime probing)
   - new route:  ``eds_map`` (native spectrum imaging — one ``AcquireSet`` over
-                a full grid of beam positions + a companion HAADF survey)
+                a full grid of beam positions + a companion HAADF survey;
+                optionally one row *band* of that grid, so a client can correct
+                drift between bands)
+  - new routes: ``set_drift_rate`` / ``get_drift_rate`` (``ScanningServer``
+                drift compensation — semantics unvalidated, see the method)
   - new routes: ``blank_beam`` / ``get_beam_blank`` / ``get_stem_magnification``
                 (explicit beam-blanker control and magnification read-back, so a
                 remote client can park the beam safely and label live frames)
@@ -110,6 +114,25 @@ TIA_ACQUIRE_MODE_SINGLE = 1
 TIA_SCAN_MODE_SPOT = 0
 TIA_SCAN_MODE_LINE = 1
 TIA_SCAN_MODE_FRAME = 2
+
+def eds_map_band_rows(rows, row_start=None, row_end=None):
+    """Normalise a row band of an ``rows``-row map grid to ``(start, end)``.
+
+    ``None`` at either end means the edge of the grid, so an unbanded request
+    is ``(0, rows)`` and older clients that send neither get the whole map.
+    An out-of-order or out-of-range band is a raise, not a clamp: silently
+    acquiring different rows than the client will stitch in is a map whose
+    top half is somewhere else.
+    """
+    rows = int(rows)
+    start = 0 if row_start is None else int(row_start)
+    end = rows if row_end is None else int(row_end)
+    if not (0 <= start < end <= rows):
+        raise ValueError(
+            f"row band ({start}, {end}) is not inside a {rows}-row map"
+        )
+    return start, end
+
 
 # --- VARIANT_BOOL read-back values ---------------------------------------
 # comtypes normally hands a Python bool back from a VARIANT_BOOL property,
@@ -693,8 +716,11 @@ class TIAControl:
         offset=(0, 0),
         dispersion_number=14,
         spotnumber=3,
+        row_start=None,
+        row_end=None,
+        with_haadf=True,
     ):
-        """Native spectrum image: one ``AcquireSet`` over a full grid of beam
+        """Native spectrum image: one ``AcquireSet`` over a grid of beam
         positions, plus a companion HAADF survey acquired over the same field.
 
         Returns ``(cube, dispersion, haadf_image, calX, unit, beam_positions)``
@@ -705,19 +731,52 @@ class TIAControl:
         The grid spans ``GetTotalScanRange`` (same range math as
         ``acquire_haadf``); each position's spectrum is read back from the
         linked EDX spectrum object after the set completes.
+
+        ``row_start``/``row_end`` acquire a **row band** of the same
+        ``scan_shape`` grid — the row coordinates are computed from the full
+        ``scan_shape`` so bands stay registered to one another and to a
+        companion HAADF taken with the first of them. ``cube`` and
+        ``beam_positions`` then cover the band's rows only. ``with_haadf=False``
+        skips the companion survey and returns ``None`` for
+        ``haadf_image``/``calX``/``unit`` — a later band does not need a second
+        picture of the same field. Every set clears its spectrum series and
+        unlinks before returning (the wiki-documented ``.SER`` mitigation), so
+        bands can be cycled. NOTE: band cycling has not run on hardware yet —
+        first validation pending.
         """
         rows, cols = int(scan_shape[0]), int(scan_shape[1])
+        band_start, band_end = eds_map_band_rows(rows, row_start, row_end)
 
         # Companion HAADF first (same field of view, normal frame raster).
-        haadf_image, calX, _calY, unit_name = self.acquire_haadf(
-            haadf_dwell, haadf_shape, offset
-        )
+        if with_haadf:
+            haadf_image, calX, _calY, unit_name = self.acquire_haadf(
+                haadf_dwell, haadf_shape, offset
+            )
+        else:
+            haadf_image, calX, unit_name = None, None, None
 
         # Configure the X-ray (EDS) acquisition exactly as point EDS does.
         self._acq_manager.Reset()
         if self._acq_manager.IsAcquiring:
             self._acq_manager.Stop()
         prev_spotnumber = self._ill.SpotsizeIndex
+        try:
+            return self._acquire_eds_map_band(
+                rows, cols, band_start, band_end, eds_dwell, dispersion_number,
+                spotnumber, haadf_image, calX, unit_name,
+            )
+        finally:
+            # On every exit, not only the good one: a band left linked with its
+            # series open and the spot size still at the EDS value wedges the
+            # *next* band, and a band sequence is the whole point of the row
+            # bounds. Each step is separately guarded so a failing cleanup
+            # cannot replace the error that got us here.
+            self._release_eds_map(prev_spotnumber)
+
+    def _acquire_eds_map_band(
+        self, rows, cols, band_start, band_end, eds_dwell, dispersion_number,
+        spotnumber, haadf_image, calX, unit_name,
+    ):
         self._ill.SpotsizeIndex = int(spotnumber)
         self._ensure_edx_window("EDX Window")
         if not self._acq_manager.DoesSetupExist("EDX Window"):
@@ -744,12 +803,13 @@ class TIAControl:
         # `beam_positions` are built from this order, so they stay registered.
         ys = np.linspace(scrange.EndY, scrange.StartY, rows)
         pos = self._tia.PositionCollection()
-        beam_positions = np.zeros((rows, cols, 2), dtype=float)
-        for r in range(rows):
+        band_rows = band_end - band_start
+        beam_positions = np.zeros((band_rows, cols, 2), dtype=float)
+        for r in range(band_start, band_end):
             for c in range(cols):
                 bx, by = float(xs[c]), float(ys[r])
                 pos.AddPosition(bx, by)
-                beam_positions[r, c] = (bx, by)
+                beam_positions[r - band_start, c] = (bx, by)
 
         # One acquisition over the whole grid.
         with self._beam_unblanked():
@@ -766,7 +826,7 @@ class TIAControl:
         # available on this TIA build). Positions were added row-major
         # (index = r*cols + c), so frame i maps straight to (r, c).
         dispersion = self._pr1.Calibration.Delta
-        n_positions = rows * cols
+        n_positions = band_rows * cols
         try:
             series_count = int(self._pr1.SeriesCount)
         except Exception:
@@ -778,7 +838,7 @@ class TIAControl:
             for i in range(n_positions):
                 self._pr1.NumberInSeries = i
                 flat[i] = np.asarray(self._pr1.Data.Array)
-            cube = flat.reshape(rows, cols, channels)
+            cube = flat.reshape(band_rows, cols, channels)
         else:
             # No usable series (older/!= TIA build): tile the single spectrum so
             # the shape is still correct, but warn — the map is NOT spatially
@@ -790,12 +850,49 @@ class TIAControl:
             )
             raw = np.asarray(self._pr1.Data.Array)
             channels = raw.shape[0]
-            cube = np.zeros((rows, cols, channels), dtype=float)
+            cube = np.zeros((band_rows, cols, channels), dtype=float)
             cube[:] = raw
 
-        self._ill.SpotsizeIndex = prev_spotnumber
-        self._acq_manager.unlinkAllSignals()
         return cube, dispersion, haadf_image, calX, unit_name, beam_positions
+
+    def _release_eds_map(self, prev_spotnumber):
+        """Put the EDS setup back: spot size, series, signal link.
+
+        Same release as the point path, and for the same reason — the series a
+        set accumulated holds a temp .SER open, and a band sequence fires
+        ``AcquireSet`` once per band into the same display.
+        """
+        for what, release in (
+            ("spot size", lambda: setattr(
+                self._ill, "SpotsizeIndex", prev_spotnumber
+            )),
+            ("EDX series", self._pr1.ClearSeries),
+            ("signal links", self._acq_manager.unlinkAllSignals),
+        ):
+            try:
+                release()
+            except Exception as exc:  # noqa: BLE001 — never mask the real error
+                print(f"[WARN] EDS map could not release the {what}: {exc!r}")
+
+    # ----- drift compensation (option (b) scope experiment) ---------------
+
+    def set_drift_rate(self, x, y):
+        """``ScanningServer.SetDriftRate`` — units and effect UNVALIDATED.
+
+        TIA lists the members and documents no semantics: whether the rate
+        applies to spot-mode ``AcquireSet`` positions (which is what an EDS map
+        is made of), and in what units, is exactly what the next scope session
+        is meant to settle. This route exists so that experiment is a notebook
+        one-liner; nothing in the map path calls it.
+        """
+        self._scan.SetDriftRate(float(x), float(y))
+        return self.get_drift_rate()
+
+    def get_drift_rate(self):
+        try:
+            return (float(self._scan.DriftRateX), float(self._scan.DriftRateY))
+        except Exception:
+            return None
 
     # ----- ED (electron diffraction) -------------------------------------
 
@@ -877,6 +974,7 @@ _READ_ONLY = frozenset(
         "get_instrument_state",
         "get_beam_blank",
         "get_stem_magnification",
+        "get_drift_rate",
         "probe_spec",
         "lock_status",
     }
@@ -935,8 +1033,16 @@ def _dispatch(microscope: TIAControl, msg: dict, lock=None) -> dict:
             msg["offset"],
             msg["dispersion_number"],
             msg["spotnumber"],
+            row_start=msg.get("row_start"),
+            row_end=msg.get("row_end"),
+            with_haadf=msg.get("with_haadf", True),
         )
         return {"reply_message": "ok", "reply_data": data}
+    elif instruction == "set_drift_rate":
+        data = microscope.set_drift_rate(msg["x"], msg["y"])
+        return {"reply_message": "ok", "reply_data": data}
+    elif instruction == "get_drift_rate":
+        return {"reply_message": "ok", "reply_data": microscope.get_drift_rate()}
     elif instruction == "point_ed_without_window":
         data = microscope.acquire_point_ed_without_window(
             msg["ExposureTime"],

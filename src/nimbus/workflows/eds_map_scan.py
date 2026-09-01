@@ -18,6 +18,8 @@ pass would key off.
 
 from __future__ import annotations
 
+from typing import Callable, Optional
+
 import numpy as np
 from tqdm.auto import tqdm
 
@@ -36,6 +38,7 @@ def eds_map_scan(
     offset: tuple[float, float] = (0.0, 0.0),
     dispersion_index: int | None = None,
     spot_size: int | None = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> EDSMap:
     """Acquire an EDS map by stepping the beam over a grid, client-side.
 
@@ -54,6 +57,13 @@ def eds_map_scan(
     dispersion_index, spot_size
         EDS settings forwarded to ``acquire_eds``; ``None`` lets the
         microscope fall back to its own defaults.
+    on_progress
+        Called as ``on_progress(completed, total)`` after every acquired
+        position (mirroring the tilt series' ``on_tilt`` hook). This is how a
+        caller stays audible during a long map — the companion relay uses it
+        to publish progress and fresh dose state so the kernel is not
+        declared lost mid-acquisition. Exceptions from the hook propagate and
+        abort the map.
 
     Returns
     -------
@@ -113,6 +123,8 @@ def eds_map_scan(
                     offset_ev = float(spectrum.offset_ev)
                 cube[r, c, :] = spectrum.counts
                 bar.update(1)
+                if on_progress is not None:
+                    on_progress(r * cols + c + 1, rows * cols)
 
     assert cube is not None  # rows*cols >= 1 guaranteed above
     return EDSMap(

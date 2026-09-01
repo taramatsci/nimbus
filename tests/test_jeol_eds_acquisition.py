@@ -453,7 +453,7 @@ def test_the_result_is_fetched_by_the_acquisition_id(monkeypatch):
     assert eds.result_id == "acq-uuid"
 
 
-def test_a_requested_time_is_a_wall_clock_budget_in_sweeps(monkeypatch):
+def test_a_requested_time_is_sent_as_a_duration(monkeypatch):
     """Measured on the F200, by parameter scan:
 
         dwell 5000, 10 sweeps  ->  66 counts in  4.4 s of acquisition
@@ -463,6 +463,11 @@ def test_a_requested_time_is_a_wall_clock_budget_in_sweeps(monkeypatch):
     with sweeps at roughly 6.3 each. Dividing a requested time by the dwell —
     what this did before — asked for a thousand sweeps and six minutes when
     five seconds was meant.
+
+    A sweep costs its overhead **plus the dwell at every point it visits**, so
+    over one point 45 s buys 45/(0.45 + 0.09) = 83 sweeps, not 45/0.45. The
+    dwell is 90 ms because that is the instrument's ceiling; it was 5000,
+    which is 5 s and 55x over it, and so was never really dwelt at all.
     """
     eds, femtus = _FakeEDS(), _FakeFemtus()
     control = _control(eds, femtus)
@@ -471,17 +476,57 @@ def test_a_requested_time_is_a_wall_clock_budget_in_sweeps(monkeypatch):
     _acquire(control, eds, femtus, dwell=45.0, monkeypatch=monkeypatch)
 
     conditions = femtus.started["Conditions"]
-    assert conditions["DwellTime"] == 5000
-    assert conditions["CollectionMode"]["Count"] == 100, "45 s at 0.45 s each"
+    assert conditions["DwellTime"] == 90, "the ceiling, not the old 5000"
+    # A duration is now sent AS a duration: Count is seconds and the
+    # instrument keeps the time, so no estimate of sweep cost is involved.
+    assert conditions["CollectionMode"]["Mode"] == "Time"
+    assert conditions["CollectionMode"]["Count"] == 45, "45 s, verbatim"
+
+
+def test_a_map_budget_counts_the_dwell_at_every_point(monkeypatch):
+    """The overhead-vs-per-point confusion, in the asking rather than the wait.
+
+    A 256-point sweep at 5 ms costs 0.45 + 1.28 = 1.73 s, not 0.45 s. Dividing
+    a 30-second budget by the bare overhead asked for 67 sweeps — nearly two
+    minutes of work — and the map was stopped part-way with 236 counts. The
+    wait function had been taught this; the sweep count had not.
+    """
+    eds, femtus = _FakeEDS(), _FakeFemtus()
+    control = _control(eds, femtus)
+    control._EDS_SECONDS_PER_SWEEP_SEED = 0.45
+
+    import sys
+    import types
+
+    module = types.ModuleType("PyJEM")
+    module.eds, module.femtus = eds, femtus
+    monkeypatch.setitem(sys.modules, "PyJEM", module)
+    control._femtus_acquire(
+        femtus, eds,
+        region={"Left": 0, "Top": 0, "Width": 16, "Height": 16,
+                "Points": None, "Shape": "Rectangle"},
+        dwell_s=300.0, detectors=["EDS"], label="map",
+        points_per_sweep=256,
+    )
+
+    # 300 / (256 * (0.05 move + 0.09 dwell)) = 8.4. A map's cost is per POINT
+    # throughout — placement as well as dwell — so the per-sweep startup that
+    # governs a point spectrum does not appear here at all.
+    assert femtus.started["Conditions"]["CollectionMode"]["Count"] == 8
 
 
 def test_a_dwell_above_the_ceiling_is_warned_about(capsys, monkeypatch):
-    """5000 gave 6.3 counts per sweep; 50000 gave one count in ten sweeps."""
+    """The ceiling is 90 ms, which the FEMTUS GUI itself enforces.
+
+    Over-range values are the dangerous case: they are accepted and then
+    collect nothing, so the run completes and the cube is the right shape and
+    every pixel is zero.
+    """
     eds, femtus = _FakeEDS(), _FakeFemtus()
     _acquire(_control(eds, femtus), eds, femtus, monkeypatch=monkeypatch,
              dwell_time_raw=50000, sweep_count=10)
 
-    assert "stopped collecting" in capsys.readouterr().out
+    assert "collect nothing" in capsys.readouterr().out
 
 
 def test_a_raw_dwell_is_sent_verbatim_with_the_given_sweeps(monkeypatch):
@@ -505,13 +550,18 @@ def test_an_explicit_sweep_count_is_a_floor_not_a_cap(monkeypatch):
     assert femtus.started["Conditions"]["CollectionMode"]["Count"] == 250
 
 
-def test_sweep_not_endless(monkeypatch):
+def test_not_endless(monkeypatch):
     """The vendor's own stop() says an Endless acquisition does not complete
-    until stopped, which for an unattended run means never."""
+    until stopped, which for an unattended run means never.
+
+    A duration now goes as Mode="Time", which self-terminates — established on
+    the instrument: requests of 2, 5 and 10 ran 16.38, 19.34 and 24.27 s, a
+    slope of 0.986 s per unit. Either mode is fine; Endless is not.
+    """
     eds, femtus = _FakeEDS(), _FakeFemtus()
     _acquire(_control(eds, femtus), eds, femtus, monkeypatch=monkeypatch)
 
-    assert femtus.started["Conditions"]["CollectionMode"]["Mode"] == "Sweep"
+    assert femtus.started["Conditions"]["CollectionMode"]["Mode"] in ("Sweep", "Time")
 
 
 def test_spectrum_output_not_datacube(monkeypatch):
@@ -978,9 +1028,11 @@ def test_the_dead_time_ratio_is_reported(capsys, monkeypatch):
 def test_the_seed_is_a_bound_and_is_replaced_by_measurement(monkeypatch):
     """0.45 s per sweep was one instrument, one magnification, one count rate.
 
-    Nothing may depend on it being right elsewhere, so the seed is deliberately
-    several times larger than what was measured and is superseded as soon as a
-    real acquisition has been timed.
+    Nothing may depend on it being right elsewhere, so a measurement supersedes
+    the seed as soon as one exists — and the safety factor is applied where a
+    BOUND is wanted, not where an estimate is. One number cannot be
+    conservative in both directions: inflating the cost of a sweep lengthens
+    the stall limit (harmless) and shortens the acquisition (not).
     """
     eds, femtus = _FakeEDS(), _FakeFemtus()
     control = _control(eds, femtus)
@@ -991,8 +1043,11 @@ def test_the_seed_is_a_bound_and_is_replaced_by_measurement(monkeypatch):
     control._note_sweep_cost(sweeps=100, wall_s=40.0)      # 0.4 s each
 
     assert control._observed_seconds_per_sweep == pytest.approx(0.4)
-    assert control._seconds_per_sweep() == pytest.approx(0.8), (
-        "the refined value must still be a bound, not a prediction"
+    assert control._seconds_per_sweep() == pytest.approx(0.4), (
+        "the sweep count must use the estimate, or it under-collects"
+    )
+    assert control._seconds_per_sweep(bound=True) == pytest.approx(0.8), (
+        "the stall limit must still allow for a slower sweep than any seen"
     )
 
 
@@ -1032,3 +1087,45 @@ def test_a_dwell_above_the_ceiling_warns_but_does_not_refuse(monkeypatch):
 
     assert femtus.started["Conditions"]["DwellTime"] == 50000
     assert list(counts) == [1, 2, 3, 4], "refused instead of warning"
+
+
+def test_a_point_budget_no_longer_guesses_at_all(capsys, monkeypatch):
+    """The estimate is gone from the point path, not merely improved.
+
+    It was seeded at 2.0 s, then 0.65, then 0.15, against a measured 0.027 s —
+    wrong by up to two orders of magnitude, and a 30 s request collected for
+    3.4 s. Asking the instrument to keep the time removes the question.
+    """
+    eds, femtus = _FakeEDS(), _FakeFemtus()
+    control = _control(eds, femtus)
+    assert control._observed_seconds_per_sweep is None
+
+    _acquire(control, eds, femtus, dwell=45.0, monkeypatch=monkeypatch)
+
+    out = capsys.readouterr().out
+    assert "Mode='Time'" in out
+    assert "nothing here estimates what a sweep costs" in out
+    assert "GUESS" not in out, "a point budget must not guess"
+
+
+def test_a_timed_instrument_does_not_warn(capsys, monkeypatch):
+    """Once measured, the arithmetic means something and says nothing."""
+    eds, femtus = _FakeEDS(), _FakeFemtus()
+    control = _control(eds, femtus)
+    control._observed_seconds_per_sweep = 0.25      # as if already measured
+
+    _acquire(control, eds, femtus, dwell=45.0, monkeypatch=monkeypatch)
+
+    assert "has not been timed yet" not in capsys.readouterr().out
+
+
+def test_the_seed_never_decides_how_much_is_collected():
+    """It sizes a stall limit, where being generous is safe on any vendor."""
+    import inspect
+
+    source = inspect.getsource(JEOLControl._wait_for_eds)
+    assert "bound=True" in source, "the stall limit must use the bound"
+    budget = inspect.getsource(JEOLControl._femtus_acquire).split("else:", 1)[1]
+    assert "_EDS_SECONDS_PER_SWEEP_SEED" not in budget, (
+        "a constant is deciding the sweep count again"
+    )

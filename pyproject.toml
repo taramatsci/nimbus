@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nimbus"
-version = "0.1.0"
+version = "2.0.0"
 description = "Multi-modal acquisition and analysis for TFS and JEOL electron microscopes."
 requires-python = ">=3.10"
 # Core is what ACQUISITION needs, and nothing else: client, transport,
@@ -48,9 +48,21 @@ analysis = [
     "scikit-learn>=1.3",
     "scipy>=1.10",
     "scikit-image>=0.22",
-    "opencv-python>=4.8",
+    # HEADLESS, deliberately. nimbus calls only image-processing functions —
+    # normalize, adaptiveThreshold, connectedComponents, HoughCircles, resize,
+    # imencode — and never opens a window. The GUI build additionally needs
+    # GTK/glib shared objects, which a locked-down instrument control PC does
+    # not have: it fails at import with "libgthread-2.0.so.0: cannot open
+    # shared object file", on a machine where installing system libraries may
+    # need an administrator nobody has to hand.
+    "opencv-python-headless>=4.8",
 ]
 companion = ["fastapi>=0.110", "uvicorn[standard]>=0.29"]
+
+# Catalog deposition. Optional for the same reason as the others: a
+# microscope PC writes archives and never deposits, and may not be a
+# machine you can pip-install onto freely.
+catalog = ["kadi-apy>=0.51"]
 quantem = ["quantem"]
 hyperspy = ["hyperspy", "exspy"]
 # NeXus/NXem writing and validation.

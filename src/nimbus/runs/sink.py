@@ -152,6 +152,8 @@ def _quantem_kwargs(payload: dict[str, Any]) -> dict[str, Any]:
 
     out: dict[str, Any] = {}
     for key, value in payload.items():
+        if key == "point":
+            continue
         spec = mapping.get(key)
         if spec is None:
             out[key] = value

@@ -289,3 +289,66 @@ def test_a_server_predating_capabilities_says_so():
     detail = "\n".join(_identify(_T()).extra)
     assert "not declared by this server" in detail
     assert "nothing is refused" in detail
+
+
+# --- session configuration --------------------------------------------------
+
+
+def test_session_report_names_everything_that_fails_silently(monkeypatch):
+    """Each of these fails late and quietly when unset.
+
+    An archive with no operator cannot be attributed afterwards, and a
+    material list nobody loaded refuses a colleague's registered material with
+    a message about the wrong thing. Bring-up is where that gets noticed.
+    """
+    from nimbus.metadata.conventions import MATERIALS_FILE_ENV_VAR
+    from nimbus.metadata.operator import OPERATOR_ENV_VAR, OPERATOR_ID_ENV_VAR
+    from nimbus.runs.storage import DATA_ROOT_ENV_VAR
+    from nimbus.tools.check_link import session_report
+
+    for var in (OPERATOR_ENV_VAR, OPERATOR_ID_ENV_VAR, MATERIALS_FILE_ENV_VAR,
+                DATA_ROOT_ENV_VAR):
+        monkeypatch.delenv(var, raising=False)
+
+    report = session_report()
+    assert "operator   NOT SET" in report
+    assert "data       NOT SET" in report
+    assert "the lab's list is NOT loaded" in report
+
+    # Each says how to fix itself. The operator's fix is `nimbus login`, not
+    # the environment variable: login is the path on a shared machine account,
+    # and the variable is the fallback it falls back to.
+    assert "nimbus login" in report
+    for var in (MATERIALS_FILE_ENV_VAR, DATA_ROOT_ENV_VAR):
+        assert var in report
+
+
+def test_session_report_shows_where_runs_will_land(monkeypatch):
+    from nimbus.metadata.operator import OPERATOR_ENV_VAR, OPERATOR_ID_ENV_VAR
+    from nimbus.runs.storage import DATA_ROOT_ENV_VAR
+    from nimbus.tools.check_link import session_report
+
+    monkeypatch.setenv(OPERATOR_ENV_VAR, "Tara Matsci")
+    monkeypatch.setenv(DATA_ROOT_ENV_VAR, "/scratch/nimbus_data")
+
+    monkeypatch.setenv(OPERATOR_ID_ENV_VAR, "tara")
+    assert "/scratch/nimbus_data/tara/" in session_report()
+
+    monkeypatch.delenv(OPERATOR_ID_ENV_VAR)
+    assert "[shared]" in session_report()
+
+
+def test_an_unreadable_material_file_is_reported_not_raised(
+    tmp_path, monkeypatch
+):
+    """Bring-up must survive a bad path and say so. Raising here would stop a
+    session over configuration that no acquisition has needed yet."""
+    from nimbus.metadata.conventions import MATERIALS_FILE_ENV_VAR, reload_materials
+    from nimbus.tools.check_link import session_report
+
+    monkeypatch.setenv(MATERIALS_FILE_ENV_VAR, str(tmp_path / "absent.txt"))
+    reload_materials()
+    try:
+        assert "UNREADABLE" in session_report()
+    finally:
+        reload_materials()

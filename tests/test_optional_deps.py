@@ -99,12 +99,14 @@ def test_a_frame_can_be_acquired_without_the_analysis_stack(without_analysis):
     assert frame.pixel_size_m == pytest.approx(2e-9)
 
 
-def test_the_server_needs_neither_nimbus_nor_the_analysis_stack():
-    """``servers/jeol/server.py`` is a two-file drop onto the microscope PC.
+@pytest.mark.parametrize("vendor", ["jeol", "tfs"])
+def test_the_server_needs_neither_nimbus_nor_the_analysis_stack(vendor):
+    """Each vendor's server is a small file drop onto its microscope PC.
 
-    It may import from the bundle it ships with — ``runlock`` and ``lutscan``,
-    both stdlib-plus-numpy — so the footprint on that machine stays pyzmq +
-    numpy + PyJEM. Asserted against ``SERVER_FILES`` rather than a hand-written
+    It may import from the bundle it ships with — ``runlock`` and, for JEOL,
+    ``lutscan``, both stdlib-plus-numpy — so the footprint on that machine
+    stays pyzmq + numpy + the vendor's own API (PyJEM on the JEOL, comtypes on
+    the Themis). Asserted against ``VENDOR_FILES`` rather than a hand-written
     list, so an import and the bundle cannot drift apart: an import of
     something not staged breaks the deployment, and a file staged for nothing
     is dead weight nobody removes.
@@ -116,7 +118,9 @@ def test_the_server_needs_neither_nimbus_nor_the_analysis_stack():
     import ast
     import pathlib
 
-    src = pathlib.Path("src/nimbus/servers/jeol/server.py")
+    from nimbus.tools.stage_server import SERVER_SOURCES, VENDOR_FILES
+
+    src = pathlib.Path("src/nimbus") / SERVER_SOURCES[vendor]
     tree = ast.parse(src.read_text())
 
     internal = set()
@@ -128,15 +132,13 @@ def test_the_server_needs_neither_nimbus_nor_the_analysis_stack():
         ):
             internal.add(node.module)
 
-    from nimbus.tools.stage_server import SERVER_FILES
-
     staged = {
         ".." + pathlib.Path(relative).stem
-        for relative in SERVER_FILES
+        for relative in VENDOR_FILES[vendor]
         if relative.startswith("servers/") and not relative.endswith("__init__.py")
     }
     assert internal <= staged, (
-        f"the JEOL server imports {sorted(internal - staged)}, which "
+        f"the {vendor} server imports {sorted(internal - staged)}, which "
         f"stage-server does not ship (it stages {sorted(staged)}). It is copied "
         "onto a microscope PC that cannot install nimbus, so every import here "
         "is another file that has to travel with it."
@@ -303,6 +305,10 @@ def test_the_lazy_exports_still_export(without_analysis):
     processing = importlib.import_module("nimbus.processing")
 
     assert set(workflows.__all__) == {
+        "DRIFT_BAND_TARGET_S",
+        "DriftRate",
+        "band_bounds",
+        "measure_drift_rate",
         "AlignmentResult",
         "EucentricOutOfFrame",
         "EucentricResult",

@@ -47,8 +47,11 @@ The only site-scoped values here are ``INSTITUTE_CODE`` and
 
 from __future__ import annotations
 
+import difflib
+import os
 import re
 from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Final
 
 # =========================================================================
@@ -77,15 +80,32 @@ from typing import Final
 
 #: Short, stable code for the institute or facility operating this instance.
 #: Institute-level rather than group or project: those get renamed and
-#: reorganised, institutes do not. Must satisfy Kadi's identifier rule.
+#: reorganised, institutes do not. Must satisfy the identifier policy below.
 INSTITUTE_CODE: Final[str] = "fkf"  # Max Planck Institute for Solid State Research
 
-#: Controlled vocabulary for the material token, validated at acquisition time
-#: so a typo fails fast instead of silently minting a new material. Adding a
-#: material is a deliberate edit, which is the point — a free-form token drifts
-#: (tio2 / TiO2 / titania / tio2-anatase) and makes the archive un-greppable
-#: within a year. Grows with the lab's work; unrelated to which microscopes are
-#: installed.
+#: Environment variable naming the lab's material list.
+#:
+#: **The list lives in a file the lab owns, not in this module.** It used to
+#: live here, and this file is git-tracked: on an editable install adding a
+#: material left a dirty working tree that conflicted on every ``git pull``, or
+#: got committed and became everyone's, and two control PCs drifted apart
+#: silently. For a lab whose material list is effectively unbounded that is not
+#: a mechanism at all.
+#:
+#: Deliberately **not** derived from ``NIMBUS_DATA_ROOT``: that may be
+#: per-user, and the material list is an institute-level thing that must not
+#: fragment per person.
+#:
+#: One token per line; ``#`` comments and blank lines ignored. Managed with
+#: ``nimbus materials add``, which applies the same validation as this module.
+MATERIALS_FILE_ENV_VAR: Final[str] = "NIMBUS_MATERIALS_FILE"
+
+#: Seed list, used when no file is configured.
+#:
+#: What the vocabulary is *for* has not changed: a free-form token drifts
+#: (tio2 / titania / tio2anatase) and makes the archive un-greppable within a
+#: year, so an unregistered material is refused at acquisition time while a
+#: typo can still be fixed. Only where the list is stored has changed.
 MATERIAL_VOCABULARY: Final[frozenset[str]] = frozenset(
     {
         "tio2",
@@ -94,9 +114,84 @@ MATERIAL_VOCABULARY: Final[frozenset[str]] = frozenset(
         "si",
         "sio2",
         "steel",
+        # Carbon. Covers the lacey and holey carbon support films every
+        # calibration and commissioning run on this instrument uses, which had
+        # no token and so were being recorded as something else or as "test".
+        # A support film is real data even when it is not the specimen of
+        # interest — the EDS demonstration dataset is taken on one.
+        "c",
         "test",  # for mock runs and test fixtures; never real data
     }
 )
+
+#: Cache for the loaded list. ``None`` means "not read yet" rather than
+#: "empty", so a genuinely empty file is distinguishable from an unread one.
+_MATERIALS_CACHE: frozenset[str] | None = None
+
+
+def reload_materials() -> None:
+    """Forget the cached list, so the next lookup re-reads the file.
+
+    For the CLI, which appends to the file in the same process it then reads
+    back, and for tests.
+    """
+    global _MATERIALS_CACHE
+    _MATERIALS_CACHE = None
+
+
+def materials() -> frozenset[str]:
+    """The material vocabulary in force.
+
+    Read through this rather than touching ``MATERIAL_VOCABULARY``, which is
+    only the seed. Cached because ``validate_sample_id`` is called on every
+    acquisition and a file read per call would be silly, and because a list of
+    a few thousand tokens is a set lookup either way.
+    """
+    global _MATERIALS_CACHE
+    if _MATERIALS_CACHE is not None:
+        return _MATERIALS_CACHE
+
+    path = os.environ.get(MATERIALS_FILE_ENV_VAR)
+    if not path:
+        _MATERIALS_CACHE = MATERIAL_VOCABULARY
+        return _MATERIALS_CACHE
+
+    _MATERIALS_CACHE = frozenset(read_materials_file(path))
+    return _MATERIALS_CACHE
+
+
+def read_materials_file(path: str | Path) -> list[str]:
+    """Tokens from a material list file, in file order.
+
+    A missing file is an error rather than an empty list: the variable was set
+    deliberately, so a typo in the path would otherwise look like a lab with no
+    materials and refuse every sample id with a confusing message.
+    """
+    target = Path(path).expanduser()
+    if not target.exists():
+        raise FileNotFoundError(
+            f"{MATERIALS_FILE_ENV_VAR} points at {target}, which does not "
+            "exist. Create it (one material per line) or unset the variable "
+            "to fall back to the built-in list."
+        )
+
+    tokens: list[str] = []
+    for number, raw in enumerate(
+        target.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        line = raw.split("#")[0].strip()
+        if not line:
+            continue
+        if not _CATALOG_IDENTIFIER_RE.match(line) or "-" in line:
+            raise ValueError(
+                f"{target}:{number}: material {line!r} must be lower case "
+                "alphanumeric with no hyphen. A hyphen would be ambiguous "
+                "with the field separator in "
+                "<institute>-<material>-<yyyymmdd>-<nn>."
+            )
+        tokens.append(line)
+    return tokens
+
 
 # ================== end of site configuration ============================
 
@@ -118,19 +213,19 @@ UNVERIFIED: Final[str] = "UNVERIFIED"
 # ``preparation_date`` regardless.
 #
 # Two hard external constraints, both verified 2026-08-08:
-#   * Kadi4Mat identifiers match ``^[a-z0-9-_]+$`` and are capped at 50 chars.
-#     Phase 5 derives the Kadi record identifier from this string, so it must
-#     satisfy that regex directly — no lossy normalisation, no collision risk.
+#   * The catalog identifier policy below: ``^[a-z0-9-_]+$``, capped at 50.
+#     The record identifier is derived from this string, so it must satisfy
+#     that rule directly — no lossy normalisation, no collision risk.
 #   * NXem ``identifier_sample`` is NX_CHAR with a free-form ``@type``; we set
 #     ``@type="local"``. It is *not* a human-readable alias — that is ``name``.
 
 # (INSTITUTE_CODE and MATERIAL_VOCABULARY are defined in the SITE
 # CONFIGURATION block at the top of this module.)
 
-#: Budget, not Kadi's limit. Kadi allows 50; Phase 5 appends a run suffix to
-#: build the record identifier, so the sample part must leave room:
+#: Budget, not the cap itself. The policy allows 50; a run suffix is appended
+#: to build the record identifier, so the sample part must leave room:
 #:
-#:     50 (Kadi cap) - 18 (run suffix, e.g. "-r20260810t143022") = 32
+#:     50 (identifier cap) - 18 (run suffix, e.g. "-r20260810t143022") = 32
 #:
 #: Set to 24 initially, which was wrong: it rejected legitimate nested
 #: sub-samples such as ``fkf-tio2-20260808-01-g2-l1`` (a lamella cut from a
@@ -138,16 +233,29 @@ UNVERIFIED: Final[str] = "UNVERIFIED"
 #: the conventions test rather than by an archive a year from now.
 SAMPLE_ID_MAX_LEN: Final[int] = 32
 
-#: Characters Phase 5 must leave itself for the run part of a record
-#: identifier. Kept explicit so the two numbers cannot drift apart.
+#: Characters reserved for the run part of a record identifier. Kept explicit
+#: so the two numbers cannot drift apart.
 RUN_SUFFIX_BUDGET: Final[int] = 18
 
-#: Kadi4Mat's own rule, reproduced exactly (verified against
-#: ``kadi.lib.validation.validate_identifier``, 2026-08-08).
-_KADI_IDENTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9-_]+$")
+#: THE IDENTIFIER POLICY. Deliberately conservative, and deliberately not
+#: named after any one catalog.
+#:
+#: A sample id is the most permanent thing this package mints: it is the join
+#: key, it names directories under ``NIMBUS_DATA_ROOT``, and it is written into
+#: ``identifier_sample`` in every archive. Ids already minted cannot be
+#: retrofitted, so the rule is set at roughly the intersection of what
+#: electronic lab notebooks accept rather than at what any single one allows.
+#:
+#: The values come from Kadi4Mat — ``^[a-z0-9-_]+$``, capped at 50, verified
+#: against ``kadi.lib.validation.validate_identifier`` on 2026-08-08 — because
+#: it is the catalog in front of us and its rule is tighter than most. **That
+#: is the provenance of the numbers, not their owner.** An id valid here is
+#: very likely valid in whatever the lab migrates to; the reverse would not
+#: hold if this had been loosened to suit one system.
+_CATALOG_IDENTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9-_]+$")
 
-#: Kadi4Mat's hard cap on an identifier. Ours, plus RUN_SUFFIX_BUDGET, must fit.
-KADI_IDENTIFIER_MAX_LEN: Final[int] = 50
+#: Cap on a full record identifier. Ours, plus RUN_SUFFIX_BUDGET, must fit.
+CATALOG_IDENTIFIER_MAX_LEN: Final[int] = 50
 
 #: Structural rule: institute-material-yyyymmdd-nn, plus optional suffixes.
 _SAMPLE_ID_RE: Final[re.Pattern[str]] = re.compile(
@@ -167,26 +275,57 @@ SAMPLE_ID_TYPE: Final[str] = "local"
 NO_PARENT: Final[str] = "None"
 
 
+def _near_materials(typed: str, known: frozenset[str]) -> list[str]:
+    """Registered materials a typo or an elaboration might have meant.
+
+    Two mechanisms, because they catch different mistakes and fuzzy matching
+    alone catches the less important one:
+
+    * **Affix** — ``tio2anatase`` starts with ``tio2``. This is the drift the
+      vocabulary exists to prevent, and its similarity ratio is 0.53, under
+      any cutoff loose enough to be useful elsewhere.
+    * **Fuzzy** — ``ti02`` with a zero for an o. A transcription slip rather
+      than an elaboration.
+
+    Neither fires for ``titania`` against ``tio2``, and that is correct: they
+    share almost no characters, and inventing a suggestion there would train
+    an operator to ignore the ones that are right.
+    """
+    ordered = sorted(known)
+    affix = [
+        name for name in ordered
+        if len(name) > 1 and (typed.startswith(name) or name.startswith(typed))
+    ]
+    fuzzy = difflib.get_close_matches(typed, ordered, n=3, cutoff=0.6)
+
+    seen: list[str] = []
+    for name in affix + fuzzy:
+        if name not in seen:
+            seen.append(name)
+    return seen[:3]
+
+
 def validate_sample_id(sample_id: str) -> None:
     """Raise ``ValueError`` unless *sample_id* satisfies every constraint.
 
-    Checked in this order so the error names the most specific problem:
-    Kadi's character rule, the length budget, the structural format, then the
-    material vocabulary.
+    Checked in this order so the error names the most specific problem: the
+    catalog identifier policy, the length budget, the structural format, then
+    the material vocabulary.
     """
     if not isinstance(sample_id, str) or not sample_id:
         raise ValueError("sample_id must be a non-empty string")
 
-    if not _KADI_IDENTIFIER_RE.match(sample_id):
+    if not _CATALOG_IDENTIFIER_RE.match(sample_id):
         raise ValueError(
-            f"sample_id {sample_id!r} is not a valid Kadi identifier: valid are "
-            "lower case alphanumeric characters, hyphens and underscores"
+            f"sample_id {sample_id!r} is not a valid catalog identifier: valid "
+            "are lower case alphanumeric characters, hyphens and underscores"
         )
 
     if len(sample_id) > SAMPLE_ID_MAX_LEN:
         raise ValueError(
             f"sample_id {sample_id!r} is {len(sample_id)} characters; the budget "
-            f"is {SAMPLE_ID_MAX_LEN} so a run suffix still fits Kadi's 50-char cap"
+            f"is {SAMPLE_ID_MAX_LEN} so a run suffix still fits the "
+            f"{CATALOG_IDENTIFIER_MAX_LEN}-char identifier cap"
         )
 
     match = _SAMPLE_ID_RE.match(sample_id)
@@ -198,11 +337,25 @@ def validate_sample_id(sample_id: str) -> None:
         )
 
     material = match.group("material")
-    if material not in MATERIAL_VOCABULARY:
+    known = materials()
+    if material not in known:
+        # NEAR MATCHES, NOT THE WHOLE LIST. This used to end with
+        # ``known materials: {sorted(...)}``, which is fine with eight entries
+        # and unusable with several thousand — and it is the message an
+        # operator reads mid-session.
+        #
+        # The suggestion is also where the anti-drift value actually lives at
+        # that scale: being told ``tio2`` exists at the moment you typed
+        # ``tio2anatase`` is the whole point of having a controlled list, and a
+        # dump of three thousand tokens conveys none of it.
+        close = _near_materials(material, known)
+        hint = f" Did you mean {', '.join(close)}?" if close else ""
         raise ValueError(
-            f"material {material!r} is not in MATERIAL_VOCABULARY. Add it to "
-            f"{__name__} deliberately rather than passing a free-form token; "
-            f"known materials: {sorted(MATERIAL_VOCABULARY)}"
+            f"material {material!r} is not registered.{hint} If it is new, "
+            f"add it deliberately rather than passing a free-form token:\n\n"
+            f"    nimbus materials add {material}\n\n"
+            f"({len(known)} materials registered; "
+            f"nimbus materials list <pattern> to search.)"
         )
 
     raw_date = match.group("date")
@@ -471,11 +624,12 @@ def _check_site_configuration() -> None:
 
     Runs at import rather than at first acquisition on purpose: someone
     deploying at a new institute finds out immediately, not after a run has
-    produced identifiers Kadi will later refuse.
+    produced identifiers the catalog will later refuse.
     """
-    if not _KADI_IDENTIFIER_RE.match(INSTITUTE_CODE):
+    if not _CATALOG_IDENTIFIER_RE.match(INSTITUTE_CODE):
         raise ValueError(
-            f"INSTITUTE_CODE {INSTITUTE_CODE!r} is not a valid Kadi identifier: "
+            f"INSTITUTE_CODE {INSTITUTE_CODE!r} is not a valid catalog "
+            "identifier: "
             "valid are lower case alphanumeric characters, hyphens and "
             "underscores. See the SITE CONFIGURATION block in "
             f"{__name__}."
@@ -486,13 +640,16 @@ def _check_site_configuration() -> None:
             "would be ambiguous with the field separator in "
             "<institute>-<material>-<yyyymmdd>-<nn>."
         )
+    # The SEED is checked here, at import. The file is checked when it is
+    # read, by ``read_materials_file`` — it can change between runs, so
+    # validating it once at import would prove nothing about the next call.
     if not MATERIAL_VOCABULARY:
         raise ValueError(
             "MATERIAL_VOCABULARY is empty; no sample id can be minted. See the "
             f"SITE CONFIGURATION block in {__name__}."
         )
     for material in MATERIAL_VOCABULARY:
-        if not _KADI_IDENTIFIER_RE.match(material) or "-" in material:
+        if not _CATALOG_IDENTIFIER_RE.match(material) or "-" in material:
             raise ValueError(
                 f"material {material!r} in MATERIAL_VOCABULARY must be lower "
                 "case alphanumeric with no hyphen."

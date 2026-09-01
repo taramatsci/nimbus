@@ -1,0 +1,278 @@
+.workflows-tab {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.hub {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4xl);
+  padding: var(--space-5xl) var(--space-6xl);
+  overflow-y: auto;
+}
+
+.hub__head {
+  max-width: 720px;
+}
+
+.hub__head .page__title {
+  margin: 0;
+}
+
+.hub__cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-2xl);
+}
+
+.hub__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  padding: var(--space-3xl);
+}
+
+.hub__card--on {
+  border-color: var(--accent-line);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.hub__card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+}
+
+.hub__card-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.hub__card-name {
+  font-size: var(--fs-card-title);
+  font-weight: var(--fw-semibold);
+}
+
+.hub__card-desc {
+  margin: 0;
+  min-height: 64px;
+  font-size: var(--fs-base);
+  line-height: var(--lh-relaxed);
+  color: var(--text-4);
+  text-wrap: pretty;
+}
+
+.hub__card-last {
+  font-size: var(--fs-sm);
+  color: var(--text-7);
+}
+
+.hub__card-note {
+  font-size: var(--fs-xs);
+  color: var(--text-7);
+  line-height: var(--lh-tight);
+  text-wrap: pretty;
+}
+
+.hub__runs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.hub__empty {
+  margin: 0;
+  max-width: 640px;
+  font-size: var(--fs-body);
+  color: var(--text-6);
+  line-height: var(--lh-relaxed);
+  text-wrap: pretty;
+}
+
+.hub__table {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-lg);
+  overflow: hidden;
+}
+
+.hub__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xl);
+  min-height: var(--h-44);
+  padding: 0 var(--space-2xl);
+  font-size: var(--fs-base);
+  background: var(--panel);
+}
+
+.hub__row:nth-child(even) {
+  background: var(--chrome);
+}
+
+.hub__row--head {
+  min-height: var(--h-34);
+  background: var(--inset);
+  font-size: var(--fs-label);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-cap);
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.hub__cell--wf {
+  width: 210px;
+  flex: none;
+}
+
+.hub__cell--id {
+  width: 130px;
+  flex: none;
+  font-size: var(--fs-mono-sm);
+  color: var(--text-5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub__row--head .hub__cell--id {
+  font-family: var(--font-ui);
+  font-size: var(--fs-label);
+}
+
+.hub__cell--when {
+  width: 110px;
+  flex: none;
+  color: var(--text-4);
+}
+
+.hub__cell--detail {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-4);
+}
+
+.hub__cell--status {
+  width: 100px;
+  flex: none;
+  text-align: right;
+}
+
+.hub__status--complete {
+  color: var(--green-text-2);
+}
+
+.hub__status--aborted {
+  color: var(--amber-text);
+}
+
+.hub__status--error {
+  color: var(--danger-text);
+}
+
+.hub__banner {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: var(--space-lg) var(--space-2xl);
+  padding: var(--space-2xl) var(--space-3xl);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-card-lg);
+  background: var(--accent-fill);
+}
+
+.hub__banner-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+  min-width: 0;
+}
+
+.hub__banner-name {
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-semibold);
+}
+
+.hub__banner-phase {
+  font-size: var(--fs-body);
+  color: var(--accent-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub__banner-count {
+  margin-left: auto;
+  font-size: var(--fs-mono-sm);
+  color: var(--accent-text-2);
+}
+
+.hub__banner-why {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--accent-text-2);
+  line-height: var(--lh-relaxed);
+  text-wrap: pretty;
+}
+
+.hub__banner-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.hub__bar {
+  grid-column: 1 / -1;
+  height: var(--space-xs);
+  border-radius: var(--radius-pill);
+  background: var(--track);
+  overflow: hidden;
+}
+
+.hub__bar-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+
+.hub__crumbs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+}
+
+.hub__crumb-sep {
+  color: var(--text-9);
+}
+
+.hub__crumb {
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-semibold);
+}
+
+.hub__stub {
+  max-width: 640px;
+  padding: var(--space-3xl);
+}
+
+.hub__stub-note {
+  margin: var(--space-md) 0 0;
+  font-size: var(--fs-body);
+  color: var(--text-6);
+  line-height: var(--lh-relaxed);
+  text-wrap: pretty;
+}
+
+/* Styled here but worn by the rail's launchers (base .launcher lives in
+   rail.css): the hub owns the notion of "current workflow", the rail only
+   displays it. Move to rail.css if the split ever reads as a collision. */
+.launcher--current[aria-current='true'] {
+  background: var(--surface-raised);
+  box-shadow: inset 3px 0 0 var(--accent);
+  color: var(--text);
+}

@@ -148,7 +148,12 @@ def test_a_failed_acquisition_still_closes_and_marks_the_store(tmp_path):
     replaces did not, so a failure mid-acquisition left the sink open and the
     store unconsolidated — and a store that claims it completed is one nothing
     will offer to resume.
+
+    It must also still *archive* what it acquired, marked incomplete: the
+    working store is never deposited and cannot be validated, so a run that
+    leaves only a store has effectively lost its data.
     """
+    import h5py
     import zarr
 
     class _Failing(MockMicroscope):
@@ -167,9 +172,32 @@ def test_a_failed_acquisition_still_closes_and_marks_the_store(tmp_path):
     assert root.attrs.get("complete") is False, (
         "the store claims it completed after a failed acquisition"
     )
-    # No archive: packaging is deliberately after the context, so a run that
-    # failed does not leave a .nxs implying it succeeded.
-    assert not (runs[0] / ARCHIVE_NAME).exists()
+    # The archive IS written now, and says the run did not finish.
+    #
+    # This assertion used to be `not exists()`, on the reasoning that a failed
+    # run should leave no .nxs "implying it succeeded". That was right only
+    # while completeness did not survive packaging: read_store dropped the
+    # store's `complete` attribute, so every archive looked finished and
+    # withholding it was the only way to avoid a false claim. Now that the flag
+    # travels into entry/nimbus, refusing to package costs the acquired data —
+    # the working store is never deposited and is not NXem-validatable — and
+    # buys nothing.
+    archive = runs[0] / ARCHIVE_NAME
+    assert archive.exists(), "a failed run must still archive what it acquired"
+
+    with h5py.File(archive, "r") as handle:
+        assert handle["entry/nimbus/complete"][()] == 0, (
+            "the archive claims it completed after a failed acquisition"
+        )
+
+    # Described as well as packaged, because a run directory with no manifest
+    # is one no sweep or gallery can see. Nothing here implies success: both
+    # the store and the manifest say complete is false.
+    import json
+
+    from nimbus.runs.storage import MANIFEST_NAME
+
+    assert json.loads((runs[0] / MANIFEST_NAME).read_text())["complete"] is False
 
 
 # --- the detector ---------------------------------------------------------

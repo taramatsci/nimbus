@@ -18,8 +18,7 @@ def test_point_eds_returns_haadf_and_eds_by_default():
         sample_id="fkf-test-20260808-01",
         beam_position_m=(0.0, 0.0),
         shape=(32, 32),
-        run_ed=False,
-    )
+        run_ed=False, eds_dwell=1.0)
     assert result.haadf is not None
     assert result.eds is not None
     assert result.ed is None
@@ -79,8 +78,7 @@ def test_survey_for_particles_then_run_loop_two_step():
             survey=survey,
             particle_indices=[0, 2],   # only first and third blob
             run_eds=True,
-            run_ed=False,
-        )
+            run_ed=False, eds_dwell=1.0)
         assert len(result.acquisitions) == 2
         assert result.acquisitions[0].pixel_position == (10, 20)
         assert result.acquisitions[1].pixel_position == (50, 60)
@@ -133,8 +131,7 @@ def test_particle_loop_returns_one_acquisition_per_blob():
             sample_id="fkf-test-20260808-01",
             shape=(64, 64),
             run_eds=True,
-            run_ed=False,
-        )
+            run_ed=False, eds_dwell=1.0)
         assert len(result.acquisitions) == 2
         assert result.acquisitions[0].pixel_position == (10, 20)
         assert result.acquisitions[1].pixel_position == (40, 50)
@@ -189,3 +186,86 @@ def test_particle_loop_pixel_to_beam_with_themis_rotation():
     # rotated col = row_orig = 200 → matches input col
     assert abs(bx - (-56e-9)) < 1e-15
     assert abs(by - 44e-9) < 1e-15
+
+
+def test_particle_loop_sends_a_fraction_where_the_eds_wants_one(tmp_path):
+    """The bug this exists to prevent, on the instrument it exists on.
+
+    ``acquire_eds`` takes metres on TFS and a fraction of the scan field on
+    JEOL — the same signature, different units, because JEOL's EDS runs on a
+    controller with no pixel calibration of its own. This loop sent metres to
+    both.
+
+    A particle at 1.6e-7 m read as a fraction of [-1, 1] is indistinguishable
+    from zero, so every spectrum came from the centre of the field: ten
+    particles, ten identical positions, and nothing to report a problem. Not
+    one of the eighteen existing particle-loop tests caught it, because the
+    mock does not care what units it is handed.
+    """
+    import numpy as np
+
+    from nimbus.experiments.multi_modal_particle.particle_loop import (
+        run_particle_loop,
+    )
+    from nimbus.microscopes.mock import MockMicroscope
+    from nimbus.microscopes.types import EDSSpectrum
+
+    class _ExternalScanMock(MockMicroscope):
+        """A mock whose EDS is positioned in a normalised field, like JEOL's."""
+
+        def acquire_eds_with_survey(self, beam_position, dwell, *a, **kw):
+            return self.acquire_eds(beam_position, dwell), None
+
+        def acquire_eds(self, beam_position, dwell, *a, **kw):
+            self._record("acquire_eds", beam_position=beam_position, dwell=dwell)
+            return EDSSpectrum(
+                counts=np.zeros(64), dispersion_ev=10.0, offset_ev=0.0
+            )
+
+    from nimbus.experiments.multi_modal_particle import particle_loop as pl
+    from nimbus.processing import particle_finding as pf_module
+
+    # Blobs are stubbed the way the other particle tests stub them: the mock's
+    # HAADF is noise, and this test is about the coordinate handed to the EDS,
+    # not about whether a finder can see anything in synthetic data.
+    blobs = [(10, 20, 3), (30, 90, 2), (100, 40, 4)]
+
+    class _FakeFinder:
+        def __init__(self, image):
+            pass
+
+        def log_blob_detection(self, **kwargs):
+            return blobs
+
+    original = pf_module.ParticleFinding, pl.ParticleFinding
+    pf_module.ParticleFinding = _FakeFinder  # type: ignore[misc]
+    pl.ParticleFinding = _FakeFinder  # type: ignore[misc]
+    try:
+        mic = _ExternalScanMock(rng=np.random.default_rng(0))
+        run_particle_loop(
+            mic, sample_id="fkf-au-20260808-01", shape=(128, 128),
+            eds_dwell=1.0, data_root=tmp_path,
+        )
+    finally:
+        pf_module.ParticleFinding, pl.ParticleFinding = original
+
+    positions = [
+        kw["beam_position"] for name, kw in mic.calls if name == "acquire_eds"
+    ]
+    assert positions, "no EDS was taken"
+
+    for x, y in positions:
+        # A fraction, not metres. Metres would be ~1e-7 and round to the
+        # centre; a real fraction is O(0.1-1).
+        assert abs(x) > 1e-3 or abs(y) > 1e-3, (
+            f"beam position {(x, y)} is indistinguishable from the field "
+            "centre — metres are being sent where a fraction is expected"
+        )
+        assert -1.0 <= x < 1.0 and -1.0 <= y < 1.0, f"{(x, y)} is not a fraction"
+
+    # And with more than one particle they are not all the same place, which
+    # is the visible symptom of the bug.
+    if len(positions) > 1:
+        assert len(set(positions)) == len(positions), (
+            "every particle got the same beam position"
+        )

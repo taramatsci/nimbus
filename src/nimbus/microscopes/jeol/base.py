@@ -37,6 +37,7 @@ from ..capabilities import (
     has_capability,
     require_capability,
 )
+from ..geometry import normalised_to_pixel, rotate_region_px
 from ..transport import Transport
 from ..types import (
     EDSMap,
@@ -129,6 +130,15 @@ class JEOLMicroscopeBase:
     DEFAULT_DISPERSION_INDEX: int = 0
     DEFAULT_STEM_SPOT_SIZE: int = 3
 
+    #: Whether ``acquire_eds_map`` takes a ``region`` and puts the map there.
+    #:
+    #: Asked as a flag rather than guessed from the signature, because the two
+    #: mappers fail differently: TIA has no region at all and centres its grid,
+    #: so a caller that sent one and assumed it was honoured would archive a
+    #: map of the middle of the field labelled with the operator's box. A
+    #: caller that reads False must say the map is centred, not draw the box.
+    EDS_MAP_HONOURS_REGION: bool = True
+
     #: CCW 90-degree rotations applied to a raw frame at acquire time.
     #:
     #: **Derived, not declared.** ``__init_subclass__`` copies it from
@@ -181,6 +191,37 @@ class JEOLMicroscopeBase:
         """See :func:`nimbus.microscopes.capabilities.require_capability`."""
         require_capability(self, name, what_for)
 
+    def _refuse_unsettable(self, dispersion_index, spot_size) -> None:
+        """Refuse an EDS setting this server does not apply.
+
+        The JEOL server accepts ``dispersion_index`` and ``spot_size`` and
+        never references either — they are sent, dropped, and the acquisition
+        proceeds on whatever FEMTUS was left configured with. An operator who
+        changed one would see no error and no effect, which is the failure
+        this whole path has spent a session removing.
+
+        Refused rather than warned, because an unattended run cannot read a
+        warning and a spectrum taken at the wrong dispersion is not
+        distinguishable afterwards from one taken at the right one.
+
+        **This says nimbus does not set them, not that the instrument cannot.**
+        Whether PyJEM exposes a setter has not been established; until it has,
+        the honest instruction is to set them in FEMTUS.
+        """
+        for name, value, default in (
+            ("dispersion_index", dispersion_index, self.DEFAULT_DISPERSION_INDEX),
+            ("spot_size", spot_size, self.DEFAULT_STEM_SPOT_SIZE),
+        ):
+            if value is not None and int(value) != int(default):
+                raise ValueError(
+                    f"{name}={value!r} cannot be applied on this instrument: "
+                    f"the JEOL server accepts it and never sends it, so the "
+                    f"acquisition would run at whatever FEMTUS is configured "
+                    f"with ({name} {default}) while the archive claimed "
+                    f"{value}. Set it in FEMTUS instead, or pass "
+                    f"{name}={default} to accept the configured value."
+                )
+
     def acquire_eds_map(
         self,
         scan_shape: tuple[int, int],
@@ -193,6 +234,10 @@ class JEOLMicroscopeBase:
         collection_mode: str = "Sweep",
         sweep_count: int = 1,
         dwell_time_raw: int | None = None,
+        dwell_per_pixel: float | None = None,
+        settings_mode: str | None = None,
+        timeout_s: float | None = None,
+        region: tuple[int, int, int, int] | None = None,
     ) -> EDSMap:
         """A spectrum image rastered by the external scan controller.
 
@@ -211,7 +256,24 @@ class JEOLMicroscopeBase:
         calibration is its own and the map's positions are its grid, not
         metres; fabricating metre coordinates from the TEM raster's scale would
         register the map to the wrong field.
+
+        ``region`` is ``(left, top, width, height)`` in the **raw** MDP
+        survey's pixels — before ``HAADF_ROT90_K`` is applied — because that is
+        the space FEMTUS addresses. The returned ``region_px`` is rotated to
+        match the survey the caller receives, so a caller that wants to check
+        what was honoured must rotate its request the same way rather than
+        compare the two directly. ``None`` leaves the server to centre the grid.
+        Its size must equal ``scan_shape``: FEMTUS collects one spectrum per
+        region pixel, so the region is not a crop of the grid, it *is* the grid.
+
+        ``dwell_per_pixel`` is **seconds**, converted on the server. It is the
+        operator's number and it bypasses the budget-to-sweeps conversion, so
+        ``sweep_count`` passes over the grid at exactly that dwell.
+        ``eds_dwell`` is then only the resulting total, recorded rather than
+        obeyed. ``dwell_time_raw`` remains the verbatim escape hatch for
+        settling what FEMTUS counts DwellTime in.
         """
+        self._refuse_unsettable(dispersion_index, spot_size)
         self.require_capability("eds", "EDS mapping")
         self.require_capability("eds_inserted", "EDS mapping")
         self.require_capability("external_scan_controller", "EDS mapping")
@@ -225,13 +287,46 @@ class JEOLMicroscopeBase:
             collection_mode=collection_mode,
             sweep_count=sweep_count,
             dwell_time_raw=dwell_time_raw,
+            dwell_per_pixel_s=dwell_per_pixel,
+            settings_mode=settings_mode,
+            timeout_s=timeout_s,
+            # FEMTUS's own vocabulary is assembled here rather than in the
+            # shared layer: nimbus speaks (left, top, width, height), and the
+            # dict with its "Shape" and "Points" members belongs to the vendor
+            # boundary this class is.
+            region=(
+                None if region is None
+                else {
+                    "Left": int(region[0]),
+                    "Top": int(region[1]),
+                    "Width": int(region[2]),
+                    "Height": int(region[3]),
+                    "Points": None,
+                    "Shape": "Rectangle",
+                }
+            ),
         )
         if data is None:
             raise RuntimeError(
                 "the EDS map returned no data — check the server console."
             )
 
-        cube, dispersion_ev, offset_ev, survey, survey_pixel_size, ending = data
+        # Tolerate a server that predates the region: an instrument PC is
+        # updated by hand and by a different person, so the two halves are
+        # routinely out of step. Missing means unknown, not zero.
+        region_px = None
+        if len(data) >= 7:
+            cube, dispersion_ev, offset_ev, survey, survey_pixel_size, ending, \
+                region_px = data[:7]
+        else:
+            cube, dispersion_ev, offset_ev, survey, survey_pixel_size, ending = data
+            warnings.warn(
+                "this server does not report the map's region, so the result "
+                "cannot say where in the survey it was taken. Update the "
+                "instrument PC's server.py.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         if ending == "stopped":
             warnings.warn(
                 "the EDS map did not end on its own and was stopped after its "
@@ -251,8 +346,23 @@ class JEOLMicroscopeBase:
                 unit="m",
                 rot90_k=self.HAADF_ROT90_K,
             ),
-            beam_positions_m=np.empty((rows, cols, 2), dtype=float) * np.nan,
+            # np.full, not np.empty * np.nan: the latter READS UNINITIALISED
+            # MEMORY, and if those bytes happen to form a signalling NaN the
+            # multiply emits 'invalid value encountered in multiply'. It did,
+            # nondeterministically, in the middle of a demonstration run.
+            beam_positions_m=np.full((rows, cols, 2), np.nan, dtype=float),
             scan_shape=(rows, cols),
+            # Rotated to match the survey the caller receives. The raw region
+            # is in the unrotated survey's pixels, and drawing that box on the
+            # rotated image would land somewhere else while looking entirely
+            # plausible.
+            region_px=(
+                rotate_region_px(
+                    region_px, np.asarray(survey).shape, self.HAADF_ROT90_K
+                )
+                if region_px is not None
+                else None
+            ),
         )
 
     def acquire_haadf_mdp(
@@ -719,11 +829,16 @@ class JEOLMicroscopeBase:
         the image matters, which is anywhere the spectrum's position has to be
         defensible later.
 
-        ``dispersion_ev`` and ``offset_ev`` come back ``None``: PyJEM exposes no
-        eV-per-channel or offset anywhere, so it has to come from the EDS vendor
-        software or a measured calibration against known lines. Emitting a
-        fabricated dispersion would put a plausible, wrong energy axis on every
-        spectrum, which no downstream consumer could detect.
+        ``dispersion_ev`` and ``offset_ev`` are **real** as of 2026-08-26. This
+        said PyJEM exposed no eV-per-channel anywhere, which was an absence of
+        evidence written down as evidence of absence — the search had stopped at
+        the acquisition API. The calibration is on the worksheet, at
+        ``Clump.Information.MeasurementInformation.CalibrationCoefficients``:
+        10 eV per channel on the F200, read per acquisition rather than assumed.
+        Where an instrument genuinely reports none, these stay ``None`` and the
+        writer falls back to channel numbers, because a fabricated dispersion
+        would put a plausible, wrong energy axis on every spectrum that no
+        downstream consumer could detect.
         """
         spectrum, _survey = self.acquire_eds_with_survey(
             beam_position, dwell, dispersion_index, spot_size
@@ -771,6 +886,7 @@ class JEOLMicroscopeBase:
         """
         # Asked before the beam is taken. FEMTUS refuses a start with "EDS
         # detector is not ready" only after a survey has been rastered.
+        self._refuse_unsettable(dispersion_index, spot_size)
         self.require_capability("eds", "point EDS")
         self.require_capability("eds_inserted", "point EDS")
         self.require_capability("external_scan_controller", "point EDS")
@@ -809,11 +925,6 @@ class JEOLMicroscopeBase:
                 RuntimeWarning,
                 stacklevel=2,
             )
-        spectrum = EDSSpectrum(
-            counts=counts,
-            dispersion_ev=dispersion_ev if dispersion_ev is not None else 0.0,
-            offset_ev=offset_ev if offset_ev is not None else 0.0,
-        )
         # The MDP reports its own PixelsPerMeter, so the survey has a real
         # scale rather than a borrowed one. None when the server could not
         # establish it — an honest null, since a frame with an unknown scale is
@@ -824,6 +935,22 @@ class JEOLMicroscopeBase:
             pixel_size_m=survey_pixel_size,
             unit="m",
             rot90_k=self.HAADF_ROT90_K,
+        )
+        # The spectrum carries its own survey and the point within it. The
+        # pixel comes from the fraction that was *sent*, so the record follows
+        # the number the instrument was given rather than a second calculation
+        # that could drift from it.
+        spectrum = EDSSpectrum(
+            counts=counts,
+            dispersion_ev=dispersion_ev if dispersion_ev is not None else 0.0,
+            offset_ev=offset_ev if offset_ev is not None else 0.0,
+            haadf=frame,
+            # ``beam_position`` is the MDP's fraction of the scan field, not
+            # metres — see the module docstring. The name is the protocol's.
+            beam_fraction=(float(beam_position[0]), float(beam_position[1])),
+            point_px=normalised_to_pixel(
+                beam_position, frame.image.shape, self.HAADF_ROT90_K
+            ),
         )
         return spectrum, frame
 

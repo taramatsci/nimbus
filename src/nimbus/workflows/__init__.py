@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .drift import DRIFT_BAND_TARGET_S, DriftRate, band_bounds, measure_drift_rate
 from .eds_map_scan import eds_map_scan
 from .grid_scan import GridScanResult, haadf_grid_scan
 from .live_view import LiveView, live_view, remote_recenter
@@ -43,6 +44,10 @@ _LAZY: dict[str, str] = {
 __all__ = sorted(
     [
         *_LAZY,
+        "DRIFT_BAND_TARGET_S",
+        "DriftRate",
+        "band_bounds",
+        "measure_drift_rate",
         "eds_map_scan",
         "GridScanResult",
         "haadf_grid_scan",

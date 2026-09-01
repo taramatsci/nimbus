@@ -39,6 +39,10 @@ COMMANDS: dict[str, tuple[str, str]] = {
         "nimbus.tools.acquire",
         "acquire one frame and archive it as NXem",
     ),
+    "check-catalog": (
+        "nimbus.tools.check_catalog",
+        "check a catalog instance behaves the way nimbus assumes",
+    ),
     "check-link": (
         "nimbus.tools.check_link",
         "diagnose the link to a microscope, layer by layer",
@@ -46,6 +50,30 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "stage-server": (
         "nimbus.tools.stage_server",
         "build the bundle to copy onto a microscope PC",
+    ),
+    "login": (
+        "nimbus.tools.login",
+        "say who is at the microscope for this session",
+    ),
+    "logout": (
+        "nimbus.tools.logout",
+        "end the current session",
+    ),
+    "preview": (
+        "nimbus.tools.preview",
+        "re-draw a run's preview with the measured positions marked",
+    ),
+    "deposit": (
+        "nimbus.tools.deposit",
+        "deposit an archived run into the catalog",
+    ),
+    "package": (
+        "nimbus.tools.package",
+        "package a stranded working store into a .nxs archive",
+    ),
+    "materials": (
+        "nimbus.tools.materials",
+        "list or extend the lab's material vocabulary",
     ),
     "import-capture": (
         "nimbus.tools.import_capture",

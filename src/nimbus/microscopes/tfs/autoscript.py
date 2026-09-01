@@ -145,6 +145,8 @@ ROUTES: dict[str, str] = {
     "acquire_haadf_live_scan": "_not_implemented",
     "stop_haadf_live_scan": "_not_implemented",
     "point_edx": "_point_edx",
+    "set_drift_rate": "_no_drift_rate",
+    "get_drift_rate": "_no_drift_rate",
     "eds_map": "_not_implemented",
     "point_ed_without_window": "_not_implemented",
     "RotationCenter": "_not_implemented",
@@ -323,6 +325,18 @@ class AutoScriptTransport:
             "would be nimbus inventing a number and calling it a reading. Use "
             "the ZMQ transport against spectra_server.py, whose "
             "Illumination.StemMagnification is the real property."
+        )
+
+    # ----- drift compensation ---------------------------------------------
+
+    def _no_drift_rate(self, message: dict[str, Any]) -> dict[str, Any]:
+        raise NotImplementedError(
+            f"AutoScript route {message.get('type')!r} cannot be served: the "
+            "drift rate is a TIA ScanningServer property (SetDriftRate / "
+            "DriftRateX / DriftRateY) and AutoScript does not drive TIA — "
+            "there is no equivalent on this API to read or write. Use the ZMQ "
+            "transport against themis_server.py or spectra_server.py, which "
+            "hold the TIA ScanningServer."
         )
 
     # ----- HAADF ----------------------------------------------------------

@@ -5,6 +5,7 @@ from typing import Protocol, runtime_checkable
 from .types import (
     DiffractionFrame,
     EDSMap,
+    EDSMapBand,
     EDSSpectrum,
     HAADFFrame,
     ScreenPosition,
@@ -95,7 +96,45 @@ class EDSMapper(Protocol):
         offset: tuple[float, float] = (0.0, 0.0),
         dispersion_index: int = ...,
         spot_size: int = ...,
+        #: Seconds at each pixel, once per pass, and the number of passes over
+        #: the grid. These are the two numbers that determine a map on any
+        #: instrument, so they belong here; ``eds_dwell`` is then the resulting
+        #: total, recorded rather than divided up into a sweep count.
+        #:
+        #: FEMTUS's ``collection_mode`` is deliberately **absent** — it is one
+        #: vendor's notion of how to terminate, and an instrument that has only
+        #: one way to collect should not have to accept an argument naming it.
+        dwell_per_pixel: float = ...,
+        sweep_count: int = ...,
     ) -> EDSMap: ...
+
+
+@runtime_checkable
+class BandedEDSMapper(EDSMapper, Protocol):
+    """Native spectrum imaging one **row band** at a time.
+
+    Extends :class:`EDSMapper` rather than standing beside it: banding is
+    mapping plus a stopping point, and an instrument advertised as bandable
+    must also be able to take the whole grid — the drift-corrected path falls
+    back to nothing else. It is what lets a client stop between bands to
+    measure and correct drift, and an instrument whose deployed server predates
+    the band arguments must not be asked to try: it would acquire the whole
+    grid for every band.
+    """
+
+    def acquire_eds_map_band(
+        self,
+        scan_shape: tuple[int, int],
+        eds_dwell: float,
+        haadf_dwell: float,
+        haadf_shape: tuple[int, int],
+        row_start: int,
+        row_end: int,
+        offset: tuple[float, float] = ...,
+        with_haadf: bool = ...,
+        dispersion_index: int = ...,
+        spot_size: int = ...,
+    ) -> EDSMapBand: ...
 
 
 @runtime_checkable

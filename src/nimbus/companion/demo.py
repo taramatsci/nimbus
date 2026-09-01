@@ -69,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
                 frame,
                 title=f"demo · frame {n}",
                 info=f"{elapsed:5.1f}s · mean {float(frame.image.mean()):.3g}",
+                origin="live",
             )
             view.publish_stage(mic.get_stage_position())
             mic.move_stage_by(dx=2e-8, da=np.deg2rad(0.1))

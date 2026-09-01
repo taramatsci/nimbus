@@ -128,11 +128,17 @@ pip install -e ".[dev,hyperspy]"  # + HyperSpy support
 blobs. Acquisition and archiving never need it; `tilt_series` and
 `particle_loop` do.
 
-**Re-run the install after pulling a change that adds a command.** Console
-scripts are generated at install time, so a new subcommand needs one
-`pip install -e .` — an editable install picks up ordinary source changes on a
-`git pull` without it. Do not `pip uninstall` first: that drops the extras
-unless you retype them exactly.
+**A `git pull` is usually enough.** An editable install picks up source
+changes, and there is only one console script — `nimbus` — which dispatches
+subcommands from a table at runtime, so a *new subcommand* needs no reinstall
+either. Verified: `nimbus materials` ran from a `nimbus` script installed
+before that subcommand existed.
+
+**Re-run the install when a change adds a dependency**, which usually means a
+new extra: `nimbus check-catalog` needs `kadi-apy`, so it needs
+`pip install -e ".[dev,nxem,catalog]"`. The failure names the missing extra
+rather than the missing module, so you will know. Do not `pip uninstall`
+first: that drops the extras unless you retype them exactly.
 
 `nxem` installs `pynxtools` **bare, and pinned**. Do not change it to
 `pynxtools[em]`: that extra pulls `pyxem`, which pins `zarr<3.0.0`, and zarr 2

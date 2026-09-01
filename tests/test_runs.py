@@ -474,11 +474,9 @@ def test_a_successful_run_still_closes_and_reports():
             sink=s,
         ),
         lambda m, s: run_point_eds(
-            m, sample_id=SAMPLE, beam_position_m=(0.0, 0.0), shape=(16, 16), sink=s
-        ),
+            m, sample_id=SAMPLE, beam_position_m=(0.0, 0.0), shape=(16, 16), sink=s, eds_dwell=1.0),
         lambda m, s: run_eds_map(
-            m, sample_id=SAMPLE, scan_shape=(2, 2), haadf_shape=(16, 16), sink=s
-        ),
+            m, sample_id=SAMPLE, scan_shape=(2, 2), haadf_shape=(16, 16), sink=s, eds_dwell=1.0),
         lambda m, s: run_particle_loop(
             m, sample_id=SAMPLE, shape=(64, 64), run_eds=False, run_ed=False, sink=s
         ),

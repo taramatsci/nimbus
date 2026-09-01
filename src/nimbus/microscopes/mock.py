@@ -4,6 +4,7 @@ import numpy as np
 
 from ..metadata.fields import empty_state
 from .types import (
+    EDSMapBand,
     DiffractionFrame,
     EDSMap,
     EDSSpectrum,
@@ -34,6 +35,14 @@ class MockMicroscope:
 
     #: NXem fabrication/model.
     MODEL_NAME: str = "mock"
+
+    #: Declared the way every real client declares them, so an experiment can
+    #: ask the instrument what it defaults to instead of carrying a constant
+    #: of its own. These match this class's own method signatures; they were
+    #: only in those signatures before, which meant the mock could not answer
+    #: a question both real vendors can.
+    DEFAULT_DISPERSION_INDEX: int = 14
+    DEFAULT_STEM_SPOT_SIZE: int = 3
 
     FOCUS_OPTIMUM: float = 0.0
     FOCUS_SIGMA: float = 2e-7
@@ -227,6 +236,9 @@ class MockMicroscope:
         offset: tuple[float, float] = (0.0, 0.0),
         dispersion_index: int = 14,
         spot_size: int = 3,
+        dwell_per_pixel: float | None = None,
+        sweep_count: int = 1,
+        collection_mode: str = "Sweep",
     ) -> EDSMap:
         self._record(
             "acquire_eds_map",
@@ -237,6 +249,9 @@ class MockMicroscope:
             offset=offset,
             dispersion_index=dispersion_index,
             spot_size=spot_size,
+            dwell_per_pixel=dwell_per_pixel,
+            sweep_count=sweep_count,
+            collection_mode=collection_mode,
         )
         rows, cols = int(scan_shape[0]), int(scan_shape[1])
         haadf = self.acquire_haadf(haadf_dwell, haadf_shape, offset)
@@ -249,6 +264,58 @@ class MockMicroscope:
             haadf=haadf,
             beam_positions_m=beam_positions,
             scan_shape=(rows, cols),
+        )
+
+    def acquire_eds_map_band(
+        self,
+        scan_shape: tuple[int, int],
+        eds_dwell: float,
+        haadf_dwell: float,
+        haadf_shape: tuple[int, int] = (512, 512),
+        row_start: int = 0,
+        row_end: int | None = None,
+        offset: tuple[float, float] = (0.0, 0.0),
+        with_haadf: bool = True,
+        dispersion_index: int = 14,
+        spot_size: int = 3,
+    ) -> EDSMapBand:
+        rows, cols = int(scan_shape[0]), int(scan_shape[1])
+        row_start = int(row_start)
+        row_end = rows if row_end is None else int(row_end)
+        self._record(
+            "acquire_eds_map_band",
+            scan_shape=scan_shape,
+            eds_dwell=eds_dwell,
+            haadf_dwell=haadf_dwell,
+            haadf_shape=haadf_shape,
+            row_start=row_start,
+            row_end=row_end,
+            offset=offset,
+            with_haadf=with_haadf,
+            dispersion_index=dispersion_index,
+            spot_size=spot_size,
+        )
+        if not (0 <= row_start < row_end <= rows):
+            raise ValueError(
+                f"row band ({row_start}, {row_end}) is not inside a {rows}-row "
+                "map"
+            )
+        band_rows = row_end - row_start
+        haadf = (
+            self.acquire_haadf(haadf_dwell, haadf_shape, offset)
+            if with_haadf else None
+        )
+        cube = self._rng.poisson(
+            50, size=(band_rows, cols, 4000)
+        ).astype(np.float32)
+        return EDSMapBand(
+            cube=cube,
+            dispersion_ev=5.0,
+            offset_ev=0.0,
+            beam_positions_m=np.zeros((band_rows, cols, 2), dtype=float),
+            row_start=row_start,
+            row_end=row_end,
+            haadf=haadf,
         )
 
     def acquire_ed(

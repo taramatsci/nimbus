@@ -156,6 +156,16 @@ export function setScanSize(size: ScanSize): void {
   set({ ...state, size });
 }
 
+export function applyScanFromKernel(dwellUs: number | null, size: number | null): void {
+  const next = { ...state };
+  const clean = cleanDwell(dwellUs);
+  if (dwellUs !== null && clean !== null && dwellUs >= DWELL_MIN_US && dwellUs <= DWELL_MAX_US) {
+    next.dwellUs = clean;
+  }
+  if (isScanSize(size)) next.size = size;
+  set(next);
+}
+
 /**
  * The parameters an acquire carries. Snake_case because this is wire shape, and
  * read at dispatch rather than captured in a closure so the frame is taken with

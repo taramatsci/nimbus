@@ -1,0 +1,1142 @@
+/* The containing block the LiveTools dock is anchored to — remove this and
+   the flyouts position against the page instead of the stage. */
+.console__body {
+  position: relative;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* instrument section */
+
+.rail-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.rail-note {
+  font-size: var(--fs-micro);
+  color: var(--text-9);
+}
+
+.det-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-xs);
+}
+
+.det {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  height: var(--h-32);
+  padding: 0 var(--space-lg);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control-lg);
+  font-size: var(--fs-base);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.det--on {
+  background: var(--input);
+  border-color: var(--border-bright);
+  color: var(--text);
+}
+
+.det__dot {
+  width: var(--dot);
+  height: var(--dot);
+  flex: none;
+  border-radius: var(--radius-round);
+  background: var(--text-disabled);
+}
+
+.det--on .det__dot {
+  background: var(--green);
+}
+
+.btn--scan-on {
+  background: var(--green-fill-strong);
+  border-color: var(--green-line-strong);
+  color: var(--green-text-strong);
+}
+
+.btn--scan-off {
+  background: var(--input);
+  border-color: var(--border-strong);
+  color: var(--text-2);
+}
+
+.btn--blank {
+  background: var(--amber-fill-3);
+  border-color: var(--amber-line-warm);
+  color: var(--amber-text-3);
+}
+
+.btn--blank:hover:not(:disabled):not([aria-disabled='true']) {
+  background: var(--amber-hover);
+}
+
+.blank-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.blank-row .btn {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* A route that does not exist yet is shown, greyed and explained — never hidden. */
+.btn.is-uncapable {
+  border-style: dashed;
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cap-marker {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  letter-spacing: var(--ls-cap);
+  color: var(--text-9);
+}
+
+/* Everything that commands the microscope sits inside .gated. When it is
+   locked the controls stop responding but the wrapper keeps its pointer events
+   so the tooltip naming the holder still works.
+
+   The lock itself is the <fieldset disabled> inside — semantics first, so the
+   controls are genuinely unfocusable and announced as disabled. The styling
+   here only makes that state visible. */
+.gated {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+/* The fieldset carries the layout, since it is now the sole child of .gated. */
+.gate-set {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  /* Fieldsets default to min-width:min-content and would refuse to shrink. */
+  min-inline-size: 0;
+}
+
+.gated.is-locked {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.gated.is-locked > * {
+  pointer-events: none;
+}
+
+.rail .rail__body {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* workflow launchers */
+
+.rail .rail__body--lower {
+  gap: var(--space-2xs);
+  padding-left: var(--space-md);
+  padding-right: var(--space-md);
+}
+
+.launcher {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+  width: 100%;
+  height: var(--h-52);
+  padding: 0 var(--space-lg);
+  border: 0;
+  border-radius: var(--radius-control-lg);
+  background: none;
+  font-family: inherit;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.launcher:hover {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.launcher__text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.launcher__name {
+  font-size: var(--fs-lg);
+}
+
+.launcher__sub {
+  margin-top: 1px;
+  font-size: var(--fs-xs);
+  color: var(--text-6);
+}
+
+.launcher__chev {
+  flex: none;
+  color: var(--text-9);
+}
+
+/* runs & bookmarks */
+
+.library {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.library__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control-lg);
+  background: var(--inset);
+  font-family: inherit;
+  font-size: var(--fs-body);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.library__head:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.library__label {
+  flex: 1;
+  text-align: left;
+}
+
+.library__count {
+  font-size: var(--fs-mono-xs);
+  color: var(--text-8);
+}
+
+.library__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.library__caption {
+  margin: 0;
+  font-size: var(--fs-micro);
+  color: var(--text-9);
+}
+
+.roi-row {
+  display: flex;
+  gap: var(--space-sm);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding-bottom: var(--space-2xs);
+  scrollbar-width: thin;
+}
+
+.roi-card {
+  flex: 0 0 104px;
+  width: 104px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+}
+
+.roi-thumb {
+  position: relative;
+  display: block;
+  width: 104px;
+  height: 104px;
+  padding: 0;
+  background: var(--viewport);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.roi-thumb:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.roi-thumb:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.roi-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.roi-nothumb {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text-9);
+}
+
+/* A restore is in flight: the same amber the console uses for "in progress"
+   everywhere else, as a ring rather than a spinner — it must read as a state of
+   the card, not as an animation competing with the viewport. */
+.roi-thumb[data-restoring='true'] {
+  border-color: var(--amber);
+  box-shadow: inset 0 0 0 2px var(--amber-line-2);
+  opacity: 0.85;
+}
+
+.roi-thumb[data-restoring='true'] .roi-img {
+  animation: creep 1.6s ease-in-out infinite;
+}
+
+.roi-prov {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  /* Ringed in the surface colour so it reads against any thumbnail. */
+  box-shadow: 0 0 0 1.5px var(--panel);
+}
+
+.roi-prov[data-provenance='human'] {
+  background: var(--accent);
+}
+
+.roi-prov[data-provenance='llm'] {
+  background: var(--marker);
+}
+
+/* The fourth hue: SAM2-derived regions. PROVISIONAL — the design system has no
+   token for this yet, so the value is inlined here on purpose rather than
+   minted as a `--…` token that would look settled. Replace with the real token
+   when the segmentation panels are designed. */
+.roi-prov[data-provenance='sam2'] {
+  background: oklch(0.72 0.12 200);
+}
+
+.roi-nameline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3xs);
+  min-height: 17px;
+}
+
+.roi-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: inherit;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-micro);
+  text-align: left;
+  color: var(--text);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: text;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.roi-name:hover {
+  color: var(--accent);
+}
+
+.roi-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-micro);
+  color: var(--text);
+  background: var(--well);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-2xs);
+}
+
+.roi-x {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  display: grid;
+  place-items: center;
+  font-size: var(--fs-xs);
+  line-height: 1;
+  color: var(--text-9);
+  background: none;
+  border: 0;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.roi-x:hover {
+  color: var(--danger-text);
+  background: var(--inset);
+}
+
+.roi-coords {
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-9);
+  white-space: nowrap;
+}
+
+.roi-confirm {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.35;
+  /* Two lines of coordinates' worth, so confirming does not jog the row. */
+  min-height: 26px;
+}
+
+.roi-confirm-q {
+  color: var(--danger-text);
+}
+
+.roi-confirm-yes,
+.roi-confirm-no {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  background: var(--inset);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-2xs);
+  cursor: pointer;
+}
+
+.roi-confirm-yes {
+  color: var(--danger-text);
+  border-color: var(--danger-line);
+}
+
+.roi-confirm-no {
+  color: var(--text-3);
+}
+
+.roi-notice {
+  margin: 0;
+  font-size: var(--fs-micro);
+  line-height: var(--lh-tight);
+  color: var(--amber-text);
+  background: var(--amber-fill);
+  border: 1px solid var(--amber-line);
+  border-radius: var(--radius-sm);
+  padding: var(--space-xs) var(--space-sm);
+  text-wrap: pretty;
+}
+
+/* viewport-attached tools */
+
+.livetools {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--rail-w);
+  right: var(--task-panel-w);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-sm);
+  padding: calc(var(--viewport-tabs-h) + var(--space-md)) var(--space-md) var(--space-md);
+  pointer-events: none;
+}
+
+.livetools > * {
+  pointer-events: auto;
+}
+
+.livetools__bar {
+  display: flex;
+  gap: var(--space-xs);
+}
+
+.livetools__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  height: var(--h-30);
+  padding: 0 var(--space-lg);
+  border: 1px solid var(--hairline-light-2);
+  border-radius: var(--radius-sm);
+  background: var(--scrim-pill);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  color: var(--on-image);
+  cursor: pointer;
+}
+
+.livetools__tab:hover {
+  background: var(--scrim-pill-2);
+}
+
+.livetools__tab[aria-pressed='true'] {
+  background: var(--accent-fill-2);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.livetools__dock {
+  width: 324px;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  box-shadow: var(--shadow-toast);
+}
+
+.tool {
+  display: flex;
+  flex-direction: column;
+}
+
+.tool__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-sm);
+  padding: var(--space-lg) var(--space-xl) 0;
+}
+
+.tool__note {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text-9);
+}
+
+.tool__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: var(--space-md) var(--space-xl) var(--space-xl);
+}
+
+.tool__caption {
+  margin: 0;
+  font-size: var(--fs-micro);
+  color: var(--text-9);
+}
+
+/* stage readout */
+
+.tool .stage-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--space-xs);
+}
+
+.tool .stage-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: var(--space-xs) var(--space-2xs);
+  border-radius: var(--radius-sm);
+  background: var(--well);
+}
+
+.tool .stage-axis {
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-cap);
+  color: var(--text-9);
+}
+
+.tool .stage-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-mono-xs);
+  color: var(--text);
+}
+
+.tool .stage-value.is-empty {
+  color: var(--text-disabled);
+}
+
+.tool .stage-unit {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-9);
+}
+
+/* stage pad */
+
+.pad {
+  display: grid;
+  grid-template-columns: repeat(3, var(--h-44));
+  grid-auto-rows: var(--h-44);
+  gap: var(--space-2xs);
+  justify-content: center;
+}
+
+.pad--small {
+  grid-template-columns: repeat(3, var(--h-26));
+  grid-auto-rows: var(--h-26);
+  gap: var(--space-3xs);
+  justify-content: start;
+}
+
+.pad-blank {
+  display: block;
+}
+
+.pad-btn {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: var(--radius-control-lg);
+  background: var(--inset);
+  border: 1px solid var(--border-control);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.pad-btn:hover {
+  background: var(--surface-hover-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.pad-btn:active {
+  background: var(--accent-fill);
+  border-color: var(--accent-line);
+}
+
+.pad-btn--small {
+  border-radius: var(--radius-sm);
+}
+
+/* Not a button — it reports the step the arrows will take. */
+.pad-centre {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: var(--radius-control-lg);
+  background: var(--well);
+}
+
+.pad-centre-value {
+  font-family: var(--font-mono);
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-mono-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.pad-centre-unit {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-9);
+}
+
+.drive-hint {
+  margin: 0;
+  text-align: center;
+  font-size: var(--fs-micro);
+  color: var(--text-9);
+}
+
+.drive-hint kbd {
+  margin-right: 1px;
+}
+
+.drive-status {
+  margin: 0;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-control);
+  background: var(--well);
+  border: 1px solid var(--border);
+  font-size: var(--fs-micro);
+  line-height: var(--lh-body);
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+
+.delta-grid {
+  display: grid;
+  grid-template-columns: 58px 1fr 1fr;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.delta-label {
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+}
+
+.delta-btn {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-mono-xs);
+  padding: 0 var(--space-sm);
+}
+
+.seg--four .seg__item {
+  padding: 0 var(--space-xs);
+}
+
+.seg__item--stack {
+  flex-direction: column;
+  gap: 0;
+}
+
+.segment-name {
+  font-size: 9.5px;
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-cap);
+}
+
+.segment-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+}
+
+/* Sits directly under the segmented track it feeds, and dims to the same ink as
+   the rest of the panel's secondary text while CUSTOM is not the active rung —
+   present, editable, but not claiming to be what the arrows are doing. */
+.step-custom {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: 0 var(--space-2xs);
+}
+
+.step-custom-label {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-cap);
+  text-transform: uppercase;
+  color: var(--text-9);
+}
+
+.step-custom-field {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2xs);
+  padding: var(--space-2xs) var(--space-xs);
+  border-radius: var(--radius-control);
+  background: var(--well);
+  border: 1px solid var(--border-control);
+}
+
+.step-custom[data-active='true'] .step-custom-field {
+  border-color: var(--accent-line);
+}
+
+.step-custom-field:focus-within {
+  border-color: var(--accent);
+}
+
+.step-custom-input {
+  width: 52px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-mono-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* The field already carries a focus ring of its own via :focus-within; a second
+   one inside it just draws a box around four digits. */
+.step-custom-input:focus {
+  outline: none;
+}
+
+.step-custom-input::placeholder {
+  color: var(--text-9);
+}
+
+/* A disabled fieldset greys the buttons for us, but an input keeps its own
+   colours until told otherwise. */
+.step-custom-input:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.step-custom-unit {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-9);
+}
+
+.step-custom-effect {
+  font-size: 10px;
+  color: var(--text-9);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.step-custom[data-active='true'] .step-custom-effect {
+  color: var(--text-3);
+}
+
+/* beam shift */
+
+.beam {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.beam-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-sm);
+}
+
+.beam-step {
+  margin-left: auto;
+  font-size: var(--fs-mono-xs);
+  color: var(--text-3);
+}
+
+.beam-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+}
+
+.beam-caption {
+  margin: 0;
+  flex: 1 1 auto;
+  font-size: var(--fs-micro);
+  line-height: var(--lh-relaxed);
+  color: var(--text-9);
+  text-wrap: pretty;
+}
+
+/* windowing */
+
+/* Scoped under .tool on purpose: the legacy panels.css still defines .hist,
+   .slider-row, .stage-* and .cmap, and issues 07-10 will re-import it. */
+.tool .hist {
+  position: relative;
+  height: 78px;
+  border-radius: var(--radius-sm);
+  background: var(--well);
+  overflow: hidden;
+}
+
+.tool .hist-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.tool .hist-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text-disabled);
+}
+
+.tool .hist-label {
+  position: absolute;
+  bottom: 3px;
+  font-size: 10px;
+  color: var(--text-9);
+}
+
+.tool .hist-label.is-min {
+  left: var(--space-xs);
+}
+
+.tool .hist-label.is-max {
+  right: var(--space-xs);
+}
+
+.tool .slider-row {
+  display: grid;
+  grid-template-columns: 52px 1fr 56px;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.tool .slider-label {
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+}
+
+.tool .slider {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.tool .slider-value {
+  font-size: var(--fs-mono-xs);
+  color: var(--text-2);
+  text-align: right;
+}
+
+.tool .btn-row {
+  display: flex;
+  gap: var(--space-xs);
+}
+
+.tool .btn-row .btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 var(--space-sm);
+}
+
+.tool .cmap-row {
+  display: flex;
+  gap: var(--space-xs);
+}
+
+.tool .cmap {
+  flex: 1 1 auto;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.tool .cmap[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* audit drawer */
+
+.statusbar .statusbar__event {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.statusbar .statusbar__event:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.audit-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: var(--scrim);
+}
+
+.audit {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--statusbar-h);
+  height: min(46vh, 420px);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-top: 1px solid var(--border-control);
+  box-shadow: var(--shadow-toast);
+}
+
+.audit-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  height: var(--h-38);
+  padding: 0 var(--space-3xl);
+  border-bottom: 1px solid var(--border);
+}
+
+.audit-count {
+  font-size: var(--fs-mono-xs);
+  color: var(--text-8);
+}
+
+.audit-head-note {
+  font-size: var(--fs-label);
+  color: var(--text-9);
+}
+
+.audit-close {
+  margin-left: auto;
+  padding: 0 var(--space-md);
+}
+
+.audit-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: var(--space-sm);
+}
+
+.audit-empty {
+  margin: 0;
+  padding: var(--space-lg) var(--space-3xl);
+  font-size: var(--fs-body);
+  color: var(--text-9);
+}
+
+.audit-row {
+  display: grid;
+  grid-template-columns: 68px 128px 1fr auto;
+  align-items: baseline;
+  gap: var(--space-lg);
+  padding: var(--space-xs) var(--space-3xl);
+  font-size: var(--fs-xs);
+}
+
+.audit-row.is-alt {
+  background: var(--chrome);
+}
+
+.audit-time {
+  font-size: var(--fs-mono-xs);
+  color: var(--text-9);
+}
+
+.audit-actor {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.audit-dot {
+  width: var(--dot);
+  height: var(--dot);
+  flex: none;
+  border-radius: var(--radius-round);
+}
+
+.audit-dot--web {
+  background: var(--accent);
+}
+
+.audit-dot--notebook {
+  background: var(--amber);
+}
+
+.audit-dot--claude {
+  background: var(--marker);
+}
+
+.audit-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-3);
+}
+
+.audit-cmd {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-mono-xs);
+  color: var(--text-2);
+}
+
+.audit-outcome {
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+}
+
+.audit-outcome.is-done {
+  color: var(--green-text-2);
+}
+
+.audit-outcome.is-refused {
+  color: var(--danger-text);
+}
+
+.audit-outcome.is-pending {
+  color: var(--amber-text);
+}
+
+.audit-why {
+  grid-column: 1 / -1;
+  margin-top: var(--space-3xs);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--danger-fill);
+  border: 1px solid var(--danger-line);
+  font-size: var(--fs-micro);
+  line-height: var(--lh-relaxed);
+  color: var(--danger-text);
+  text-wrap: pretty;
+}
+
+.rail .rail__promoted {
+  flex: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--amber-fill-3);
+  box-shadow: inset 3px 0 0 var(--amber);
+}
+
+.rail .rail__promoted .section-label {
+  color: var(--amber-text);
+}
+
+.rail .rail__promoted .rail__body {
+  max-height: 60vh;
+}

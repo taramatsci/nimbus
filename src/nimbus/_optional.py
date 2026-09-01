@@ -57,6 +57,24 @@ def missing(
     if install_hint is None:
         install_hint = f"Install them with:\n\n    pip install 'nimbus[{extra}]'"
 
+    # A PACKAGE THAT IS INSTALLED BUT WILL NOT LOAD IS A DIFFERENT PROBLEM,
+    # and saying "not installed" sends somebody to reinstall what they already
+    # have. It happened: opencv-python imported fine as a wheel and then failed
+    # on libgthread-2.0.so.0, and the message told the operator to run the pip
+    # command they had just run.
+    text = str(exc)
+    if ".so" in text or "shared object" in text or "DLL" in text:
+        # Same class the normal path would pick — a caller catching
+        # MissingAnalysisDependency must still catch this.
+        broken = MissingAnalysisDependency if extra == EXTRA else MissingOptionalDependency
+        return broken(
+            f"{feature} cannot load a dependency that IS installed: {exc}\n\n"
+            "That is a missing *system* library, not a missing Python package, "
+            "so reinstalling with pip will not help. On Linux the usual cause "
+            "is a package built against desktop libraries the machine does not "
+            "have; a headless build, or the conda-forge package, avoids it."
+        )
+
     parts = [
         f"{feature} needs the optional '{extra}' dependencies, which are not "
         f"installed ({exc}). {install_hint}"

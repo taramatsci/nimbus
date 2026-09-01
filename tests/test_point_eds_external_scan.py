@@ -73,8 +73,7 @@ def test_metres_alone_are_refused_rather_than_reinterpreted(tmp_path):
     with pytest.raises(ValueError) as excinfo:
         run_point_eds(
             _mic(), sample_id=SAMPLE, beam_position_m=(1e-7, 2e-7),
-            shape=(32, 32), data_root=tmp_path,
-        )
+            shape=(32, 32), data_root=tmp_path, eds_dwell=1.0)
 
     message = str(excinfo.value)
     assert "beam_fraction" in message, "must name the parameter to use instead"
@@ -85,8 +84,7 @@ def test_the_fraction_reaches_the_instrument(tmp_path):
     microscope = _mic()
     run_point_eds(
         microscope, sample_id=SAMPLE, beam_position_m=(0.0, 0.0),
-        beam_fraction=(-0.5, 0.25), shape=(32, 32), data_root=tmp_path,
-    )
+        beam_fraction=(-0.5, 0.25), shape=(32, 32), data_root=tmp_path, eds_dwell=1.0)
 
     assert microscope.eds_calls[0]["fraction"] == (-0.5, 0.25)
 
@@ -96,8 +94,7 @@ def test_no_tem_raster_runs_alongside_the_external_controller(tmp_path):
     microscope = _mic()
     run_point_eds(
         microscope, sample_id=SAMPLE, beam_position_m=(0.0, 0.0),
-        beam_fraction=(0.5, 0.5), shape=(32, 32), data_root=tmp_path,
-    )
+        beam_fraction=(0.5, 0.5), shape=(32, 32), data_root=tmp_path, eds_dwell=1.0)
 
     assert microscope.haadf_calls == [], "took a TEM HAADF during an MDP session"
 
@@ -112,8 +109,7 @@ def test_the_survey_from_the_controller_is_what_gets_archived(tmp_path):
     microscope = _mic()
     run_point_eds(
         microscope, sample_id=SAMPLE, beam_position_m=(0.0, 0.0),
-        beam_fraction=(0.5, 0.5), shape=(64, 64), data_root=tmp_path,
-    )
+        beam_fraction=(0.5, 0.5), shape=(64, 64), data_root=tmp_path, eds_dwell=1.0)
 
     assert microscope.eds_calls[0]["shape"] == (64, 64)
 
@@ -135,8 +131,7 @@ def test_the_archive_says_which_controller_positioned_the_beam(tmp_path):
     microscope = _mic()
     result = run_point_eds(
         microscope, sample_id=SAMPLE, beam_position_m=(0.0, 0.0),
-        beam_fraction=(0.5, -0.5), shape=(32, 32), data_root=tmp_path,
-    )
+        beam_fraction=(0.5, -0.5), shape=(32, 32), data_root=tmp_path, eds_dwell=1.0)
 
     parameters = result.metadata["parameters"]
     assert parameters["beam_positioned_by"] == "external_scan_controller"
@@ -148,8 +143,7 @@ def test_an_ordinary_instrument_still_takes_metres(tmp_path):
     microscope = MockMicroscope(rng=np.random.default_rng(0))
     result = run_point_eds(
         microscope, sample_id=SAMPLE, beam_position_m=(1e-7, 2e-7),
-        shape=(32, 32), data_root=tmp_path,
-    )
+        shape=(32, 32), data_root=tmp_path, eds_dwell=1.0)
 
     assert result.metadata["parameters"]["beam_positioned_by"] == "tem_raster"
     assert result.eds is not None
@@ -179,8 +173,7 @@ def test_the_archive_records_how_long_it_collected_for(tmp_path):
     result = run_point_eds(
         _mic(), sample_id=SAMPLE, beam_position_m=(0.0, 0.0),
         beam_fraction=(0.0, 0.0), shape=(32, 32), data_root=tmp_path,
-        eds_collection_mode="Sweep", eds_sweep_count=500,
-    )
+        eds_collection_mode="Sweep", eds_sweep_count=500, eds_dwell=1.0)
 
     parameters = result.metadata["parameters"]
     assert parameters["eds_collection_mode"] == "Sweep"
@@ -195,8 +188,7 @@ def test_the_survey_is_written_as_a_preview(tmp_path):
     """
     run_point_eds(
         _mic(), sample_id=SAMPLE, beam_position_m=(0.0, 0.0),
-        beam_fraction=(0.0, 0.0), shape=(32, 32), data_root=tmp_path,
-    )
+        beam_fraction=(0.0, 0.0), shape=(32, 32), data_root=tmp_path, eds_dwell=1.0)
 
     run = next((tmp_path / SAMPLE).iterdir())
     previews = list(run.glob("preview.*"))
@@ -208,8 +200,7 @@ def test_a_preview_is_written_even_with_no_pixel_size(tmp_path):
     still worth looking at — it just cannot carry a scale bar."""
     run_point_eds(
         _mic(), sample_id=SAMPLE, beam_position_m=(0.0, 0.0),
-        beam_fraction=(0.0, 0.0), shape=(32, 32), data_root=tmp_path,
-    )
+        beam_fraction=(0.0, 0.0), shape=(32, 32), data_root=tmp_path, eds_dwell=1.0)
 
     run = next((tmp_path / SAMPLE).iterdir())
     assert list(run.glob("preview.*"))

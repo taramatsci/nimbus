@@ -1,0 +1,228 @@
+/* Workflows tab: launcher list. Notebook-only rows grey out but never
+   hide — same rule as unprobed capabilities. */
+
+.wf {
+  --ui: var(--font-ui, "Plus Jakarta Sans", system-ui, sans-serif);
+  --mono: var(--font-mono, "JetBrains Mono", ui-monospace, SFMono-Regular, monospace);
+}
+
+.wf-head-note {
+  margin-left: auto;
+  font-family: var(--ui);
+  font-weight: 400;
+  font-size: 10.5px;
+  color: var(--ink-4);
+  white-space: nowrap;
+}
+
+.wf-list {
+  gap: 4px;
+}
+
+.wf-row {
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+
+.wf-row[data-armed="true"] {
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.wf-row[data-running="true"] {
+  border-color: oklch(0.44 0.08 70);
+}
+
+.wf-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.wf-head:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--border-2);
+}
+
+.wf-head:disabled {
+  cursor: not-allowed;
+}
+
+.wf-head.is-uncapable {
+  border-style: dashed;
+  border-color: var(--border-2);
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wf-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wf-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.wf-sub {
+  font-family: var(--ui);
+  font-weight: 400;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--ink-3);
+  text-wrap: pretty;
+}
+
+.wf-row[data-running="true"] .wf-sub {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--aging);
+}
+
+.wf-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--accent);
+  flex: none;
+  animation: pulse 2.4s ease-in-out infinite;
+}
+
+.wf-chevron {
+  flex: none;
+  display: inline-flex;
+  color: var(--ink-4);
+}
+
+.wf-panel {
+  padding: 0 9px 9px;
+}
+
+/* Running strip: progress plus the one control that must stay live while the
+   view ages. */
+
+.wf-run {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 9px 8px;
+}
+
+.wf-progress {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.wf-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.wf-abort {
+  flex: none;
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 10.5px;
+  color: var(--stale);
+  background: none;
+  border: 1px solid oklch(0.45 0.1 25);
+  border-radius: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.wf-abort:hover:not(:disabled) {
+  background: oklch(0.32 0.05 25);
+  border-color: var(--stale);
+}
+
+.wf-abort:focus-visible {
+  outline: 2px solid var(--stale);
+  outline-offset: 2px;
+}
+
+.wf-abort:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wf-toggle {
+  width: 100%;
+  text-align: left;
+}
+
+.wf-result[data-status="aborted"],
+.wf-result[data-status="error"] {
+  border-color: oklch(0.45 0.1 25);
+}
+
+.wf-teach {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wf-model {
+  border-color: var(--ink-4);
+}
+
+.rail-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.rail-tab {
+  flex: 1 1 0;
+  font-family: var(--font-ui);
+  font-weight: 600;
+  font-size: 11px;
+  color: var(--ink-3);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 5px 8px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.rail-tab:hover[aria-selected="false"] {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.rail-tab[aria-selected="true"] {
+  background: var(--accent);
+  border-color: var(--accent-deep);
+  color: oklch(0.16 0.02 285);
+}

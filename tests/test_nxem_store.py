@@ -434,8 +434,7 @@ def _drive(experiment, store):
         )
     elif experiment == "point_eds":
         run_point_eds(
-            mic, beam_position_m=(0.0, 0.0), shape=(16, 16), run_ed=False, **common
-        )
+            mic, beam_position_m=(0.0, 0.0), shape=(16, 16), run_ed=False, **common, eds_dwell=1.0)
     elif experiment == "eds_map":
         run_eds_map(
             mic, method="rastered", scan_shape=(3, 4), eds_dwell=1.0,

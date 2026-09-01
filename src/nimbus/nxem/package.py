@@ -68,6 +68,53 @@ def _read_group(zgroup: Any) -> Group:
     return group
 
 
+#: Root attributes ``ZarrSink.close`` writes, which describe the *run* rather
+#: than any group in it, and so are not reached by walking ``root.groups()``.
+_RUN_STATE_ATTRS = ("complete", "steps")
+
+
+def _carry_run_state(tree: Group, attrs: dict[str, Any]) -> None:
+    """Move ``complete`` and ``steps`` from the store root into ``entry/nimbus``.
+
+    **Without this the ``.nxs`` cannot say whether its run finished.**
+    ``ZarrSink.close`` records both on the store root, but ``read_store`` walks
+    ``root.groups()`` and a root *attribute* is not a group, so both were
+    dropped in packaging — for successful runs as much as failed ones. Nothing
+    downstream could distinguish a complete archive from a truncated one, which
+    is why ``archived_run`` refused to package a failed run at all: an
+    unmarkable archive is worse than a missing one.
+
+    They go in ``entry/nimbus``, the ``NXcollection`` that already holds what
+    NeXus has no name for. NXentry has no field for run completeness, and
+    minting one in the NeXus namespace would point a term_iri at a concept that
+    does not exist.
+    """
+    entry = tree.children.get("entry")
+    if not isinstance(entry, Group):
+        return
+
+    present = {k: attrs[k] for k in _RUN_STATE_ATTRS if k in attrs}
+    if not present:
+        # Absent, and left absent rather than defaulted. A store written before
+        # close() -- or by an older nimbus -- genuinely does not say, and
+        # guessing "complete" would turn "nobody recorded this" into a claim
+        # that the run finished.
+        return
+
+    nimbus = entry.children.get("nimbus")
+    if not isinstance(nimbus, Group):
+        nimbus = Group(nx_class="NXcollection")
+        entry.children["nimbus"] = nimbus
+
+    if "complete" in present:
+        # Written as int, not bool: h5py stores a Python bool as an enum-typed
+        # dataset that some NeXus readers surface as a plain integer anyway,
+        # and 0/1 is unambiguous everywhere.
+        nimbus.children["complete"] = Field(value=int(bool(present["complete"])))
+    if "steps" in present:
+        nimbus.children["steps"] = Field(value=int(present["steps"]))
+
+
 def read_store(path: str | Path) -> Group:
     """Load a Zarr working store back into the tree IR."""
     import zarr
@@ -76,6 +123,7 @@ def read_store(path: str | Path) -> Group:
     tree = Group(nx_class="NXroot")
     for name, child in root.groups():
         tree.children[name] = _read_group(child)
+    _carry_run_state(tree, dict(root.attrs))
     return tree
 
 
