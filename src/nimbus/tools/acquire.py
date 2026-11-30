@@ -20,10 +20,16 @@ import argparse
 from ..microscopes.transport import HOST_ENV_VAR
 from ..runs.storage import DATA_ROOT_ENV_VAR
 
-#: Declared models, matching the server's ``--model`` choices. Resolved to
-#: client classes inside main() so importing this module does not pull the
+#: Every model this CLI can drive, across both vendors. The JEOL server's
+#: ``--model`` choices are deliberately a subset (per-instrument TFS servers
+#: take no model flag); a test pins the subset relation. Resolved to client
+#: classes inside main() so importing this module does not pull the
 #: microscope package in.
-MODELS = ("f200", "arm200f")
+MODELS = ("f200", "arm200f", "themis", "spectra")
+
+#: Used only when --port is absent. JEOL servers listen on 7002, TFS on 7001;
+#: the two TFS instruments share a number because each has its own scope PC.
+DEFAULT_PORTS = {"f200": 7002, "arm200f": 7002, "themis": 7001, "spectra": 7001}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,7 +53,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--model", default="f200", choices=MODELS)
     parser.add_argument("--host", default=None, help=f"defaults to ${HOST_ENV_VAR}")
-    parser.add_argument("--port", type=int, default=7002)
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="defaults to the server port for --model",
+    )
+    parser.add_argument(
+        "--autoscript",
+        action="store_true",
+        help="--model spectra only: reach AutoScript directly, no nimbus server",
+    )
     parser.add_argument("--dwell", type=float, default=7e-6, help="seconds per pixel")
     parser.add_argument(
         "--shape",
@@ -76,14 +92,32 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    # AutoScript is licensed per scope; of the declared models only the
+    # Spectra has it (the Themis does not, JEOL never will).
+    if args.autoscript and args.model != "spectra":
+        parser.error(
+            f"--autoscript is a Spectra path only; --model {args.model} reaches "
+            "its instrument through a nimbus server"
+        )
+
     from ..experiments.single_frame import run_single_frame
     from ..metadata.snapshot import null_report
     from ..microscopes.jeol import ARM200FMicroscope, F200Microscope
+    from ..microscopes.tfs import SpectraMicroscope, ThemisMicroscope
 
-    client = {"f200": F200Microscope, "arm200f": ARM200FMicroscope}[args.model]
+    client = {
+        "f200": F200Microscope,
+        "arm200f": ARM200FMicroscope,
+        "themis": ThemisMicroscope,
+        "spectra": SpectraMicroscope,
+    }[args.model]
+    port = DEFAULT_PORTS[args.model] if args.port is None else args.port
 
     try:
-        microscope = client.connect(args.host, port=args.port)
+        if args.autoscript:
+            microscope = client.connect_autoscript(args.host)
+        else:
+            microscope = client.connect(args.host, port=port)
     except RuntimeError as exc:
         # The named error from resolve_host, most often. Reprinting it beats a
         # traceback for something that is a configuration problem.

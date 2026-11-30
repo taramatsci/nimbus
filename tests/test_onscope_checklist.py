@@ -212,15 +212,19 @@ def test_the_checklist_imports_nothing_from_nimbus():
 
 
 def test_the_checklist_needs_only_pyjem_and_numpy():
-    """Third-party imports beyond PyJEM, numpy, pytest and PIL are a deployment ask.
+    """Third-party imports beyond the vendor SDKs, numpy, pytest and PIL are a deployment ask.
 
     Anything else means "please pip install this on the instrument PC", which
     on a locked-down machine can cost the session it was meant to save. PIL is
     tolerated because every use of it is already wrapped in try/except and the
-    ``.npy`` is the real record.
+    ``.npy`` is the real record. The vendor SDKs (PyJEM, AutoScript) are what
+    the checklist exists to probe and are installed by the vendor, not us;
+    ``comtypes`` is only ever probed behind a guard; ``winreg`` is Windows
+    stdlib.
     """
     allowed = {"PyJEM", "numpy", "np", "pytest", "PIL", "datetime", "json", "os",
-               "pathlib", "traceback", "time", "importlib", "sys", "math", "__future__"}
+               "pathlib", "traceback", "time", "importlib", "sys", "math", "__future__",
+               "autoscript_tem_microscope_client", "comtypes", "winreg"}
     imported = set()
     for node in ast.walk(TREE):
         if isinstance(node, ast.Import):

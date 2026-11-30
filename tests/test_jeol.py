@@ -769,6 +769,12 @@ def test_server_model_list_matches_the_client_registry():
     assert set(_MODELS) == set(MODELS)
 
 
+def test_every_jeol_model_is_reachable_from_the_cli():
+    from nimbus.tools.acquire import MODELS as CLI_MODELS
+
+    assert set(MODELS) <= set(CLI_MODELS)
+
+
 def test_server_state_fields_match_the_canonical_list():
     from nimbus.servers.jeol.server import _INSTRUMENT_STATE_FIELDS
 

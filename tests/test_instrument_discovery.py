@@ -1,12 +1,18 @@
-"""On-scope discovery: the Phase 3B ``[verify]`` checklist, as runnable blocks.
+"""On-scope discovery for both instruments' SDKs, as runnable blocks.
 
-**These do not run anywhere by accident.** They need PyJEM importable *and*
-``NIMBUS_ONSCOPE=1`` in the environment, so a stray ``pytest`` on the microscope
-PC does nothing. Everything below is also self-contained — imports inside each
-test — so a block can be lifted straight into a scratch script if you would
-rather not run pytest on that machine at all.
+Two blocks live here: the Phase 3B JEOL ``[verify]`` checklist (needs PyJEM)
+and the Spectra AutoScript survey A1–A5 (needs
+``autoscript_tem_microscope_client``). Neither SDK exists on the other's PC,
+so every check is gated per-SDK (``pyjem_only`` / ``autoscript_only``) and
+the file as a whole needs at least one of them.
 
-    # on the JEOL PC, in the environment that already has PyJEM
+**These do not run anywhere by accident.** They need a vendor SDK importable
+*and* ``NIMBUS_ONSCOPE=1`` in the environment, so a stray ``pytest`` on the
+microscope PC does nothing. Everything below is also self-contained — imports
+inside each test — so a block can be lifted straight into a scratch script if
+you would rather not run pytest on that machine at all.
+
+    # on the JEOL PC (PyJEM env) or the Spectra support PC (AutoScript env)
     set NIMBUS_ONSCOPE=1
     pytest tests/test_instrument_discovery.py -v -s
 
@@ -108,26 +114,38 @@ def write_report() -> pathlib.Path:
     REPORT_PATH.write_text("\n".join(lines), encoding="utf-8")
     return REPORT_PATH
 
-pytestmark = [
-    pytest.mark.skipif(
-        os.environ.get("NIMBUS_ONSCOPE") != "1",
-        reason="on-scope only; set NIMBUS_ONSCOPE=1 on the microscope PC",
-    ),
-    pytest.mark.skipif(
-        not globals().get("_HAS_PYJEM", False),
-        reason="PyJEM not importable here",
-    ),
-]
-
 # Probed rather than importorskip'd: that raises at module level, which is
 # right under pytest but crashes the plain-script path with a traceback. A
-# missing PyJEM is an ordinary condition off-scope, not an error.
+# missing SDK is an ordinary condition off-scope, not an error.
+#
+# Ordering matters: these probes must run BEFORE pytestmark is built below —
+# it reads the flags at module-definition time. They once sat after it, and
+# the mark read a default False, silently skipping the whole module under
+# pytest even on the instrument PC.
 try:
     from PyJEM import TEM3 as _TEM3_PROBE  # noqa: F401
 
     _HAS_PYJEM = True
 except Exception:  # pragma: no cover - the off-scope case
     _HAS_PYJEM = False
+
+try:
+    import autoscript_tem_microscope_client as _AUTOSCRIPT_PROBE  # noqa: F401
+
+    _HAS_AUTOSCRIPT = True
+except Exception:  # pragma: no cover - the off-scope case
+    _HAS_AUTOSCRIPT = False
+
+pytestmark = [
+    pytest.mark.skipif(
+        os.environ.get("NIMBUS_ONSCOPE") != "1",
+        reason="on-scope only; set NIMBUS_ONSCOPE=1 on the microscope PC",
+    ),
+    pytest.mark.skipif(
+        not (_HAS_PYJEM or _HAS_AUTOSCRIPT),
+        reason="neither PyJEM nor AutoScript importable here",
+    ),
+]
 
 
 def _report(item: str, question: str, value) -> None:
@@ -274,6 +292,31 @@ _active_skipif = pytest.mark.skipif(
     reason="needs an acquisition or a stage move; set NIMBUS_ONSCOPE_ACTIVE=1",
 )
 
+_pyjem_skipif = pytest.mark.skipif(
+    not _HAS_PYJEM, reason="PyJEM not importable here"
+)
+
+_autoscript_skipif = pytest.mark.skipif(
+    not _HAS_AUTOSCRIPT, reason="AutoScript not importable here"
+)
+
+
+# Per-SDK gates, in the mould of active_only. Two instruments share this
+# file and neither SDK is installed on the other's PC; ungated JEOL checks
+# on the Spectra visit would bury the AutoScript findings under ImportErrors
+# (and vice versa). _onscope_needs is read by _main so the plain-script path
+# gates identically to pytest.
+
+
+def pyjem_only(func):
+    func._onscope_needs = "PyJEM"
+    return _pyjem_skipif(func)
+
+
+def autoscript_only(func):
+    func._onscope_needs = "AutoScript"
+    return _autoscript_skipif(func)
+
 
 def active_only(func):
     """Mark a check that does more than read, and gate it under **both** runners.
@@ -296,6 +339,7 @@ def active_only(func):
 # --- 1. the gun ----------------------------------------------------------
 
 
+@pyjem_only
 def test_01_gun_type():
     """Which gun does this F200 report?
 
@@ -328,6 +372,7 @@ def test_01_gun_type():
     assert isinstance(gun_type, int)
 
 
+@pyjem_only
 def test_02_emission_current():
     """Does beam current read on this gun? Decides whether dose exists.
 
@@ -348,6 +393,7 @@ def test_02_emission_current():
 # --- 4 & 5. defocus ------------------------------------------------------
 
 
+@pyjem_only
 def test_04_defocus_reads_and_its_relationship_to_the_lens_dacs():
     """What unit does GetDefocus return, and is it tied to the OL DACs?
 
@@ -370,6 +416,7 @@ def test_04_defocus_reads_and_its_relationship_to_the_lens_dacs():
     _detail("unit still unknown; needs the active check 04b")
 
 
+@pyjem_only
 @active_only
 def test_04b_defocus_unit_via_a_known_change():
     """ACTIVE: nudges focus to calibrate the unit.
@@ -395,6 +442,7 @@ def test_04b_defocus_unit_via_a_known_change():
 # --- 6. pixel size -------------------------------------------------------
 
 
+@pyjem_only
 def test_05_detector_insertion_state():
     """Is the HAADF actually in the beam path?
 
@@ -445,6 +493,7 @@ def test_05_detector_insertion_state():
         _detail(f"no HAADF-like detector among {names!r}")
 
 
+@pyjem_only
 def test_06_pixel_size_inputs():
     """Metres per scan pixel. Currently the biggest blocker.
 
@@ -510,6 +559,7 @@ def test_06_pixel_size_inputs():
 # --- 7. frame orientation ------------------------------------------------
 
 
+@pyjem_only
 @active_only
 def test_07_square_frame_decodes():
     """ACTIVE: one square acquisition. Does a frame decode into a sane image?
@@ -594,6 +644,7 @@ def test_07_square_frame_decodes():
         _detail("strongly anisotropic — check the saved PNG before trusting it")
 
 
+@pyjem_only
 def test_06b_pixel_size_scales_with_magnification():
     """Read-only. Does the pixel size vary as **1/magnification**?
 
@@ -756,6 +807,7 @@ def _gain_offset(det):
         return None, None
 
 
+@pyjem_only
 @active_only
 def test_07b_orientation_by_stage_shift():
     """ACTIVE: two acquisitions and a stage move. **Which image axis is stage X?**
@@ -985,6 +1037,7 @@ def test_07b_orientation_by_stage_shift():
     _detail("ModelSpec.haadf_rot90_k in microscopes/jeol/models.py.")
 
 
+@pyjem_only
 @active_only
 def test_07c_backlash_or_calibration():
     """ACTIVE: a staircase of equal stage steps. **Which is wrong, the stage or
@@ -1167,6 +1220,7 @@ def test_07c_backlash_or_calibration():
 # --- 8. stage blocking ---------------------------------------------------
 
 
+@pyjem_only
 @active_only
 def test_08_do_stage_setters_block():
     """ACTIVE: a small stage move. Do setters return before the move finishes?
@@ -1208,6 +1262,7 @@ def test_08_do_stage_setters_block():
 # --- 9. stage axes -------------------------------------------------------
 
 
+@pyjem_only
 def test_09_is_the_stage_five_or_six_axis():
     """GetPosEx is documented "ARM200F or later, 6-axis". Expected to fail here.
 
@@ -1229,6 +1284,7 @@ def test_09_is_the_stage_five_or_six_axis():
 # --- 10. EDS calibration -------------------------------------------------
 
 
+@pyjem_only
 def test_10_eds_energy_calibration_is_absent():
     """Confirms what the source already showed: PyJEM exposes no energy axis.
 
@@ -1250,6 +1306,7 @@ def test_10_eds_energy_calibration_is_absent():
 # --- 11. FEMTUS calibration ----------------------------------------------
 
 
+@pyjem_only
 def test_11_femtus_calibration_coefficients():
     """Where the scale bar comes from — and possibly the EDS energy axis.
 
@@ -1357,6 +1414,7 @@ def _find_calibration(node, path=""):
 # --- 12. index-only fields -----------------------------------------------
 
 
+@pyjem_only
 def test_12_detector_gain_and_offset_are_indices():
     """Are contrast/brightness indices, or physical quantities?
 
@@ -1378,6 +1436,7 @@ def test_12_detector_gain_and_offset_are_indices():
 # --- the whole state sweep ----------------------------------------------
 
 
+@pyjem_only
 def test_13_is_beam_current_readable_at_all():
     """Read-only. **The blocker on dose.** Can we measure current at the specimen?
 
@@ -1438,6 +1497,7 @@ def test_13_is_beam_current_readable_at_all():
     _detail("session. That is a real answer too; record which it is.")
 
 
+@pyjem_only
 def test_99_full_instrument_state_sweep():
     """Every accessor the JEOL server tries, each isolated.
 
@@ -1493,6 +1553,7 @@ CAPTURE_PATH = pathlib.Path(
 )
 
 
+@pyjem_only
 @active_only
 def test_98_capture_for_offline_archiving():
     """ACTIVE: one acquisition, recorded so it can be archived elsewhere.
@@ -1633,6 +1694,263 @@ def test_98_capture_for_offline_archiving():
     _detail("SEND BACK: this JSON, capture_haadf.npy, and the report")
 
 
+# --- the Spectra over AutoScript -----------------------------------------
+
+AUTOSCRIPT_HOST = os.environ.get("NIMBUS_MICROSCOPE_HOST", "localhost")
+
+_AUTOSCRIPT_CLIENT = None
+
+_SPECTROSCOPY_WORDS = (
+    "eds",
+    "edx",
+    "xray",
+    "x_ray",
+    "spectr",
+    "analy",
+    "elemental",
+    "drift_tube",
+    "eels",
+)
+
+
+def _autoscript_client():
+    global _AUTOSCRIPT_CLIENT
+    if _AUTOSCRIPT_CLIENT is None:
+        from autoscript_tem_microscope_client import TemMicroscopeClient
+
+        client = TemMicroscopeClient()
+        client.connect(AUTOSCRIPT_HOST)
+        _AUTOSCRIPT_CLIENT = client
+    return _AUTOSCRIPT_CLIENT
+
+
+def _children(node):
+    for name in sorted(dir(node)):
+        if name.startswith("_"):
+            continue
+        try:
+            yield name, getattr(node, name), None
+        except Exception as exc:
+            yield name, None, exc
+
+
+def _walk(node, path, depth, seen, limit=3):
+    if depth > limit or id(node) in seen:
+        return
+    seen.add(id(node))
+    for name, child, exc in _children(node):
+        child_path = f"{path}.{name}"
+        if exc is not None:
+            _detail(f"{child_path:52} -> FAILED {type(exc).__name__}: {exc}")
+            continue
+        if callable(child):
+            _detail(f"{child_path:52} -> callable")
+            continue
+        if isinstance(child, (str, int, float, bool, bytes, type(None))):
+            _detail(f"{child_path:52} -> {child!r}")
+            continue
+        if isinstance(child, (list, tuple, dict, set)):
+            _detail(f"{child_path:52} -> {type(child).__name__} {child!r}")
+            continue
+        _detail(f"{child_path:52} -> {type(child).__name__}")
+        _walk(child, child_path, depth + 1, seen, limit)
+
+
+def _spectroscopy_hits(node, path, depth, hits, seen, limit=3):
+    if depth > limit or id(node) in seen:
+        return hits
+    seen.add(id(node))
+    for name, child, exc in _children(node):
+        child_path = f"{path}.{name}"
+        if any(word in name.lower() for word in _SPECTROSCOPY_WORDS):
+            kind = (
+                f"FAILED {type(exc).__name__}"
+                if exc is not None
+                else ("callable" if callable(child) else type(child).__name__)
+            )
+            hits.append((child_path, kind))
+        if exc is None and not callable(child) and not isinstance(
+            child, (str, int, float, bool, bytes, type(None), list, tuple, dict, set)
+        ):
+            _spectroscopy_hits(child, child_path, depth + 1, hits, seen, limit)
+    return hits
+
+
+@autoscript_only
+def test_A1_autoscript_import_and_version():
+    """Which AutoScript is this? Version pins every later finding.
+
+    The wiki's autoscript page holds claims only 'pending capture'; the
+    capture starts by recording exactly which client TFS installed here.
+    """
+    import autoscript_tem_microscope_client as asc
+
+    version = None
+    for attr in ("__version__", "version", "VERSION"):
+        version = getattr(asc, attr, None)
+        if version is not None:
+            break
+    _report("A1", "autoscript_tem_microscope_client version", version)
+    _detail(f"{'module file':28} -> {getattr(asc, '__file__', None)!r}")
+    _detail(
+        f"{'top-level names':28} -> "
+        f"{[n for n in dir(asc) if not n.startswith('_')]!r}"
+    )
+    _try("A1", "TemMicroscopeClient", lambda: asc.TemMicroscopeClient)
+
+
+@autoscript_only
+def test_A2_service_attribute_tree():
+    """Walk the whole client tree: the API surface nothing has documented here.
+
+    The COM entity pages were built from wrapper dumps; this is AutoScript's
+    equivalent. Depth-bounded, callables listed but never called — the dump
+    is what turns every stub route in autoscript.py into a real one.
+    """
+    client = _autoscript_client()
+    _report(
+        "A2",
+        f"AutoScript client attribute tree at host {AUTOSCRIPT_HOST!r}",
+        "see detail below",
+    )
+    _try("A2", "service.system.name", lambda: client.service.system.name)
+    _try("A2", "service.system.version", lambda: client.service.system.version)
+    _try(
+        "A2",
+        "service.autoscript.server.version",
+        lambda: client.service.autoscript.server.version,
+    )
+    _walk(client, "client", 0, set())
+
+
+@autoscript_only
+def test_A3_stage_position_shape():
+    """Does the stage read back as the (x, y, z, a, b) floats we assumed?
+
+    AutoScriptTransport._get_stage_pos was written from documentation, not a
+    live SDK: attribute path, axis order and units are all assumptions this
+    check either confirms or corrects before anything drives through them.
+    """
+    client = _autoscript_client()
+    position = client.specimen.stage.position
+    _report("A3", "client.specimen.stage.position", position)
+    _detail(f"{'type':28} -> {type(position).__name__}")
+    _detail(
+        f"{'attributes':28} -> "
+        f"{[n for n in dir(position) if not n.startswith('_')]!r}"
+    )
+    values = {}
+    for axis in ("x", "y", "z", "a", "b"):
+        value = getattr(position, axis, None)
+        values[axis] = value
+        _detail(f"{'axis ' + axis:28} -> {value!r} ({type(value).__name__})")
+    _try("A3", "stage.position.coordinate_system", lambda: position.coordinate_system)
+    _try("A3", "stage.limits", lambda: client.specimen.stage.limits)
+    _try("A3", "stage.holder_type", lambda: client.specimen.stage.holder_type)
+
+    absent = [axis for axis, value in values.items() if value is None]
+    _detail(
+        "AutoScriptTransport._get_stage_pos assumes five float axes "
+        f"(x, y, z, a, b); absent here: {absent!r}"
+    )
+    not_numeric = [
+        axis
+        for axis, value in values.items()
+        if value is not None and not isinstance(value, (int, float))
+    ]
+    _detail(f"{'axes that are not numeric':28} -> {not_numeric!r}")
+    assert not absent, f"axes missing from the AutoScript stage position: {absent}"
+    assert not not_numeric, f"axes that float() will not accept: {not_numeric}"
+
+
+@autoscript_only
+def test_A4_is_eds_reachable_from_autoscript():
+    """THE open question: can AutoScript do EDS, or does that stay with TIA?
+
+    On the COM path EDS comes from TIA's XrayServer. If nothing
+    spectroscopy-shaped exists in this tree, the AutoScript path can never
+    cover the EDS experiments and the ZMQ server stays mandatory for them —
+    an answer worth having either way, so an empty hit list is a finding.
+    """
+    client = _autoscript_client()
+    _report(
+        "A4",
+        "does AutoScript expose EDS, or is TIA XrayServer still the only path",
+        "see detail below",
+    )
+    for path in (
+        "detectors.camera_detectors",
+        "detectors.scanning_detectors",
+        "detectors.detector_types",
+        "analysis",
+        "acquisition",
+    ):
+        node = client
+        for part in path.split("."):
+            node = getattr(node, part, None)
+            if node is None:
+                break
+        if node is None:
+            _detail(f"{path:52} -> absent")
+            continue
+        shown = "callable" if callable(node) else repr(node)
+        _detail(f"{path:52} -> {shown}")
+
+    hits = _spectroscopy_hits(client, "client", 0, [], set())
+    _detail(f"{'spectroscopy-shaped names found':52} -> {len(hits)}")
+    for path, kind in hits:
+        _detail(f"{path:52} -> {kind}")
+    if not hits:
+        _detail("nothing spectroscopy-shaped in the tree: EDS stays a COM/TIA job")
+
+
+@autoscript_only
+def test_A5_is_the_com_stack_on_this_pc_too():
+    """Do both control paths coexist on this PC, or is AutoScript alone?
+
+    Decides whether spectra_server.py can even be deployed here and what the
+    fallback story is. GetActiveObject and registry reads only — this probe
+    must never start TIA on a machine where it was deliberately not running.
+    """
+    try:
+        import comtypes.client
+    except Exception as exc:
+        _report("A5", "comtypes importable here", f"NO: {type(exc).__name__}: {exc}")
+        return
+
+    _report("A5", "is the COM/TIA stack present alongside AutoScript", "see detail")
+    prog_ids = (
+        "ESVision.Application",
+        "TEMScripting.Instrument",
+        "TEMScripting.Instrument.1",
+        "Tecnai.Instrument",
+    )
+
+    try:
+        import winreg
+    except Exception as exc:
+        _detail(f"{'winreg':52} -> unavailable ({type(exc).__name__}: {exc})")
+        winreg = None
+
+    for prog_id in prog_ids:
+        if winreg is None:
+            break
+        try:
+            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, prog_id) as key:
+                clsid = winreg.QueryValue(key, "CLSID")
+            _detail(f"{'registered ' + prog_id:52} -> CLSID {clsid}")
+        except OSError as exc:
+            _detail(f"{'registered ' + prog_id:52} -> no ({exc.__class__.__name__})")
+
+    for prog_id in prog_ids:
+        try:
+            obj = comtypes.client.GetActiveObject(prog_id)
+            _detail(f"{'running ' + prog_id:52} -> {obj!r}")
+        except Exception as exc:
+            _detail(f"{'running ' + prog_id:52} -> no ({type(exc).__name__}: {exc})")
+    _detail("GetActiveObject only: nothing here starts TIA or the COM server")
+
+
 # --- writing the report --------------------------------------------------
 
 
@@ -1665,10 +1983,14 @@ def _main() -> int:
     if os.environ.get("NIMBUS_ONSCOPE") != "1":
         print("Refusing to touch the instrument without NIMBUS_ONSCOPE=1.")
         return 1
-    if not _HAS_PYJEM:
-        print("PyJEM is not importable here. Run this on the microscope PC,")
-        print("in the environment where PyJEM is installed (e.g. vjem).")
+    if not (_HAS_PYJEM or _HAS_AUTOSCRIPT):
+        print("Neither PyJEM nor AutoScript is importable here. Run this on the")
+        print("microscope PC, in the environment where the vendor SDK is")
+        print("installed (e.g. vjem on the JEOL, the AutoScript interpreter on")
+        print("the Spectra).")
         return 1
+
+    available = {"PyJEM": _HAS_PYJEM, "AutoScript": _HAS_AUTOSCRIPT}
 
     active = os.environ.get("NIMBUS_ONSCOPE_ACTIVE") == "1"
     checks = [
@@ -1682,6 +2004,10 @@ def _main() -> int:
         is_active = getattr(func, "_onscope_active", False)
         if is_active and not active:
             print(f"\n--- {name}: SKIPPED (needs NIMBUS_ONSCOPE_ACTIVE=1)")
+            continue
+        needs = getattr(func, "_onscope_needs", None)
+        if needs is not None and not available.get(needs, False):
+            print(f"\n--- {name}: SKIPPED ({needs} not importable here)")
             continue
         print(f"\n--- {name}")
         try:
