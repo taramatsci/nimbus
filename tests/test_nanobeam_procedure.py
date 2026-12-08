@@ -827,14 +827,14 @@ def test_rock_at_the_go_prompt_sets_it_before_the_step_measures():
     scope = _misaligned()
     offsets = _olf_offsets(scope)
     prompts = []
-    gos = iter(["rock 0x2000", "rock 0x400", "go"])
+    gos = iter(["rock 0x2001", "rock 0x400", "go"])
     procedure = [StepSpec("tilt", "6.2", "tilt", "Alignment")]
     result = AlignmentEngine(scope, ask=_supervisor(scope, prompts, go=lambda p: next(gos)),
                              camera=_camera(scope), supervise="step").run(procedure)
     assert result.completed, result.reason
     go_prompts = [p for p in prompts if "Type 'go'" in p]
     assert "OLf 0 and ±0x300" in go_prompts[0] and "rock <counts>" in go_prompts[0]
-    assert "not an OLf rock" in go_prompts[1]            # 0x2000 is past the ceiling
+    assert "not an OLf rock" in go_prompts[1]            # 0x2001 is past the ceiling
     assert "OLf 0 and ±0x400" in go_prompts[2]
     assert max(abs(o) for o in offsets) == 0x400
     changed = [r for r in result.log.records if r.decision == "OLf rock changed"]

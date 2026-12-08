@@ -288,6 +288,30 @@ def test_a_spot_centred_in_its_halo_reads_no_offset():
     assert abs(m.halo_width_px - 120) < 6
 
 
+def _defocused_disc(*, shape=(512, 512), radius=120.0, rim=6.0, inside=300.0, full=4095,
+                    background=100.0):
+    """A defocused disc with a saturated rim: what the F200 showed at OLf -0x1000, CM 1000."""
+    rows, cols = shape
+    yy, xx = np.mgrid[0:rows, 0:cols].astype(float)
+    r = np.hypot(xx - cols / 2.0, yy - rows / 2.0)
+    img = background + inside * (r <= radius) + 10 * full * ((r <= radius) & (r > radius - rim))
+    return np.minimum(RNG.poisson(img), full).astype(np.uint16)
+
+
+def test_the_saturated_rim_of_a_defocused_disc_is_not_a_spot():
+    """2026-12-08: the rim's centroid sat in the disc's middle and passed as a
+    centred spot, so a tilted beam read 'no tilt'."""
+    m = measure_core_in_halo(_defocused_disc())
+    assert m.core_fill < 0.5
+    assert m.confidence < 0.5
+    assert any("ring" in r for r in m.reasons)
+
+
+def test_a_real_spot_fills_its_own_disc():
+    m = measure_core_in_halo(_spot_in_halo((25.0, -10.0)))
+    assert m.core_fill > 0.8
+
+
 def test_a_spot_off_its_halo_centre_reads_the_offset():
     m = measure_core_in_halo(_spot_in_halo((25.0, -10.0)))
     assert m.confidence >= 0.5

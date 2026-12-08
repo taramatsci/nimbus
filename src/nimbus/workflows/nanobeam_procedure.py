@@ -111,7 +111,7 @@ _BY_HAND = {
 _BY_CAMERA = {
     "centre": "centre the {quantity} with {knob}: two small response nudges (undone), then "
               "capped corrections",
-    "tilt": "look at OLf 0 and ±{rock:#x}, and on the side with the largest halo correct "
+    "tilt": "look at OLf 0 and ±{rock:#x}, and on the side where the halo is most lopsided correct "
             "Beam Align 2 until the bright spot is in the middle of the halo (within a tenth "
             "of its width)",
     "focus": "scan CL3 around its value, fit the V-curve on the unclipped frames, and go "

@@ -319,7 +319,14 @@ def _halo_summary(obs: Observation) -> dict:
                                round(float(v.get("dy_px", float("nan"))), 2)],
             "halo_width_px": round(float(v.get("halo_width_px", 0.0)), 1),
             "halo_area_px": int(v.get("halo_area_px", 0)),
-            "core_area_px": int(v.get("core_area_px", 0))}
+            "core_area_px": int(v.get("core_area_px", 0)),
+            "core_fill": round(float(v.get("core_fill", 1.0)), 2)}
+
+
+def _lopsidedness(obs: Observation) -> float:
+    """Spot offset from the halo centre as a share of the halo's width."""
+    width = float(obs.values.get("halo_width_px", 0.0))
+    return float(np.hypot(*_xy(obs))) / width if width > 0 else 0.0
 
 
 def _halo_tolerance(obs: Observation, tol_fraction: float) -> float:
@@ -339,7 +346,9 @@ def correct_tilt(optics: OpticsSession, observer: Any, log: DecisionLog, *,
     whole beam with it); the tilt is right when the spot is in the middle of
     the halo, the halo equally wide on every side. It usually shows on one
     side of the rock only, so OLf is looked at on both sides and at its
-    reference, and the step works on whichever shows the largest halo.
+    reference, and the step works on whichever shows the halo most lopsided
+    (spot offset as a share of halo width). A side where the bright region
+    is a ring -- the saturated rim of a defocused disc -- is not usable.
 
     **Done when** the spot is off the halo centre by less than
     ``tol_fraction`` of the halo's width (one tenth, the operator's rule): the
@@ -368,8 +377,11 @@ def correct_tilt(optics: OpticsSession, observer: Any, log: DecisionLog, *,
         return _handover(step, 0, f"no halo around the bright spot at OLf 0 or "
                          f"±{rock:#x}: rock wider, or correct BA2 by hand, then confirm",
                          best, log, optics)
-    side = max(usable, key=lambda olf: (seen[olf].values["halo_area_px"]
-                                        - seen[olf].values["core_area_px"]))
+    # The most lopsided halo: spot offset relative to halo width. Not the
+    # largest halo (2026-12-08, CM 1000): the largest was a defocused disc
+    # with a saturated rim, nearly symmetric, while the other side showed the
+    # spot well off its halo centre -- the side the operator judges.
+    side = max(usable, key=lambda olf: _lopsidedness(seen[olf]))
     obs = seen[side]
     _log(log, step, f"halo judged at OLf {side:+#x}", obs=obs, before=optics.state(),
          sides=sides, rock=rock)

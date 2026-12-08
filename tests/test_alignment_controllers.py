@@ -82,6 +82,58 @@ def test_the_tilt_controller_centres_the_spot_in_its_halo():
     assert scope.get_optics_state()["lenses"]["OLf"] == {"value": 0x8017, "flc": False}
 
 
+class _SidedCamera:
+    """Fixed frames per OLf side, measured as the camera would measure them."""
+
+    name = "camera"
+
+    def __init__(self, scope, frames):
+        self.scope, self.frames = scope, frames
+
+    def observe(self, quantity):
+        from nimbus.processing.probe_metrics import measure_core_in_halo
+        from nimbus.workflows.observers import Observation
+
+        olf = self.scope.get_optics_state()["lenses"]["OLf"]["value"] - 0x8017
+        m = measure_core_in_halo(self.frames[(olf > 0) - (olf < 0)])
+        dx, dy = m.offset
+        return Observation("camera", quantity, {
+            "dx_px": dx, "dy_px": dy, "core_x": m.core_x, "core_y": m.core_y,
+            "halo_x": m.halo_x, "halo_y": m.halo_y, "halo_width_px": m.halo_width_px,
+            "halo_area_px": m.halo_area_px, "core_area_px": m.core_area_px,
+            "core_saturated": m.core_saturated, "core_confidence": m.core_confidence,
+            "core_fill": m.core_fill}, m.confidence, m.reasons)
+
+
+def test_the_tilt_is_judged_on_the_most_lopsided_halo_not_the_largest():
+    """2026-12-08, CM 1000: the widest pattern was nearly symmetric while the
+    other side showed the spot well off its halo centre, the side the operator
+    judges. The wide one would have said 'no tilt'."""
+    from tests.test_probe_metrics import _spot_in_halo
+
+    scope = _scope()
+    frames = {0: _spot_in_halo(halo=0.0),                          # no halo at focus
+              +1: _spot_in_halo((25.0, 0.0), halo_r=60.0),         # lopsided, 120 px
+              -1: _spot_in_halo((8.0, 0.0), halo_r=120.0)}         # wide, nearly centred
+    _, log = _run(scope, C.correct_tilt, camera=_SidedCamera(scope, frames), rock=0x300)
+    assert any(r.decision == "halo judged at OLf +0x300" for r in log.records)
+    assert not any(r.decision == "no tilt" for r in log.records)
+
+
+def test_a_defocused_disc_is_never_the_side_the_tilt_is_judged_on():
+    """The ring of a defocused disc on one side, a centred spot in its halo on the other."""
+    from tests.test_probe_metrics import _defocused_disc, _spot_in_halo
+
+    scope = _scope()
+    frames = {0: _spot_in_halo(halo=0.0), +1: _spot_in_halo((2.0, 0.0)),
+              -1: _defocused_disc()}
+    result, log = _run(scope, C.correct_tilt, camera=_SidedCamera(scope, frames), rock=0x300)
+    judged = next(r for r in log.records if r.decision.startswith("halo judged"))
+    assert judged.decision == "halo judged at OLf +0x300"
+    assert judged.reasoning["sides"]["-0x300"]["usable"] is False
+    assert result.converged
+
+
 def test_a_tilt_with_no_halo_anywhere_is_handed_over():
     scope = _scope()
     scope.beam_model.halo_level = 0.0

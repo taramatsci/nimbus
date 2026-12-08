@@ -234,6 +234,8 @@ def test_the_realign_plan_records_normal_stem_aligns_and_returns_to_it(tmp_path)
 
     assert [k for k in results] == [s[0] for s in REALIGN_STEPS]
     assert "n01_kept_alignment" not in results
+    # s12 judges on the camera and centres with BA1 on every run (2026-12-08).
+    assert "n02_aligned_probe_frames" not in results and "n03_camera_centre" not in results
     before = results["r01_baseline_before"]
     assert before["used_by_n05"] is True and set(before["modes"]) == {"Alignment", "MAG"}
     assert (out / "normal_stem_baseline_start.json").exists()

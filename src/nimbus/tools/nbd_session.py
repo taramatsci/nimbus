@@ -982,7 +982,12 @@ REALIGN_STEPS: list[tuple[str, str, Callable[[Session], dict]]] = [
     NEXT_STEPS[0],
     ("r01_baseline_before", "Record normal STEM before aligning (both modes)", r01_baseline_before),
     ("s12_manual_alignment", "The nanobeam alignment (camera-judged steps where chosen)", s12_manual_alignment),
-    *[step for step in NEXT_STEPS if step[0] not in ("n00_server", "n01_kept_alignment")],
+    # n02 (camera exposures) and n03 (one BA1 centring) proved the camera
+    # before s12 judged steps on it; s12 now does both on every run, so the
+    # realign plan leaves them out (operator, 2026-12-08). The next plan keeps
+    # them, for a new microscope or camera.
+    *[step for step in NEXT_STEPS if step[0] not in (
+        "n00_server", "n01_kept_alignment", "n02_aligned_probe_frames", "n03_camera_centre")],
 ]
 
 PLANS = {"first": None, "next": NEXT_STEPS, "realign": REALIGN_STEPS}

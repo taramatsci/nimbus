@@ -272,7 +272,8 @@ column; not yet run on the microscope.**
   alignment.
 - **Controllers** (`alignment_controllers.py`): centre (BA1 / PLA), tilt (BA2:
   the bright spot centred in its faint halo, within a tenth of the halo's width,
-  on whichever of OLf 0 / ±rock shows the halo; the operator's criterion of
+  on whichever of OLf 0 / ±rock shows the halo most lopsided; a ring (the
+  saturated rim of a defocused disc) is not a spot; the operator's criterion of
   2026-12-07, which replaced "the probe stays put through focus"), focus (CL3,
   OLf fixed), stigmation, aperture check (follows the bright spot through the
   rock; hands the centring to the operator). Aperture holes

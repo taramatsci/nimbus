@@ -65,9 +65,11 @@ OLF_ROCK_WINDOW = 0x0300
 
 #: The largest OLf rock the operator may set (``OpticsSession.set_olf_rock``).
 #: The default above was too small to see the beam's shadow on the F200
-#: (2026-12-04), so the operator chooses it per run. The ceiling is the hand
-#: rock of 2026-11-05 (dot 0x6C5E -> disc 0x7C56, ~0xFF8), rounded up.
-MAX_OLF_ROCK = 0x1000
+#: (2026-12-04), so the operator chooses it per run. The ceiling was the
+#: hand rock of 2026-11-05 (dot 0x6C5E -> disc 0x7C56, ~0xFF8), rounded up to
+#: 0x1000; doubled 2026-12-08, when the aperture check at 0x1000 caught the
+#: spot moving but the operator wanted a wider rock to see how far.
+MAX_OLF_ROCK = 0x2000
 
 #: Wait after a function-mode switch, seconds, before the session goes on.
 #: Measured on the F200 (STEM ALIGN <-> MAG, 2026-11-16): the call returns in

@@ -185,7 +185,7 @@ class CameraObserver:
                 "halo_x": m.halo_x, "halo_y": m.halo_y,
                 "halo_width_px": m.halo_width_px, "halo_area_px": m.halo_area_px,
                 "core_area_px": m.core_area_px, "core_saturated": m.core_saturated,
-                "core_confidence": m.core_confidence,
+                "core_confidence": m.core_confidence, "core_fill": m.core_fill,
             }
             reasons = list(m.reasons)
         else:

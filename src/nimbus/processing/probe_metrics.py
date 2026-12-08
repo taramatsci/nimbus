@@ -394,6 +394,10 @@ class HaloMeasurement:
     #: How far the spot alone can be trusted, halo or not: the aperture check
     #: follows the spot through the rock and does not need a halo.
     core_confidence: float = 0.0
+    #: Share of a disc of the spot's own area, around the spot's centre, that
+    #: the spot fills: ~0.7-0.95 for a real spot, near 0 for the saturated
+    #: rim of a defocused disc, whose "centre" is no bright spot at all.
+    core_fill: float = 1.0
 
     @property
     def offset(self) -> tuple[float, float]:
@@ -416,6 +420,12 @@ _MIN_HALO_TO_CORE = {True: 3.0, False: 6.0}
 #: Noise after two 3x3 box filters (a 5x5 kernel of weights (1,2,3,2,1)/9
 #: per axis), as a fraction of the per-pixel noise.
 _DOUBLE_BOX_NOISE = 19.0 / 81.0
+
+#: Below this fill the "spot" is a ring, not a spot: on 2026-12-08 the F200
+#: showed, at OLf -0x1000 and CM 1000, a defocused disc with a saturated rim
+#: (fill 0.00-0.28) where real spots filled 0.73-0.94. The ring's centroid sat
+#: in the disc's middle and passed as a centred spot.
+_MIN_SPOT_FILL = 0.5
 
 
 def _connected(mask: np.ndarray, seed: np.ndarray) -> np.ndarray:
@@ -492,6 +502,15 @@ def measure_core_in_halo(image: np.ndarray, *, saturation: float | None = None,
                   halo_area_px=halo_area, core_area_px=core_area,
                   core_saturated=core_saturated)
 
+    radius = math.sqrt(core_area / math.pi)
+    near = ((np.arange(rows)[:, None] - result["core_y"]) ** 2
+            + (np.arange(cols)[None, :] - result["core_x"]) ** 2) <= radius * radius
+    fill = float((core & near).sum()) / max(int(near.sum()), 1)
+    result["core_fill"] = fill
+    if fill < _MIN_SPOT_FILL:
+        confidence = min(confidence, 0.2)
+        reasons.append(f"the bright region is a ring, not a spot (it fills {fill:.0%} of its "
+                       "own disc): a defocused disc, not a spot in a halo")
     result["core_confidence"] = float(confidence)
     if halo_area < _MIN_HALO_TO_CORE[core_saturated] * core_area:
         confidence = min(confidence, 0.2)
