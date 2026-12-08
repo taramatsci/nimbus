@@ -788,6 +788,10 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
         message = ("targeting check failed: " + describe_targeting(before)
                    + ". The MDP is not landing where the survey says, or the region has "
                    "no contrast.")
+        print(ladder_table(before), flush=True)
+        saved = _save_failed_targeting(run_files, survey, before)
+        if saved is not None:
+            message += f" The readings and the survey are in {saved}."
         if not a["allow_failed_targeting"]:
             raise TargetingError(message + " Nothing was acquired.")
         notes.append(message + " Continued: allow_failed_targeting.")
@@ -1075,6 +1079,54 @@ def describe_targeting(check: dict[str, Any]) -> str:
     if check.get("test", "linear") == "linear":
         return f"{linear}; for comparison, {ratio}"
     return f"{ratio}; for comparison, {linear}"
+
+
+def ladder_table(check: dict[str, Any]) -> str:
+    """Each ladder rung: where it is, what the survey says, what the probe read.
+
+    Printed when the check fails (2026-12-08: the failures said only r and
+    bright/dark, so whether one rung was off or all of them could not be
+    told, and the threshold could not be reviewed).
+    """
+    ladder = check.get("ladder") or []
+    measured = check.get("ladder_signal") or []
+    lines = ["targeting ladder (survey level against the probe's reading at that point):",
+             f"  {'rung':>4}  {'grid (row, col)':>15}  {'survey':>9}  {'reading':>9}"]
+    for n, (point, reading) in enumerate(zip(ladder, measured)):
+        i, j = point.get("grid_index", ("?", "?"))
+        lines.append(f"  {n:>4}  {f'({i}, {j})':>15}  {point['survey_value']:>9.0f}  "
+                     f"{float(reading):>9.0f}")
+    if not ladder:
+        lines.append("  (no ladder: only bright and dark were probed)")
+    lines.append(f"  bright {check.get('signal_bright', float('nan')):.0f}, "
+                 f"dark {check.get('signal_dark', float('nan')):.0f}")
+    return "\n".join(lines)
+
+
+def _save_failed_targeting(run_files, survey: HAADFFrame,
+                           check: dict[str, Any]) -> Path | None:
+    """Keep a failed check's readings and its survey beside the run. Never raises.
+
+    A failure stops the run before any pattern, so nothing else records them.
+    """
+    directory = getattr(run_files, "directory", None)
+    if directory is None:
+        return None
+    try:
+        path = Path(directory) / TARGETING_FAILED_NAME
+        path.write_text(json.dumps(check, indent=2, default=float))
+        np.save(Path(directory) / TARGETING_SURVEY_NAME,
+                np.asarray(survey.image, dtype=float))
+        return path
+    except Exception as exc:  # noqa: BLE001 - the failure being reported matters more
+        print(f"[WARN] could not save the targeting readings: {type(exc).__name__}: {exc}",
+              flush=True)
+        return None
+
+
+#: Written into the run folder when the targeting check stops a run.
+TARGETING_FAILED_NAME = "targeting_failed.json"
+TARGETING_SURVEY_NAME = "targeting_survey.npy"
 
 
 def _targeting_after(microscope, haadf, targets, a, notes) -> dict[str, Any] | None:

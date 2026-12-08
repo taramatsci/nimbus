@@ -187,3 +187,35 @@ def test_the_cli_offers_the_test_and_prints_it():
     args = build_parser().parse_args(["--sample-id", "au-test", "--exposure", "0.1",
                                       "--targeting-test", "ratio"])
     assert "bright >= 2 x dark" in plan_text(args)
+
+
+# --- a failed check keeps its evidence (2026-12-08) ---------------------------------
+#
+# The F200 failures said only "ladder r 0.51 ... bright 1834 / dark 2195": not
+# which rung was off, nor the survey it was judged against, so the threshold
+# could not be reviewed afterwards.
+
+
+def test_a_failed_check_prints_every_rung_and_saves_the_readings(tmp_path, capsys):
+    scope = _scope(PEDESTAL)
+    scope.lut_targeting_offset_m = (500e-9, 500e-9)
+    with pytest.raises(TargetingError, match="targeting_failed.json") as refused:
+        _run(scope, tmp_path)
+
+    printed = capsys.readouterr().out
+    assert "targeting ladder" in printed
+    saved = next(tmp_path.rglob("targeting_failed.json"))
+    check = json.loads(saved.read_text())
+    assert str(saved) in str(refused.value)
+    assert not check["passed"]
+    assert len(check["ladder"]) == len(check["ladder_signal"]) >= 3
+    for point, reading in zip(check["ladder"], check["ladder_signal"]):
+        assert f"{point['survey_value']:.0f}" in printed
+        assert f"{reading:.0f}" in printed
+    survey = np.load(saved.parent / "targeting_survey.npy")
+    assert survey.ndim == 2
+
+
+def test_a_passing_check_leaves_no_failure_file(tmp_path):
+    _run(_scope(PEDESTAL), tmp_path)
+    assert not list(tmp_path.rglob("targeting_failed.json"))
