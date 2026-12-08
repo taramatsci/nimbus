@@ -170,8 +170,8 @@ def _control(
 def test_the_frame_decodes_as_unsigned_16_bit():
     """``<u2``, not ``<i2``.
 
-    ``_decode_frame`` — the HAADF one — is int16 and shapes from the STEM
-    imaging area. Both are wrong for a camera, and a dark frame cannot tell
+    ``_decode_frame`` — the HAADF one — shapes from the STEM imaging area,
+    which is wrong for a camera, and a dark frame cannot tell
     the dtypes apart: the beam-off measurement maxed at 598. Only a value
     above 32767 distinguishes them, which is why one is put here.
     """

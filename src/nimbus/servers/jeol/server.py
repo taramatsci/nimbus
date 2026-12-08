@@ -1669,6 +1669,16 @@ class JEOLControl:
         area = det.get_detectorsetting().get("ImagingArea", {})
         return int(area.get("Height")), int(area.get("Width"))
 
+    #: STEM detector samples (HAADF frames and MDP reads) are **unsigned**
+    #: 16-bit. JEOL's example decodes them as ``<i2``, and so did this server
+    #: until 2026-12-08, when a 4D-STEM survey on the F200 came back with
+    #: values from -32619 to +32672: 10 of its 65536 pixels had passed 32767
+    #: and wrapped negative (read unsigned, 32917-37779, ordinary bright
+    #: pixels next to their neighbours). Across that day's four surveys the
+    #: lowest value was 0 or 25, never a real negative. The same wrap turned
+    #: the targeting check's per-point readings negative.
+    _STEM_DTYPE = "<u2"
+
     def _decode_frame(self, raw, width, height):
         """Bytes -> 2D array.
 
@@ -1703,7 +1713,9 @@ class JEOLControl:
                 f"snapshot_rawdata returned {type(raw).__name__}, expected bytes: {raw!r}"
             )
 
-        return np.frombuffer(raw, dtype=np.dtype("<i2")).reshape((width, height))
+        return np.frombuffer(raw, dtype=np.dtype(JEOLControl._STEM_DTYPE)).reshape(
+            (width, height)
+        )
 
     def acquire_haadf(self, dwell_us, shape, offset=(0.0, 0.0), beam_m=None):
         """One HAADF frame.
@@ -4277,7 +4289,7 @@ class JEOLControl:
                 % (type(raw).__name__, raw)
             )
 
-        samples = np.frombuffer(raw, dtype="<i2")
+        samples = np.frombuffer(raw, dtype=JEOLControl._STEM_DTYPE)
         if samples.size != expected:
             settings = det.get_detectorsetting() or {}
             info = settings.get("OutputImageInformation") or {}
@@ -4316,7 +4328,7 @@ class JEOLControl:
                 % (type(raw).__name__, raw)
             )
 
-        samples = np.frombuffer(raw, dtype="<i2")
+        samples = np.frombuffer(raw, dtype=JEOLControl._STEM_DTYPE)
         expected = rows * cols
         if samples.size == expected:
             return samples.reshape((cols, rows))

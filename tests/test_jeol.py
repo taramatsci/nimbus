@@ -1568,3 +1568,35 @@ def test_the_client_is_a_context_manager():
         assert mic.gun_type is not None
 
     assert released == [True]
+
+
+# --- STEM samples are unsigned -------------------------------------------
+#
+# 2026-12-08, F200: a 4D-STEM survey read as <i2 spanned -32619..+32672 —
+# ten pixels past 32767 had wrapped negative. Each decoder is fed a value
+# above 32767, the only kind that tells the two dtypes apart.
+
+
+def test_a_haadf_pixel_past_32767_is_read_as_itself_not_wrapped_negative():
+    values = np.array([0, 25, 32767, 32917, 37779, 65535], dtype="<u2")
+    frame = _decode(values.tobytes(), width=2, height=3)
+    assert frame.min() >= 0
+    assert sorted(frame.ravel().tolist()) == sorted(values.tolist())
+
+
+def test_mdp_point_readings_past_32767_are_not_wrapped_negative():
+    import nimbus.servers.jeol.server as server
+
+    control = server.JEOLControl.__new__(server.JEOLControl)
+    values = np.array([1834, 40000, 12586], dtype="<u2")
+    samples = control._decode_mdp_samples(values.tobytes(), 3, det=None)
+    assert samples.tolist() == [1834, 40000, 12586]
+
+
+def test_an_mdp_raster_pixel_past_32767_is_not_wrapped_negative():
+    import nimbus.servers.jeol.server as server
+
+    control = server.JEOLControl.__new__(server.JEOLControl)
+    values = np.array([100, 33000, 37779, 5], dtype="<u2")
+    frame = control._decode_mdp_frame(None, values.tobytes(), 2, 2, {})
+    assert frame.min() >= 0 and frame.max() == 37779
