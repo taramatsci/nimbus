@@ -20,9 +20,12 @@ User decisions (2026-11-16, 2026-11-18):
      ratio is still recorded, and ``targeting_test="ratio"`` restores it.
   2. *Targeting, after*: if the HAADF is back in at the end, the same
      points are probed again -- the mapping held over the run.
-  3. *Hold, over the whole scan*: the virtual dark field built from the
-     patterns is correlated with the survey at the grid points. A beam that
-     was not where it was asked to be during the exposures decorrelates it.
+  3. *Hold, over the whole scan*: the virtual dark and bright fields built
+     from the patterns are correlated with the survey at the grid points. A
+     beam that was not where it was asked to be during the exposures
+     decorrelates both; the check passes when either follows the survey
+     (``hold_score``), since which one carries the contrast depends on the
+     optics.
 
 - **No drift correction yet.** ``drift_every`` is the seam: later the user
   says after how many frames drift is measured. Today it is refused.
@@ -372,16 +375,87 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
 
 
 def hold_correlation(survey: np.ndarray, rows: np.ndarray, cols: np.ndarray,
-                     vdf: np.ndarray, done: np.ndarray) -> float | None:
-    """Pearson r between the survey at the grid points and the virtual dark field.
+                     virtual: np.ndarray, done: np.ndarray) -> float | None:
+    """Pearson r between the survey at the grid points and a virtual image.
 
-    None when there are too few points or no contrast to correlate.
+    The virtual dark field should follow the survey (r near +1) and the
+    virtual bright field mirror it (r near -1); see ``hold_score``. None when
+    there are too few points or no contrast to correlate.
     """
     ref = _sample(_smoothed(survey), rows, cols)[done]
-    got = np.asarray(vdf, dtype=float)[done]
+    got = np.asarray(virtual, dtype=float)[done]
     if ref.size < 4 or np.std(ref) == 0 or np.std(got) == 0:
         return None
     return float(np.corrcoef(ref, got)[0, 1])
+
+
+def hold_score(r_df: float | None, r_bf: float | None) -> float | None:
+    """How well the patterns follow the survey: the better of r(DF) and -r(BF).
+
+    **Either image is evidence the beam was where it was asked to be.** A
+    beam that wandered makes both near 0; only the sign of a good one differs
+    with the optics. With a convergent probe the dark field carries the
+    contrast. With a quasi-parallel one (2026-12-10, F200, CM 8000, 10 um CA)
+    it does not: a crystal scatters part of the beam off the camera, so the
+    total, and with it the dark field, falls where the survey is bright, while
+    the bright field (the direct beam) mirrors the survey cleanly. On that run
+    r(DF) = +0.3 and r(BF) = -0.6, with targeting before and after, the
+    carry-over check and the operator's BF/DF maps all confirming the placement.
+    """
+    scores = [v for v in (r_df, None if r_bf is None else -r_bf) if v is not None]
+    return max(scores) if scores else None
+
+
+#: Block size, in pixels, of the coarse search in ``bright_disc_centre``.
+DISC_SEARCH_BLOCK_PX = 8
+
+
+def bright_disc_centre(frame: np.ndarray, diameter_px: float,
+                       block: int = DISC_SEARCH_BLOCK_PX) -> tuple[float, float]:
+    """(row, col) of the pattern's brightest disc, to about a pixel; numpy only.
+
+    **The bright-field circle follows the beam, pattern by pattern.** On
+    2026-12-10 (F200, quasi-parallel, 20x20 over a Si/vacuum edge) the direct
+    beam moved ~33 px on the camera across the scan (descan) while the circle
+    stayed where the first pattern put it, 19 px across. At the far corner the
+    direct beam fell outside it, counted as dark field, and the hold check read
+    r = -0.86 on a scan whose placement every other check confirmed. Following
+    the disc took r(BF) from -0.10 to -0.63 on the same data, at ~2 ms a frame.
+
+    Blocks of ``block`` pixels are summed, smoothed over about one disc, and
+    the brightest taken; the centre is then the centroid of the pixels above
+    half that disc's height, within a disc's width of it. The brightest disc is
+    usually the transmitted beam; in a thick crystal a Bragg disc can outshine
+    it, and then that disc is the one followed. Either is fine for the hold
+    check, which asks only whether the patterns follow the survey.
+    """
+    img = np.asarray(frame)                 # no float copy of the whole frame
+    h, w = img.shape
+    b = max(1, min(int(block), h // 4 or 1, w // 4 or 1))
+    hb, wb = h // b, w // b
+    coarse = img[:hb * b, :wb * b].reshape(hb, b, wb, b).sum(axis=(1, 3), dtype=float)
+    k = max(1, int(round(float(diameter_px) / b)))
+    padded = np.pad(coarse, ((k // 2, k - 1 - k // 2),) * 2, mode="edge")
+    summed = padded.cumsum(0).cumsum(1)
+    summed = np.pad(summed, ((1, 0), (1, 0)))
+    box = summed[k:, k:] - summed[:-k, k:] - summed[k:, :-k] + summed[:-k, :-k]
+    i, j = np.unravel_index(int(np.argmax(box)), box.shape)
+    cy, cx = (i + 0.5) * b - 0.5, (j + 0.5) * b - 0.5
+    half = int(np.ceil(max(float(diameter_px), 2.0 * b)))
+    r0, r1 = max(0, int(cy) - half), min(h, int(cy) + half + 2)
+    c0, c1 = max(0, int(cx) - half), min(w, int(cx) + half + 2)
+    window = img[r0:r1, c0:c1].astype(float) - float(np.median(coarse)) / (b * b)
+    peak = float(window.max())
+    if peak <= 0:
+        return float(cy), float(cx)
+    weight = np.where(window >= peak / 2.0, window, 0.0)
+    yy, xx = np.mgrid[r0:r1, c0:c1]
+    total = float(weight.sum())
+    return float((weight * yy).sum() / total), float((weight * xx).sum() / total)
+
+
+def _r(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.2f}"
 
 
 # --- camera stalls -------------------------------------------------------------
@@ -458,6 +532,8 @@ class LUT4DResult:
     lut_moved: np.ndarray
     seconds_per_point: np.ndarray
     run_id: str | None = None
+    #: Survey vs virtual bright field (expected near -1); see ``hold_score``.
+    hold_correlation_bf: float | None = None
     #: Where each point's time went, call by call (``processing.point_timing.PointTimings``);
     #: since the last resume only, when the run was resumed.
     timing: dict[str, Any] | None = None
@@ -489,6 +565,9 @@ class _Cube:
     lut_moved: np.ndarray
     vbf: np.ndarray
     vdf: np.ndarray
+    #: Per point (2026-12-11): where the bright-field circle sat, (row, col)
+    #: on the camera, following the brightest disc (``bright_disc_centre``).
+    bf_centre: np.ndarray
     #: Per point (2026-11-27): the server's time, the transport (round trip
     #: minus server), the write, and the wall period from the previous start.
     seconds_server: np.ndarray
@@ -510,7 +589,13 @@ class _Cube:
     shift_px: tuple[float, float] = (0.0, 0.0)
     timing: PointTimings = field(default_factory=PointTimings)
     camera_stall_s: float = CAMERA_STALL_MIN_S
+    #: The exposure the camera **reported** using; the request until a frame
+    #: has reported one (``read_exposure``).
     exposure_s: float = float("nan")
+    exposure_requested_s: float = float("nan")
+    #: Set by ``read_exposure`` when the camera used another exposure than asked.
+    exposure_note: str | None = None
+    _exposure_read: bool = field(default=False, repr=False)
     _frame_dtype: Any = field(default=None, repr=False)
     _last_frame: np.ndarray | None = field(default=None, repr=False)
 
@@ -518,13 +603,54 @@ class _Cube:
         return lut_position(self.rows_px[r] + self.shift_px[0], self.cols_px[c] + self.shift_px[1],
                             self.reference.shape, self.rot90_k)
 
-    def bf_mask(self, shape: tuple[int, int]) -> np.ndarray:
-        x, y, diameter = self.bf_disc
-        yy, xx = np.mgrid[0:shape[0], 0:shape[1]]
-        return np.hypot(xx - x, yy - y) <= max(diameter / 2, 1.0) * 1.2
+    def read_exposure(self, frame: Any) -> None:
+        """Take the exposure the camera reports, once; warn when it is not the one asked.
+
+        **The camera rounds the exposure, and the read-back is the record.**
+        2026-12-10, F200: ``--exposure 0.01`` on TVCAM_B exposed 51.7 ms (3/58 s;
+        the SkySight takes multiples of 1/58 s, at least 17.2 ms). The server
+        said so on its own console only, while this route archived 0.01 s as
+        ``exposure_s`` and divided the peak counts by it, 5x too high. The
+        frame's ``exposure_s`` is read back after setting
+        (``DiffractionFrame.exposure_s``), so it is what is used from here.
+        """
+        if self._exposure_read:
+            return
+        self._exposure_read = True
+        used = getattr(frame, "exposure_s", None)
+        if used is None or not float(used) > 0:
+            return
+        used, asked = float(used), float(self.exposure_requested_s)
+        self.exposure_s = used
+        self.camera_stall_s = camera_stall_threshold_s(used)
+        if asked > 0 and abs(used - asked) > 0.01 * asked:
+            import warnings
+
+            self.exposure_note = (
+                f"the camera exposed {used * 1e3:.1f} ms, not the {asked * 1e3:.1f} ms asked "
+                "for: it sets the nearest exposure it can (TVCAM_B, the SkySight: multiples "
+                "of 1/58 s, at least 17.2 ms). Every pattern of this run is at "
+                f"{used * 1e3:.1f} ms; that is what is archived as exposure_s (the request "
+                "as exposure_requested_s) and what the peak counts per second use.")
+            warnings.warn(self.exposure_note, RuntimeWarning, stacklevel=2)
+
+    def bright_field(self, frame: np.ndarray) -> tuple[float, float, float]:
+        """(sum, row, col): the counts in the bright-field circle, centred on this frame's disc.
+
+        The circle's radius is 1.2x the first pattern's disc, as before; only
+        its centre now follows the beam (``bright_disc_centre``).
+        """
+        diameter = max(float(self.bf_disc[2]), 2.0)
+        cy, cx = bright_disc_centre(frame, diameter)
+        radius = diameter / 2.0 * 1.2
+        r0, r1 = max(0, int(cy - radius) - 1), min(frame.shape[0], int(cy + radius) + 2)
+        c0, c1 = max(0, int(cx - radius) - 1), min(frame.shape[1], int(cx + radius) + 2)
+        yy, xx = np.mgrid[r0:r1, c0:c1]
+        inside = np.hypot(yy - cy, xx - cx) <= radius
+        return float(np.asarray(frame[r0:r1, c0:c1], dtype=float)[inside].sum()), cy, cx
 
     def store(self, r: int, c: int, frame: np.ndarray, pos: tuple[float, float],
-              beam: dict, dt: float, mask: np.ndarray, started: float | None = None) -> None:
+              beam: dict, dt: float, started: float | None = None) -> None:
         t_write = time.monotonic()
         self.writer.write(r, c, frame)
         write_s = time.monotonic() - t_write
@@ -558,8 +684,10 @@ class _Cube:
         before, after = beam.get("lut_position_before"), beam.get("lut_position_after")
         self.lut_moved[r, c] = before is not None and after is not None and before != after
         self.seconds[r, c] = dt
-        self.vbf[r, c] = float(frame[mask].sum())
-        self.vdf[r, c] = float(frame.sum()) - self.vbf[r, c]
+        bf, cy, cx = self.bright_field(frame)
+        self.vbf[r, c] = bf
+        self.bf_centre[r, c] = (cy, cx)
+        self.vdf[r, c] = float(frame.sum(dtype=float)) - bf
 
     def save(self, haadf: _HaadfPath, **extra: Any) -> None:
         import json
@@ -585,6 +713,7 @@ class _Cube:
             peak_counts_per_s=self.peak_counts / self.exposure_s
             if self.exposure_s > 0 else np.full_like(self.peak_counts, np.nan),
             exposure_s=float(self.exposure_s),
+            exposure_requested_s=float(self.exposure_requested_s),
             dose_rate_note=("peak_counts: the brightest pixel of each pattern, usually "
                             "the central beam; peak_counts_per_s: that over exposure_s, "
                             "counts per pixel per second, a dose-rate figure to compare "
@@ -607,6 +736,15 @@ class _Cube:
                          "since the last resume."),
             virtual_bright_field=self.vbf, virtual_dark_field=self.vdf,
             bright_field_disc_px=list(self.bf_disc),
+            bright_field_centre_px=self.bf_centre,
+            virtual_images_note=("virtual_bright_field: the counts within 1.2x the first "
+                                 "pattern's disc radius (bright_field_disc_px: x, y, "
+                                 "diameter) of each pattern's brightest disc, whose (row, "
+                                 "col) is bright_field_centre_px (since 2026-12-11; before, "
+                                 "the circle stayed at the first pattern's disc). "
+                                 "virtual_dark_field: the rest of the frame, offset included. "
+                                 "A quick check of the placement, not an analysis: descan "
+                                 "and calibrated detectors belong to the analysis tools."),
             grid_rows_px=self.rows_px, grid_cols_px=self.cols_px,
             reference_survey=self.reference,
             reference_survey_pixel_size_m=self.pixel_size_m,
@@ -776,7 +914,8 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
         cube, todo = _reopen(run_files.sink, rows_px, cols_px, points, survey,
                              a["drift_min_confidence"], a["allow_unregistered_resume"])
         cube.camera_stall_s = camera_stall_threshold_s(a["ed_kwargs"].get("exposure"))
-        cube.exposure_s = float(a["ed_kwargs"].get("exposure") or np.nan)
+        cube.exposure_s = cube.exposure_requested_s = float(
+            a["ed_kwargs"].get("exposure") or np.nan)
     else:
         cube, todo = None, list(enumerate(points))
     shift = cube.shift_px if cube is not None else (0.0, 0.0)
@@ -785,9 +924,8 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
     targets = pick_targets(survey, rows_px + shift[0], cols_px + shift[1])
     before = {**targets, **_check_targets(microscope, targets, a)}
     if not before["passed"]:
-        message = ("targeting check failed: " + describe_targeting(before)
-                   + ". The MDP is not landing where the survey says, or the region has "
-                   "no contrast.")
+        message = ("targeting check failed: " + describe_targeting(before) + ". "
+                   + targeting_hint(survey.image, targets))
         print(ladder_table(before), flush=True)
         saved = _save_failed_targeting(run_files, survey, before)
         if saved is not None:
@@ -811,7 +949,7 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
                          "camera was started and stopped per point.")
             a["camera_live"] = False
     taken = 0
-    after = r_hold = None
+    after = r_hold = r_bf = None
     mdp_held = False
     stopped = False
     failure: BaseException | None = None
@@ -824,7 +962,6 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
                 cube = _start(microscope, run_files, run, rows_px, cols_px, points,
                               survey, a)
                 todo, taken = todo[1:], 1
-            mask = cube.bf_mask(cube.writer.shape[2:])
             _report(a.get("progress"), cube, len(points))
             for index, (r, c) in todo:
                 # The caller's flag (lut-4dstem's Ctrl-C), or the watchdog's
@@ -837,8 +974,8 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
                 held = microscope.acquire_ed_at(pos, **a["ed_kwargs"])
                 frame = np.asarray(held.frame.image)
                 _check_saturation(frame, a["max_saturated_fraction"], index)
-                cube.store(r, c, frame, pos, held.beam, time.monotonic() - t0, mask,
-                           started=t0)
+                cube.read_exposure(held.frame)          # the first after a resume
+                cube.store(r, c, frame, pos, held.beam, time.monotonic() - t0, started=t0)
                 taken += 1
                 run.step_done()
                 _report(a.get("progress"), cube, len(points))
@@ -860,15 +997,17 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
                 mark()
         if cube is not None:
             with not_masking(failure, "describing the cube"):
-                after, r_hold = _describe(microscope, run_files, haadf, cube, targets,
-                                          points, before, carry_over, mdp_held, a, notes)
+                after, r_hold, r_bf = _describe(microscope, run_files, haadf, cube,
+                                                targets, points, before, carry_over,
+                                                mdp_held, a, notes)
 
     return LUT4DResult(
         survey=survey, cube_shape=cube.writer.shape, done=cube.writer.done_mask(),
         positions_lut=cube.positions,
         positions_m=_positions_m(cube),
         virtual_bf=cube.vbf, virtual_df=cube.vdf, targeting_before=before,
-        targeting_after=after, hold_correlation=r_hold, lut_moved=cube.lut_moved,
+        targeting_after=after, hold_correlation=r_hold, hold_correlation_bf=r_bf,
+        lut_moved=cube.lut_moved,
         seconds_per_point=cube.seconds, timing=cube.timing.summary(),
         carry_over=carry_over, run_id=run_files.run_id, points_taken=taken,
         resumed=a["resume_from"] is not None,
@@ -881,13 +1020,17 @@ def _describe(microscope, run_files, haadf, cube, targets, points, before, carry
     """The after-check, the hold judgement, and the cube's description; on every exit."""
     after = _targeting_after(microscope, haadf, targets, a, notes)
     done = cube.writer.done_mask()
-    r_hold = hold_correlation(cube.reference, cube.rows_px + cube.shift_px[0],
-                              cube.cols_px + cube.shift_px[1], cube.vdf, done)
-    _judge_hold(r_hold, a["min_hold_correlation"], cube.lut_moved, notes)
+    rows, cols = cube.rows_px + cube.shift_px[0], cube.cols_px + cube.shift_px[1]
+    r_hold = hold_correlation(cube.reference, rows, cols, cube.vdf, done)
+    r_bf = hold_correlation(cube.reference, rows, cols, cube.vbf, done)
+    _judge_hold(r_hold, r_bf, a["min_hold_correlation"], cube.lut_moved, notes)
     _note_point_checks(cube, points, notes)
+    if cube.exposure_note and cube.exposure_note not in notes:
+        notes.append(cube.exposure_note)
     _note_dose_rate(cube, notes)
     cube.save(haadf, targeting_before=before, targeting_after=after,
               hold_correlation=r_hold if r_hold is not None else float("nan"),
+              hold_correlation_bf=r_bf if r_bf is not None else float("nan"),
               notes=notes, beam_positioning="MDP lookup table",
               synchronisation=SYNC_SCHEME, carry_over_check=carry_over,
               mdp_session="held across points" if mdp_held else "one per point",
@@ -896,7 +1039,7 @@ def _describe(microscope, run_files, haadf, cube, targets, points, before, carry
               # The snapshot's ``parameters`` reach no NXem field for a
               # datacube run, so what was asked for is kept here.
               run_parameters=a["parameters"])
-    return after, r_hold
+    return after, r_hold, r_bf
 
 
 #: Up to this many points are also numbered on the preview; above it the box
@@ -996,16 +1139,18 @@ def _positions_m(cube: _Cube) -> np.ndarray:
     return out
 
 
-def _judge_hold(r_hold, minimum, lut_moved, notes) -> None:
+def _judge_hold(r_hold, r_bf, minimum, lut_moved, notes) -> None:
     """Warn -- never refuse, the patterns are taken -- when the hold looks wrong."""
     import warnings
 
     problems = []
-    if r_hold is not None and r_hold < minimum:
+    score = hold_score(r_hold, r_bf)
+    if score is not None and score < minimum:
         problems.append(
-            f"the virtual dark field correlates with the survey at r = {r_hold:.2f} "
-            f"(expected >= {minimum}): the beam may not have been where it was asked "
-            "to be during the exposures")
+            f"neither virtual image follows the survey: dark field r = {_r(r_hold)} "
+            f"(expected >= {minimum}), bright field r = {_r(r_bf)} (expected <= "
+            f"-{minimum}): the beam may not have been where it was asked to be during "
+            "the exposures")
     if lut_moved.any():
         problems.append(f"the LUT read-back changed during {int(lut_moved.sum())} "
                         "exposure(s): see lut_moved_during_exposure")
@@ -1066,6 +1211,36 @@ def _check_targets(microscope, targets, a) -> dict[str, Any]:
                            dwell=a["beam_dwell"], samples=a["beam_samples"],
                            test=a.get("targeting_test", "linear"),
                            min_r=a.get("min_targeting_r", MIN_TARGETING_R))
+
+
+#: Below this share of the survey's own contrast inside the grid, a failed
+#: targeting check is put down to the grid, not to the MDP.
+GRID_CONTRAST_SHARE = 0.5
+
+
+def targeting_hint(survey: np.ndarray, targets: dict[str, Any]) -> str:
+    """The likely cause of a failed targeting check, in the operator's terms.
+
+    2026-12-10, F200: two 20x20 scans failed with "the MDP is not landing where
+    the survey says, or the region has no contrast", and it was the region: the
+    vacuum the operator meant to include lay outside it, so the darkest grid
+    point was thin Si (survey ~1400) where vacuum reads ~100-350. The probe was
+    landing fine. So the grid's survey range is compared with the whole field's
+    before blaming the MDP.
+    """
+    smooth = _smoothed(np.asarray(survey, dtype=float))
+    lo, hi = float(smooth.min()), float(smooth.max())
+    dark = float(targets["dark"]["survey_value"])
+    bright = float(targets["bright"]["survey_value"])
+    if hi > lo and (bright - dark) < GRID_CONTRAST_SHARE * (hi - lo):
+        share = (bright - dark) / (hi - lo)
+        return (f"Likely cause: the grid has little contrast. It spans survey levels "
+                f"{dark:.0f} to {bright:.0f}, {share:.0%} of the field's {lo:.0f} to {hi:.0f}, "
+                "so its darkest point is not the field's dark area (vacuum or a hole). Move "
+                "--region (top,left,height,width in survey pixels) to take in the dark area, "
+                "or on a uniform specimen pass --allow-failed-targeting.")
+    return ("The grid spans most of the field's contrast, so the likely cause is the MDP "
+            "not landing where the survey says: check the ladder printed above and the saved survey.")
 
 
 def describe_targeting(check: dict[str, Any]) -> str:
@@ -1146,6 +1321,7 @@ def _empty(n_rows: int, n_cols: int) -> dict[str, np.ndarray]:
                 seconds=np.full((n_rows, n_cols), np.nan),
                 lut_moved=np.zeros((n_rows, n_cols), dtype=bool),
                 vbf=np.zeros((n_rows, n_cols)), vdf=np.zeros((n_rows, n_cols)),
+                bf_centre=np.full((n_rows, n_cols, 2), np.nan),
                 seconds_server=np.full((n_rows, n_cols), np.nan),
                 seconds_transport=np.full((n_rows, n_cols), np.nan),
                 seconds_write=np.full((n_rows, n_cols), np.nan),
@@ -1200,9 +1376,10 @@ def _start(microscope, run_files, run, rows_px, cols_px, points, survey, a) -> _
                  bf_disc=(float(disc.x), float(disc.y), float(disc.diameter_px)),
                  camera_stall_s=camera_stall_threshold_s(a["ed_kwargs"].get("exposure")),
                  exposure_s=float(a["ed_kwargs"].get("exposure") or np.nan),
+                 exposure_requested_s=float(a["ed_kwargs"].get("exposure") or np.nan),
                  **_empty(n_rows, n_cols))
-    cube.store(r0, c0, frame0, pos0, held.beam, dt0, cube.bf_mask(frame0.shape),
-               started=t0)
+    cube.read_exposure(held.frame)
+    cube.store(r0, c0, frame0, pos0, held.beam, dt0, started=t0)
     # Written now, not at save(): an interrupted scan must still say what camera
     # length its patterns were taken at, or it cannot be calibrated later
     # (2026-11-20: the first Au scan archived none of this).
@@ -1263,7 +1440,8 @@ def _reopen(sink, rows_px, cols_px, points, survey, min_confidence, allow_unregi
     arrays = _empty(n_rows, n_cols)
     for key, name in (("positions", "positions_lut"), ("signal", "beam_signal"),
                       ("seconds", "seconds_per_point"), ("vbf", "virtual_bright_field"),
-                      ("vdf", "virtual_dark_field"), ("lut_moved", "lut_moved_during_exposure"),
+                      ("vdf", "virtual_dark_field"), ("bf_centre", "bright_field_centre_px"),
+                      ("lut_moved", "lut_moved_during_exposure"),
                       ("seconds_server", "seconds_server"),
                       ("seconds_transport", "seconds_transport"),
                       ("seconds_write", "seconds_write"), ("seconds_period", "seconds_period"),

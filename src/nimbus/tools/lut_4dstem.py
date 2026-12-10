@@ -33,6 +33,20 @@ def _region(text: str) -> tuple[int, int, int, int]:
     return tuple(parts)  # type: ignore[return-value]
 
 
+#: TVCAM_B's (the SkySight's) shortest exposure, seconds: one sensor frame at
+#: 58 frames/s (manual EM-04500SKY §4.2.2c). Asked for 0.01 s on 2026-12-10, it
+#: exposed 51.7 ms; a request below one frame is never what the camera does.
+TVCAM_B_SHORTEST_EXPOSURE_S = 1.0 / 58.0
+
+
+def _short_exposure_warning(exposure_s: float) -> str:
+    if exposure_s >= TVCAM_B_SHORTEST_EXPOSURE_S * 0.99:
+        return ""
+    return (f"\n                WARNING: below the camera's shortest exposure "
+            f"({TVCAM_B_SHORTEST_EXPOSURE_S * 1e3:.1f} ms): it will expose longer. The "
+            "exposure it used is reported after the first pattern and archived")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="nimbus lut-4dstem", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -48,7 +62,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--centre-m", type=float, nargs=2, default=(0.0, 0.0),
                         metavar=("X", "Y"), help="grid centre in metres, with --step-m")
     parser.add_argument("--exposure", type=float, required=True,
-                        help="TVCAM_B exposure per pattern, seconds; start at the shortest")
+                        help="TVCAM_B exposure per pattern, seconds. The camera sets the "
+                             "nearest it can (multiples of 1/58 s, at least 0.0172 s) and "
+                             "the read-back is what is archived")
     parser.add_argument("--survey-dwell", type=float, default=2e-5)
     parser.add_argument("--survey-shape", type=_pair, default=(256, 256))
     parser.add_argument("--binning", type=int, default=None)
@@ -106,7 +122,7 @@ def plan_text(args: argparse.Namespace) -> str:
         + ", else "
         + ("continue (override)" if args.allow_failed_targeting else "STOP before any pattern"),
         f"  patterns    : TVCAM_B {args.exposure:g} s each, HAADF OUT once; stop above "
-        f"{args.max_saturated_fraction:.2%} saturated",
+        f"{args.max_saturated_fraction:.2%} saturated" + _short_exposure_warning(args.exposure),
         "  MDP         : " + ("one session per point" if getattr(args, "no_mdp_hold", False)
                                else "one session held across the scan (released on every path); "
                                f"point settle {getattr(args, 'point_settle', 0.1):g} s, dwell/scan "
@@ -218,9 +234,23 @@ def _watch_root() -> Any:
 
 
 def _ask_to_deposit(ask: Callable[[str], str], progress: dict) -> Callable[[Any], bool]:
+    """Ask whether to deposit an incomplete run -- only one that took a pattern.
+
+    A run stopped before its first pattern (a failed targeting check, most
+    often) holds no data, so it is not deposited and nobody is asked
+    (2026-12-10: the question came twice in a row after "Nothing was
+    acquired"). Its survey and targeting readings stay in the run directory,
+    and ``nimbus deposit`` can still send it.
+    """
     def decide(archive: Any) -> bool:
         done, total = progress.get("done"), progress.get("total")
-        where = f" ({done}/{total} patterns)" if done is not None else ""
+        if not done:
+            where = getattr(archive, "directory", None)
+            print("\nNothing was acquired, so the run is not deposited"
+                  + (f"; its survey and targeting readings are in {where}" if where else "")
+                  + ".")
+            return False
+        where = f" ({done}/{total} patterns)"
         try:
             answer = str(ask(f"\nThe run is incomplete{where}. Deposit it to the catalog "
                              "now? [y/N] ")).strip().lower()
@@ -303,9 +333,11 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
         ta = result.targeting_after
         print(f"targeting after : {'pass' if ta['passed'] else 'FAIL'}: "
               f"{describe_targeting(ta)}")
-    hold = result.hold_correlation
-    print(f"hold correlation: {'n/a' if hold is None else f'{hold:.2f}'}; "
-          f"LUT moved during {int(result.lut_moved.sum())} exposure(s)")
+    hold, hold_bf = result.hold_correlation, result.hold_correlation_bf
+    print(f"hold correlation: dark field {'n/a' if hold is None else f'{hold:+.2f}'}, "
+          f"bright field {'n/a' if hold_bf is None else f'{hold_bf:+.2f}'} (either one "
+          f"following the survey is enough); LUT moved during "
+          f"{int(result.lut_moved.sum())} exposure(s)")
     if result.carry_over is not None:
         co = result.carry_over
         scores = co.get("scores")

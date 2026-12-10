@@ -134,4 +134,19 @@ def test_the_deposit_question_names_the_progress_and_defaults_to_no():
     prompts = []
     decide = cli._ask_to_deposit(lambda p: prompts.append(p) or "", {"done": 80, "total": 900})
     assert decide(None) is False and "80/900" in prompts[0]
-    assert cli._ask_to_deposit(lambda p: "y", {})(None) is True
+    assert cli._ask_to_deposit(lambda p: "y", {"done": 3, "total": 10})(None) is True
+
+
+@pytest.mark.parametrize("progress", [{}, {"done": 0, "total": 400}])
+def test_a_run_that_took_no_pattern_is_not_deposited_and_nobody_is_asked(progress, capsys):
+    # 2026-12-10: a failed targeting check asked "Deposit it?" for a run with no data.
+    asked = []
+    assert cli._ask_to_deposit(lambda p: asked.append(p) or "y", progress)(None) is False
+    assert not asked and "Nothing was acquired" in capsys.readouterr().out
+
+
+def test_an_exposure_below_one_camera_frame_is_warned_before_the_scan():
+    # TVCAM_B (SkySight): multiples of 1/58 s; 0.01 s exposed 51.7 ms on 2026-12-10.
+    assert "shortest exposure" in cli._short_exposure_warning(0.01)
+    assert cli._short_exposure_warning(0.0172) == ""
+    assert cli._short_exposure_warning(0.05) == ""

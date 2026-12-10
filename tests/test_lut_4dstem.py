@@ -102,16 +102,16 @@ def test_a_held_beam_correlates_with_the_survey(tmp_path, recwarn):
     result = _run(_scope(), tmp_path)
     assert result.hold_correlation > 0.8
     assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)
-                and "correlates" in str(w.message)]
+                and "follows the survey" in str(w.message)]
 
 
 def test_a_beam_that_does_not_hold_is_flagged(tmp_path):
     scope = _scope()
     scope.lut_hold_offset_m = (40e-9, 40e-9)
-    with pytest.warns(RuntimeWarning, match="correlates with the survey"):
+    with pytest.warns(RuntimeWarning, match="neither virtual image follows the survey"):
         result = _run(scope, tmp_path)
     assert result.hold_correlation < 0.5
-    assert any("correlates" in n for n in result.notes)
+    assert any("follows the survey" in n for n in result.notes)
 
 
 def test_a_wrong_mapping_is_refused_before_any_pattern(tmp_path):
@@ -626,3 +626,106 @@ def test_the_acquisition_module_does_not_import_scipy():
         for alias in node.names
     } | {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     assert not any(n.split(".")[0] == "scipy" for n in names)
+
+
+# --- the bright-field circle follows the beam (2026-12-11) -------------------------
+
+
+def _disc_frame(shape, centre, diameter, height=1000.0, offset=40.0):
+    yy, xx = np.mgrid[0:shape[0], 0:shape[1]]
+    frame = np.full(shape, offset)
+    frame[np.hypot(yy - centre[0], xx - centre[1]) <= diameter / 2] += height
+    return frame
+
+
+@pytest.mark.parametrize("centre, diameter", [((600.3, 421.7), 25.0),   # quasi-parallel spot
+                                              ((300.0, 700.0), 6.0),    # smaller than a block
+                                              ((512.0, 500.0), 300.0)]) # convergent disc
+def test_the_brightest_disc_is_found_wherever_the_descan_put_it(centre, diameter):
+    from nimbus.experiments.lut_4dstem.lut_4dstem import bright_disc_centre
+
+    frame = _disc_frame((1024, 1024), centre, diameter)
+    got = bright_disc_centre(frame, diameter)
+    assert got == pytest.approx(centre, abs=1.0)
+
+
+def test_the_brightest_disc_wins_over_a_dimmer_bragg_disc():
+    from nimbus.experiments.lut_4dstem.lut_4dstem import bright_disc_centre
+
+    frame = _disc_frame((512, 512), (200.0, 200.0), 20.0, height=300.0)
+    frame += _disc_frame((512, 512), (280.0, 260.0), 20.0, height=900.0, offset=0.0)
+    assert bright_disc_centre(frame, 20.0) == pytest.approx((280.0, 260.0), abs=1.0)
+
+
+@pytest.mark.parametrize("r_df, r_bf, expected", [(0.9, None, 0.9),     # convergent: DF carries it
+                                                  (0.3, -0.63, 0.63),   # 2026-12-10, quasi-parallel
+                                                  (None, -0.7, 0.7),
+                                                  (0.1, 0.05, 0.1),     # a beam that wandered
+                                                  (None, None, None)])
+def test_either_virtual_image_following_the_survey_is_enough(r_df, r_bf, expected):
+    from nimbus.experiments.lut_4dstem.lut_4dstem import hold_score
+
+    assert hold_score(r_df, r_bf) == (pytest.approx(expected) if expected is not None else None)
+
+
+def test_the_circle_centre_is_archived_per_point(tmp_path):
+    result = _run(_scope(), tmp_path)
+    import h5py
+
+    with h5py.File(result.directory / "acquisition.nxs", "r") as f:
+        acq = f["entry/measurement/event_00000/diffraction_4d/acquisition"]
+        centres = acq["bright_field_centre_px"][()]
+        assert "hold_correlation_bf" in acq
+    assert centres.shape == (12, 12, 2) and np.isfinite(centres).all()
+    assert result.hold_correlation_bf is not None
+
+
+# --- a failed targeting check says what to change (2026-12-11) ----------------------
+
+
+def _edge_survey():
+    survey = np.full((256, 256), 3000.0)
+    yy, xx = np.mgrid[0:256, 0:256]
+    survey[xx + yy > 400] = 200.0                       # vacuum in the bottom-right corner
+    return survey
+
+
+def test_a_grid_that_misses_the_dark_area_is_named_as_the_cause():
+    from nimbus.experiments.lut_4dstem.lut_4dstem import targeting_hint
+
+    # 2026-12-10: region 32,32,192,192 left the corner vacuum out.
+    targets = {"dark": {"survey_value": 2700.0}, "bright": {"survey_value": 3000.0}}
+    hint = targeting_hint(_edge_survey(), targets)
+    assert "the grid has little contrast" in hint and "--region" in hint
+
+
+def test_a_grid_with_the_contrast_points_at_the_mdp():
+    from nimbus.experiments.lut_4dstem.lut_4dstem import targeting_hint
+
+    targets = {"dark": {"survey_value": 210.0}, "bright": {"survey_value": 2990.0}}
+    assert "MDP" in targeting_hint(_edge_survey(), targets)
+
+
+def test_the_camera_s_own_exposure_is_archived_and_said_out_loud(tmp_path):
+    # 2026-12-10: asked 0.01 s, TVCAM_B exposed 51.7 ms; the run archived 0.01 s.
+    import dataclasses
+
+    import h5py
+
+    scope = _scope()
+    plain = scope.acquire_ed_at
+
+    def quantised(*args, **kwargs):
+        held = plain(*args, **kwargs)
+        return dataclasses.replace(held, frame=dataclasses.replace(held.frame, exposure_s=0.0517))
+
+    scope.acquire_ed_at = quantised
+    with pytest.warns(RuntimeWarning, match="the camera exposed 51.7 ms"):
+        result = _run(scope, tmp_path, ed_exposure=0.01)
+    assert any("exposed 51.7 ms" in n for n in result.notes)
+    with h5py.File(result.directory / "acquisition.nxs", "r") as f:
+        acq = f["entry/measurement/event_00000/diffraction_4d/acquisition"]
+        assert acq["exposure_s"][()] == pytest.approx(0.0517)
+        assert acq["exposure_requested_s"][()] == pytest.approx(0.01)
+        rate, peak = acq["peak_counts_per_s"][()], acq["peak_counts"][()]
+    assert np.nanmedian(rate / peak) == pytest.approx(1 / 0.0517)
