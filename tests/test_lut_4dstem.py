@@ -729,3 +729,16 @@ def test_the_camera_s_own_exposure_is_archived_and_said_out_loud(tmp_path):
         assert acq["exposure_requested_s"][()] == pytest.approx(0.01)
         rate, peak = acq["peak_counts_per_s"][()], acq["peak_counts"][()]
     assert np.nanmedian(rate / peak) == pytest.approx(1 / 0.0517)
+
+
+def test_a_scan_the_disk_cannot_hold_is_refused_after_the_first_pattern(tmp_path, monkeypatch):
+    # 2026-12-11: --max-gb lets the limit rise, so the disk itself is checked.
+    import shutil
+    from collections import namedtuple
+
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage(10, 10, 0))
+    scope = _scope()
+    with pytest.raises(ValueError, match="GB free"):
+        _run(scope, tmp_path)
+    assert _names(scope).count("acquire_ed_at") == 1

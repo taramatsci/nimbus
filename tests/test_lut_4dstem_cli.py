@@ -150,3 +150,18 @@ def test_an_exposure_below_one_camera_frame_is_warned_before_the_scan():
     assert "shortest exposure" in cli._short_exposure_warning(0.01)
     assert cli._short_exposure_warning(0.0172) == ""
     assert cli._short_exposure_warning(0.05) == ""
+
+
+def test_the_size_limit_is_set_on_the_command_line_and_shown_in_the_plan(capsys):
+    args = cli.build_parser().parse_args(ARGS + ["--max-gb", "12"])
+    assert args.max_gb == 12.0
+    assert "exceed 12 GB (--max-gb)" in cli.plan_text(args)
+    assert cli.build_parser().parse_args(ARGS).max_gb == 4.0
+
+
+def test_a_scan_over_the_size_limit_is_refused_after_the_first_pattern(tmp_path, monkeypatch):
+    monkeypatch.setenv("NIMBUS_DATA_ROOT", str(tmp_path))
+    scope = _scope()
+    with pytest.raises(ValueError, match="raise the limit \\(--max-gb\\)"):
+        cli.main(ARGS + ["--max-gb", "1e-9"], microscope=scope, ask=lambda prompt: "scan")
+    assert [n for n, _ in scope.calls].count("acquire_ed_at") == 1

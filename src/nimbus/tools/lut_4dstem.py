@@ -79,6 +79,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Pearson r the ladder must reach for the linear test")
     parser.add_argument("--allow-failed-targeting", action="store_true")
     parser.add_argument("--max-saturated-fraction", type=float, default=1e-4)
+    parser.add_argument("--max-gb", type=float, default=4.0, metavar="GB",
+                        help="refuse a scan whose cube would be larger (default 4 GB), "
+                             "checked on the first pattern. The disk must also hold about "
+                             "twice that while the run is written and packaged")
     parser.add_argument("--resume-from", default=None, help="the store of an interrupted scan")
     parser.add_argument("--no-mdp-hold", action="store_true",
                         help="open and release the MDP at every point (the 2026-11-20 way, "
@@ -135,6 +139,8 @@ def plan_text(args: argparse.Namespace) -> str:
                                   "frame(s) discarded per point, if the carry-over check "
                                   "passes" if getattr(args, "camera_live", False)
                                   else "started and stopped per point")]),
+        f"  size        : stop after the first pattern if the cube would exceed "
+        f"{getattr(args, 'max_gb', 4.0):g} GB (--max-gb), or the disk could not hold it",
         "  drift       : not measured on this route",
         "  before 'scan': camera length set, screen UP, a scientist present",
     ])
@@ -310,6 +316,7 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
                 targeting_test=args.targeting_test, min_targeting_r=args.min_targeting_r,
                 allow_failed_targeting=args.allow_failed_targeting,
                 max_saturated_fraction=args.max_saturated_fraction,
+                max_bytes=args.max_gb * 1e9,
                 resume_from=args.resume_from, note=args.note, progress=report,
                 hold_mdp=not args.no_mdp_hold, point_settle_s=args.point_settle,
                 setup_once=not args.setup_every_point, cache_reads=args.cache_reads,

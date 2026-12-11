@@ -1333,6 +1333,39 @@ def _empty(n_rows: int, n_cols: int) -> dict[str, np.ndarray]:
                 peak_counts=np.full((n_rows, n_cols), np.nan))
 
 
+#: Free disk the scan needs, as a multiple of the uncompressed cube: the
+#: working store and the packaged archive exist side by side until packaging
+#: ends. Both are compressed in practice (a 0.84 GB cube made a 0.34 GB
+#: archive on 2026-12-10), so 2x is a ceiling, not an estimate.
+DISK_SPACE_FACTOR = 2.0
+
+
+def _check_disk_space(run_files: Any, cube_bytes: int) -> None:
+    """Refuse, after the first pattern, a scan the disk could not hold.
+
+    Raising the size limit (``--max-gb``, 2026-12-11) moves the guard from a
+    fixed number to the disk itself: a full disk mid-scan would end the run
+    without its archive. Skipped when the run has no directory of its own
+    (a caller-supplied sink archives elsewhere).
+    """
+    import shutil
+
+    directory = getattr(run_files, "directory", None)
+    if directory is None:
+        return
+    path = Path(directory)
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    free = shutil.disk_usage(path).free
+    need = DISK_SPACE_FACTOR * cube_bytes
+    if free < need:
+        raise ValueError(
+            f"the disk holding {directory} has {free / 1e9:.1f} GB free; this scan needs up "
+            f"to {need / 1e9:.1f} GB ({DISK_SPACE_FACTOR:g}x its {cube_bytes / 1e9:.2f} GB "
+            "cube, for the working store and the archive). Free space, bin the camera, or "
+            "scan fewer points.")
+
+
 def _start(microscope, run_files, run, rows_px, cols_px, points, survey, a) -> _Cube:
     """A fresh scan: first pattern, size check, the cube, that pattern stored."""
     shape = np.asarray(survey.image).shape
@@ -1351,7 +1384,8 @@ def _start(microscope, run_files, run, rows_px, cols_px, points, survey, a) -> _
         raise ValueError(
             f"this scan would store {cube_bytes / 1e9:.2f} GB ({n_rows}x{n_cols} patterns of "
             f"{frame0.shape} {frame0.dtype}); the limit is {a['max_bytes'] / 1e9:.2f} GB. "
-            "Bin or crop the camera, or scan fewer points.")
+            "Bin or crop the camera, scan fewer points, or raise the limit (--max-gb).")
+    _check_disk_space(run_files, cube_bytes)
     _check_saturation(frame0, a["max_saturated_fraction"], 0)
     disc = measure_disc(frame0)
 
