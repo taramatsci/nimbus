@@ -165,7 +165,7 @@ were run with the operator at the console:
 | Beam Align 1 (shift), Beam Align 2 (tilt) | `Def3.SetCLA1`, `SetCLA2` | shared between MAG and ALIGN |
 | CL stigmator, PLA | `Def3.SetCLs`, `SetPLA` | stored per function mode |
 | CL1, CL2, CL3, CM | `Lens3.SetFLCAbs(id, value)` | puts the lens under free control, as typing in the FLC dialogue does |
-| OLf (rock only) | `Lens3.SetFLCAbs(7, value)` | within 0x300 of its session-start value, then released |
+| OLf (ALIGN only: rock, condense, return) | `Lens3.SetFLCAbs(7, value)` | never above the operator's maximum OLf; always returned to its session-start value |
 | release a lens | `Lens3.SetFLCSw(id, 0)` | the FLC dialogue's Reset: the lens returns to its preset |
 
 - **Every one of these returns `None`.** The server reads each value back and
@@ -180,13 +180,18 @@ were run with the operator at the console:
   lenses are released from FLC, deflectors written back, in every function
   mode the run entered, and the result compared with the starting state. An
   incomplete restore warns, and says what to reset by hand.
-- **OLf is written only to rock focus** for the tilt check (SOP 6.2),
-  approved 2026-11-09: through FLC (`SetFLCAbs(7, …)`, as the operator did by
-  hand), within `OLF_ROCK_WINDOW` (0x300 counts) of its value at the start of
-  the session, and always released afterwards, which returns it to its
-  non-FLC value. Never to focus: the probe is focused with CL3 in this mode,
-  and chasing it with OLf dragged the objective off its reference on
-  2026-11-05.
+- **OLf is borrowed only in ALIGN** (per-CM loop, operator's procedure of
+  2026-12-11): rocked for the symmetry and aperture checks, held where the
+  operator condensed the spot for the tilt and centring, and always returned to
+  its value at the start of the session — released from FLC if it started off
+  FLC, written back otherwise. Through FLC (`SetFLCAbs(7, …)`). **No fixed
+  window** (the earlier 0x300 window and 0x2000 ceiling were removed,
+  2026-12-12): the operator gives the maximum OLf value at the start of every
+  run and `OpticsSession` refuses any write above it; a camera rock that would
+  pass it is handed to the operator. Never to focus: the image is focused with
+  CL3 in MAG, and chasing focus with OLf dragged the objective off its
+  reference on 2026-11-05. Unverified on the column: whether the panel's OLf
+  knob acts while OLf is under FLC (the simulator assumes not).
 - **Never written:** OLc, and the direct `Lens3.SetOLf`/`SetOLc`; probe size (it overwrites CL1/CL2); `Def3.SetScan1/2` and
   `SetStemIS` (they read identical to CLA1/2 even while scanning, so what
   writing them does is unknown); `SetSpotA` (never perturbed);

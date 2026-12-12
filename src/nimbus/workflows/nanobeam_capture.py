@@ -1,7 +1,7 @@
 """Align the quasi-parallel probe, then capture point-by-point 4D-STEM with it.
 
-The two halves already exist: ``nanobeam_procedure.AlignmentEngine`` (SOP
-6.2-6.6) and ``pointwise_4dstem.run_pointwise_4dstem`` (the capture). This
+The two halves already exist: ``nanobeam_procedure.AlignmentEngine`` running
+the per-CM loop (SOP section 3, 2026-12-11) and ``pointwise_4dstem.run_pointwise_4dstem`` (the capture). This
 joins them with the three things the join itself needs:
 
 1. **No alignment, no scan.** The scan runs only if the alignment completed;
@@ -33,7 +33,7 @@ from typing import Any, Callable
 
 from ..experiments.pointwise_4dstem import Pointwise4DResult, run_pointwise_4dstem
 from .decision_records import DecisionLog, DecisionRecord
-from .nanobeam_procedure import AlignmentEngine, EngineResult, StepSpec, nanobeam_procedure
+from .nanobeam_procedure import AlignmentEngine, EngineResult, StepSpec, per_cm_procedure
 
 DECISIONS_FILE = "alignment_decisions.jsonl"
 
@@ -63,7 +63,7 @@ def align_and_scan(
     """
     log = log if log is not None else DecisionLog()
     alignment = AlignmentEngine(microscope, ask=ask, camera=camera, log=log).run(
-        procedure if procedure is not None else nanobeam_procedure())
+        procedure if procedure is not None else per_cm_procedure())
     if not alignment.completed:
         return AlignAndScanResult(alignment, None, stopped=f"alignment did not complete: "
                                   f"{alignment.reason}")
@@ -88,7 +88,7 @@ def align_and_scan(
     if reply != "scan":
         return AlignAndScanResult(alignment, None, stopped="operator did not start the scan")
 
-    # The capture is taken in STEM MAG: the mode the condenser was copied into.
+    # The capture is taken in STEM MAG, where the per-CM loop ends.
     select = getattr(microscope, "select_function_mode", None)
     if callable(select):
         select("MAG")

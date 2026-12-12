@@ -52,24 +52,22 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-#: How far OLf may move from where it was when the session started, in DAC
-#: counts. **OLf is written only to rock focus** for the tilt check (SOP 6.2,
-#: approved 2026-11-09): "a few hundred counts around the reference", as done
-#: by hand. Never to focus -- in quasi-parallel mode the probe is focused with
-#: CL3, and chasing it with OLf dragged the objective off its reference on
-#: 2026-11-05. Note: the hand rock that day went dot 0x6C5E -> disc 0x7C56,
-#: about 0xFF8. This is only the default: 0x300 was too small to see the
-#: beam's shadow on the column (2026-12-04), so the operator sets the rock
-#: per run (``OpticsSession.set_olf_rock``, up to ``MAX_OLF_ROCK``).
-OLF_ROCK_WINDOW = 0x0300
+#: How far OLf is rocked either side of its reference when no one says, in DAC
+#: counts. Only a library default (the simulator's halo is tuned to it): the
+#: nanobeam session asks the operator and offers :data:`OPERATOR_OLF_ROCK`.
+#: The operator changes it per run (``OpticsSession.set_olf_rock``).
+#:
+#: **There is no fixed limit on OLf** (user decision 2026-12-11). The relative
+#: window (0x300) and its ceiling (0x2000) are gone: in the per-CM loop OLf is
+#: rocked in 0x1000 steps and taken to the smallest spot, which is further
+#: than either allowed. Instead the **operator supplies the maximum OLf
+#: value** (``olf_max``, an absolute DAC value); no OLf write above it is made.
+#: OLf is still never used to *focus*: focus is CL3's job, in MAG on the HAADF
+#: image. OLf is only borrowed in ALIGN and always goes back to its reference.
+DEFAULT_OLF_ROCK = 0x0300
 
-#: The largest OLf rock the operator may set (``OpticsSession.set_olf_rock``).
-#: The default above was too small to see the beam's shadow on the F200
-#: (2026-12-04), so the operator chooses it per run. The ceiling was the
-#: hand rock of 2026-11-05 (dot 0x6C5E -> disc 0x7C56, ~0xFF8), rounded up to
-#: 0x1000; doubled 2026-12-08, when the aperture check at 0x1000 caught the
-#: spot moving but the operator wanted a wider rock to see how far.
-MAX_OLF_ROCK = 0x2000
+#: The rock the operator uses: "mostly in 0x1000 steps" (per-CM loop, 2026-12-11).
+OPERATOR_OLF_ROCK = 0x1000
 
 #: Wait after a function-mode switch, seconds, before the session goes on.
 #: Measured on the F200 (STEM ALIGN <-> MAG, 2026-11-16): the call returns in
@@ -97,9 +95,8 @@ STEP_CAPS: dict[str, int] = {
     "BA2": 0x0200,
     "CL_STIG": 0x0100,
     "PLA": 0x0050,
-    # One write may cover the whole rock window: rocking is a jump to a
-    # defocus and straight back, not a ramp.
-    "OLf": OLF_ROCK_WINDOW,
+    # OLf has no step cap: a rock, or a condense to the smallest spot, is one
+    # jump. It is bounded only by the operator's maximum OLf value.
 }
 
 #: Deflectors shared between function modes (measured 2026-11-05 and -09).
@@ -177,7 +174,7 @@ class OpticsSession:
     """
 
     def __init__(self, microscope: Any, step_caps: dict[str, int] | None = None,
-                 olf_rock: int | None = None):
+                 olf_rock: int | None = None, olf_max: int | None = None):
         for method in ("get_optics_state", "set_deflector", "set_lens_flc", "release_lens_flc"):
             if not callable(getattr(microscope, method, None)):
                 raise TypeError(
@@ -186,10 +183,16 @@ class OpticsSession:
                 )
         self.microscope = microscope
         self.step_caps = dict(STEP_CAPS if step_caps is None else step_caps)
-        #: How far OLf is rocked either side of its reference, and so the
-        #: furthest it may move from it. Changed with :meth:`set_olf_rock`.
-        self.olf_rock = OLF_ROCK_WINDOW
-        self.set_olf_rock(OLF_ROCK_WINDOW if olf_rock is None else olf_rock)
+        #: How far OLf is rocked either side of its reference. Changed with
+        #: :meth:`set_olf_rock`.
+        self.olf_rock = DEFAULT_OLF_ROCK
+        self.set_olf_rock(DEFAULT_OLF_ROCK if olf_rock is None else olf_rock)
+        #: The largest OLf value any write may set (the operator's), or None:
+        #: no limit, for a library caller that writes no OLf. The nanobeam
+        #: session always asks the operator for it.
+        self.olf_max = None if olf_max is None else int(olf_max)
+        if self.olf_max is not None and not 0 < self.olf_max <= _DAC_MAX:
+            raise ValueError(f"maximum OLf {self.olf_max:#x} is outside 0x1..{_DAC_MAX:#x}")
         self.events: list[dict[str, Any]] = []
         self.restore_report: RestoreReport | None = None
         self._initial: dict | None = None
@@ -284,6 +287,9 @@ class OpticsSession:
     def move_lens(self, name: str, target: int, why: str = "") -> dict | None:
         """Take a lens to ``target`` in writes no larger than its step cap."""
         self._require_entered()
+        if name == "OLf":
+            # No step cap on OLf: one write, bounded by the maximum OLf.
+            return self.set_lens(name, int(target), why=why)
         reply = None
         current = self.state()["lenses"][name]["value"]
         cap = self.step_caps[name]
@@ -355,10 +361,9 @@ class OpticsSession:
         self._require_entered()
         current = self.state()["lenses"][name]["value"]
         if name == "OLf":
-            # Before the step cap: for OLf the right answer is "focus with
-            # CL3", not "make it in smaller writes".
-            self._check_olf_window(value)
-        self._check_step(name, current, value)
+            self._check_olf_max(value)
+        else:
+            self._check_step(name, current, value)
         reply = self.microscope.set_lens_flc(name, int(value))
         self._record("set_lens_flc", name, why, reply)
         return reply
@@ -368,27 +373,69 @@ class OpticsSession:
         current = self.state()["lenses"][name]["value"]
         return self.set_lens(name, current + int(delta), why=why)
 
-    def _check_olf_window(self, value: int) -> None:
-        reference = self._initial["lenses"]["OLf"]["value"]
-        if abs(int(value) - reference) > self.olf_rock:
+    def _check_olf_max(self, value: int) -> None:
+        if not 0 <= int(value) <= _DAC_MAX:
+            raise OpticsStepError(f"OLf {int(value):#x} is outside the DAC range; not written.")
+        if self.olf_max is not None and int(value) > self.olf_max:
             raise OpticsStepError(
-                f"OLf {int(value):#06x} is {abs(int(value) - reference):#06x} from its "
-                f"reference {reference:#06x}; OLf may only be rocked within "
-                f"{self.olf_rock:#06x}. Focus with CL3."
+                f"OLf {int(value):#06x} is above the maximum OLf {self.olf_max:#06x} the "
+                "operator set; not written."
             )
 
     def set_olf_rock(self, counts: int) -> None:
         """Rock OLf by ``counts`` either side of its reference from now on.
 
-        The rock is also the window OLf may move in and its largest single
-        write (a rock is a jump to the defocus and straight back). Refused
-        outside 1 .. :data:`MAX_OLF_ROCK`.
+        Any positive rock is accepted: the bound is the maximum OLf value,
+        checked on every write.
         """
         counts = int(counts)
-        if not 0 < counts <= MAX_OLF_ROCK:
-            raise ValueError(f"OLf rock {counts:#x} is outside 1 .. {MAX_OLF_ROCK:#x} counts")
+        if counts <= 0:
+            raise ValueError(f"OLf rock {counts:#x} must be positive")
         self.olf_rock = counts
-        self.step_caps["OLf"] = counts
+
+    @property
+    def olf_start(self) -> dict:
+        """OLf as the session found it: ``{"value": ..., "flc": ...}``."""
+        self._require_entered()
+        return dict(self._initial["lenses"]["OLf"])
+
+    @property
+    def olf_reference(self) -> int:
+        """OLf as the session found it: the value every rock and condense returns to."""
+        self._require_entered()
+        return int(self._initial["lenses"]["OLf"]["value"])
+
+    def hold_olf(self, value: int, why: str = "") -> dict:
+        """Set OLf and leave it there (per-CM loop 3.7: condensed to the smallest spot).
+
+        Unlike :meth:`olf_rocked`, nothing puts it back by itself:
+        :meth:`return_olf` does (3.9, 3.12), and so does the session's restore.
+        """
+        return self.set_lens("OLf", int(value), why=why or "hold OLf")
+
+    def return_olf(self, why: str = "") -> dict | None:
+        """OLf back to its reference (per-CM loop 3.9, 3.12), read back.
+
+        A lens that started off FLC is released (back to the panel value). If
+        the panel value itself has moved -- the operator rocked or condensed
+        with the knob -- the reference is written under FLC instead. A lens
+        that started under FLC is written back to its starting value. Returns
+        the last reply, or None when OLf was already at the reference.
+        """
+        self._require_entered()
+        start = self._initial["lenses"]["OLf"]
+        reference = int(start["value"])
+        now = self.state()["lenses"]["OLf"]
+        if now == start:
+            return None
+        why = why or "OLf back to its reference"
+        reply = None
+        if not start["flc"] and now["flc"]:
+            reply = self.release_lens("OLf", why=why)
+            now = self.state()["lenses"]["OLf"]
+        if int(now["value"]) != reference or (start["flc"] and not now["flc"]):
+            reply = self.set_lens("OLf", reference, why=why)
+        return reply
 
     @contextmanager
     def olf_rocked(self, delta: int, why: str = ""):
@@ -402,16 +449,12 @@ class OpticsSession:
         lens to its preset, not to the reference.
         """
         self._require_entered()
-        start = self._initial["lenses"]["OLf"]
-        reference = start["value"]
+        reference = self.olf_reference
         self.set_lens("OLf", reference + int(delta), why=why or f"rock OLf {int(delta):+#x}")
         try:
             yield
         finally:
-            if start["flc"]:
-                self.set_lens("OLf", reference, why="end of OLf rock")
-            else:
-                self.release_lens("OLf", why="end of OLf rock")
+            self.return_olf(why="end of OLf rock")
 
     def release_lens(self, name: str, why: str = "") -> dict:
         """Release from FLC: the lens returns to its preset (no step cap applies)."""

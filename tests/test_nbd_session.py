@@ -19,12 +19,38 @@ def _no_catalog(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def _operator(answers=None):
-    """Answers by keyword: run every step, agree to everything, take defaults."""
+def _operator(answers=None, scope=None):
+    """Answers by keyword: run every step, agree to everything, take defaults.
+
+    With ``scope``, also works the knobs of the per-CM loop: CL3 to the
+    simulator's focus when asked to focus the HAADF image, BA1 most of the way
+    back after the CM step, OLf condensed to the side where the simulator
+    shows its halo, and turned back.
+    """
     asked = []
+    knob = {}
 
     def ask(prompt):
         asked.append(prompt)
+        if scope is not None:
+            olf = scope.get_optics_state()["lenses"]["OLf"]["value"]
+            knob.setdefault("reference", olf)
+            if "Focus the HAADF image" in prompt:
+                # CL3 to the simulator's focus for this CM (FLC is global).
+                cm = scope.get_optics_state()["lenses"]["CM"]["value"]
+                scope.set_flc_for_test("CL3", int(round(scope.beam_model.cl3_focus(cm))))
+            if "Move to a nearby vacuum region" in prompt:
+                # The simulated beam walks ~110 px per 0x2000 of CM: an operator
+                # would see it at the screen edge and bring it most of the way
+                # back with BA1, leaving the camera the rest.
+                state = scope.get_optics_state()
+                x, y = scope.beam_model.centring_ba1(state)
+                bx, by = state["deflectors"]["BA1"]
+                scope.set_deflector("BA1", int(bx + 0.7 * (x - bx)), int(by + 0.7 * (y - by)))
+            if "Condense the beam with OLf" in prompt:
+                scope.set_lens_for_test("OLf", knob["reference"] + 0x100)
+            if "turn the OLf knob back" in prompt:
+                scope.set_lens_for_test("OLf", knob["reference"])
         for key, reply in (answers or {}).items():
             if key in prompt:
                 return reply
@@ -40,8 +66,10 @@ def _operator(answers=None):
             return "y"
         if "Sample id" in prompt:
             return "fkf-au-20261111-01"
-        if "Target CM" in prompt:
-            return "1000"
+        if "Final CM" in prompt:
+            return "2000"
+        if "Maximum OLf" in prompt:
+            return "0x9017"
         return ""  # take the default
     return ask, asked
 
@@ -55,7 +83,7 @@ def _scope():
 
 def test_a_full_rehearsal_answers_every_step(tmp_path):
     scope = _scope()
-    ask, _ = _operator()
+    ask, _ = _operator(scope=scope)
     session = run_session(scope, ask=ask, out=tmp_path)
     results = json.loads((tmp_path / "session.json").read_text())
     assert [k for k in results] == [s[0] for s in STEPS]
@@ -228,7 +256,7 @@ def test_the_realign_plan_records_normal_stem_aligns_and_returns_to_it(tmp_path)
     scope = _scope()                       # normal STEM, as after a restart
     out = tmp_path / "realign"
     ask, asked = _operator({"Keep the centred position": "n", "Probe exposure": "0.02",
-                            "Target CM": "2000"})
+                            "Final CM": "2000"})
     run_session(scope, ask=ask, out=out, steps=REALIGN_STEPS, options={})
     results = json.loads((out / "session.json").read_text())
 
@@ -375,14 +403,18 @@ def test_s12_hands_the_centroid_steps_to_the_camera_and_keeps_focus_by_hand(tmp_
     from nimbus.tools.nbd_session import Session, s12_manual_alignment
 
     scope = _scope()
-    ask, asked = _operator({"Target CM": "1000", "Probe exposure": "0.02",
-                            "Disc exposure": "0.2"})
+    ask, asked = _operator({"Probe exposure": "0.02"}, scope=scope)
     entry = s12_manual_alignment(Session(scope, ask, tmp_path))
     assert entry["completed"], entry["reason"]
+    assert entry["procedure"] == "per_cm_loop_2026-12-11"
+    assert entry["final_cm"] == "0x2000" and entry["olf_max"] == "0x9017"
     assert entry["camera_for"] == ["aperture", "centre", "tilt"]
     assert entry["supervise"] == "move"
-    assert {"centre_dot", "tilt", "aperture_check", "centre_disc"} <= set(entry["judged_by_camera"])
-    assert {"cm_1000_focus", "cm_1000_condense", "focus_small_ca"} <= set(entry["judged_by_operator"])
+    assert {"cm_2000_tilt", "cm_2000_centre", "cm_2000_aperture_check",
+            "cm_2000_pla"} <= set(entry["judged_by_camera"])
+    assert {"cm_2000_haadf_focus", "cm_2000_olf_condense", "cm_2000_stig",
+            "cm_2000_haadf_touch_up"} <= set(entry["judged_by_operator"])
+    assert any("Maximum OLf value" in p and "OLf reads 0x8017" in p for p in asked)
     assert any("Apply?" in p for p in asked)
     assert (tmp_path / entry["decisions"]).exists()
 
@@ -448,9 +480,10 @@ def test_n04_stops_when_the_spot_size_never_comes_back(tmp_path):
 def test_s12_asks_the_move_limits_and_records_them(tmp_path):
     from nimbus.tools.nbd_session import Session, s12_manual_alignment
 
-    ask, asked = _operator({"Target CM": "1000", "Probe exposure": "0.02",
-                            "Disc exposure": "0.2", "Largest single BA2 move": "0x200"})
-    entry = s12_manual_alignment(Session(_scope(), ask, tmp_path))
+    scope = _scope()
+    ask, asked = _operator({"Probe exposure": "0.02", "Largest single BA2 move": "0x200"},
+                           scope=scope)
+    entry = s12_manual_alignment(Session(scope, ask, tmp_path))
     assert entry["completed"], entry["reason"]
     assert any("Largest single BA1 move" in p for p in asked)
     assert any("Largest single PLA move" in p for p in asked)
@@ -461,25 +494,45 @@ def test_s12_asks_the_move_limits_and_records_them(tmp_path):
 def test_s12_asks_the_olf_rock_and_records_it(tmp_path):
     from nimbus.tools.nbd_session import Session, s12_manual_alignment
 
-    ask, asked = _operator({"Target CM": "1000", "Probe exposure": "0.02",
-                            "Disc exposure": "0.2", "OLf rock for the tilt": "0x400"})
-    entry = s12_manual_alignment(Session(_scope(), ask, tmp_path))
+    scope = _scope()
+    ask, asked = _operator({"Probe exposure": "0.02", "OLf rock for the aperture": "0x400"},
+                           scope=scope)
+    entry = s12_manual_alignment(Session(scope, ask, tmp_path))
     assert entry["completed"], entry["reason"]
-    assert any("OLf rock for the tilt and aperture checks" in p for p in asked)
+    rock = next(p for p in asked if "OLf rock for the aperture check" in p)
+    assert "[0x1000]" in rock                    # the operator's step is the default
     assert entry["olf_rock"] == "0x400"
+
+
+def test_s12_refuses_a_maximum_olf_not_above_the_current_value(tmp_path):
+    from nimbus.tools.nbd_session import Session, s12_manual_alignment
+
+    scope = _scope()
+    maxima = iter(["8000", "zz", "9017"])
+    ask, asked = _operator({"Maximum OLf": None, "Judge which steps": "none"}, scope=scope)
+
+    def operator(prompt):
+        if "Maximum OLf" in prompt:
+            asked.append(prompt)
+            return next(maxima)
+        return ask(prompt)
+
+    entry = s12_manual_alignment(Session(scope, operator, tmp_path))
+    assert entry["completed"], entry["reason"]
+    assert entry["olf_max"] == "0x9017"
+    assert sum("Maximum OLf value" in p for p in asked) == 3
 
 
 def test_s12_opens_the_cla_itself_and_inserts_the_small_one_by_the_hole_given(tmp_path):
     from nimbus.tools.nbd_session import Session, s12_manual_alignment
 
     scope = _scope()
-    ask, asked = _operator({"Target CM": "1000", "Probe exposure": "0.02",
-                            "Disc exposure": "0.2", "which CLA hole": "3"})
+    ask, asked = _operator({"Probe exposure": "0.02", "CLA hole is the small": "3"}, scope=scope)
     entry = s12_manual_alignment(Session(scope, ask, tmp_path))
     assert entry["completed"], entry["reason"]
     assert entry["small_cla_hole"] == 3
     assert not any("Remove the condenser aperture" in p for p in asked)
-    assert scope.aperture_holes["CLA"] == 3      # out at 6.3, the small one in at 6.6
+    assert scope.aperture_holes["CLA"] == 3      # out at 3.5, the small one back in at 3.10
 
 
 def test_a_failed_alignment_still_writes_its_decisions_and_a_redo_does_not_overwrite(tmp_path):
@@ -497,7 +550,7 @@ def test_a_failed_alignment_still_writes_its_decisions_and_a_redo_does_not_overw
         return real(exposure_s)
 
     scope.acquire_beam_image = fails_on_the_fifth
-    ask, _ = _operator({"Target CM": "1000", "Probe exposure": "0.02", "Disc exposure": "0.2"})
+    ask, _ = _operator({"Probe exposure": "0.02"}, scope=scope)
     with pytest.raises(KeyboardInterrupt):
         s12_manual_alignment(Session(scope, ask, tmp_path))
     first = tmp_path / "alignment_decisions.jsonl"
@@ -521,7 +574,7 @@ def test_a_failed_s12_names_its_decision_file_in_the_session(tmp_path):
         raise RuntimeError("EOS3 refused the write")
 
     scope.set_deflector = broken
-    ask, _ = _operator({"Target CM": "1000", "Probe exposure": "0.02", "Disc exposure": "0.2"})
+    ask, _ = _operator({"Probe exposure": "0.02"}, scope=scope)
     with pytest.raises(RuntimeError) as err:
         s12_manual_alignment(Session(scope, ask, tmp_path))
     assert err.value.nbd_saved == {"decisions": "alignment_decisions.jsonl"}

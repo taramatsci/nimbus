@@ -15,7 +15,7 @@ import pytest
 from nimbus.microscopes.capabilities import OpticsControl
 from nimbus.microscopes.mock import MockMicroscope
 from nimbus.workflows.optics_session import (
-    OLF_ROCK_WINDOW,
+    DEFAULT_OLF_ROCK,
     STEP_CAPS,
     OpticsSession,
     OpticsStepError,
@@ -183,22 +183,57 @@ def test_olf_rocks_within_the_window_and_is_put_back():
     assert optics.restore_report.complete
 
 
-def test_olf_beyond_the_window_is_refused_before_it_is_written():
+def test_olf_above_the_operators_maximum_is_refused_before_it_is_written():
+    """No fixed window (2026-12-11): the bound is the maximum OLf the operator gives."""
     scope = _scope("Alignment")
-    with OpticsSession(scope) as optics:
-        with pytest.raises(OpticsStepError, match="Focus with CL3"):
-            with optics.olf_rocked(OLF_ROCK_WINDOW + 0x10):
+    with OpticsSession(scope, olf_max=0x8017 + 0x1000) as optics:
+        with optics.olf_rocked(+0x1000):          # exactly at the maximum: allowed
+            assert scope.get_optics_state()["lenses"]["OLf"]["value"] == 0x9017
+        scope.calls.clear()
+        with pytest.raises(OpticsStepError, match="above the maximum OLf"):
+            with optics.olf_rocked(+0x1001):
                 pass
     assert not any(c[0] == "set_lens_flc" and c[1]["name"] == "OLf" for c in scope.calls)
 
 
-def test_olf_cannot_walk_off_in_small_steps():
-    """The window is around the session's starting value, not the last write."""
+def test_olf_has_no_fixed_window_or_step_cap():
+    """The old 0x300 window and 0x2000 ceiling are gone: 0x300 is only the default rock."""
+    assert "OLf" not in STEP_CAPS
     scope = _scope("Alignment")
     with OpticsSession(scope) as optics:
-        optics.nudge_lens("OLf", 0x200)
-        with pytest.raises(OpticsStepError, match="only be rocked"):
-            optics.nudge_lens("OLf", 0x200)
+        assert optics.olf_rock == DEFAULT_OLF_ROCK and optics.olf_max is None
+        optics.set_olf_rock(0x3000)                  # past the old ceiling
+        with optics.olf_rocked(-0x3000):
+            assert scope.get_optics_state()["lenses"]["OLf"]["value"] == 0x8017 - 0x3000
+        with pytest.raises(ValueError):
+            optics.set_olf_rock(0)
+
+
+def test_olf_held_condensed_stays_until_it_is_returned():
+    """Per-CM loop 3.7-3.9: condensed with OLf, held across BA2/BA1, then back."""
+    scope = _scope("Alignment")
+    with OpticsSession(scope, olf_max=0x9000) as optics:
+        assert optics.olf_reference == 0x8017
+        optics.hold_olf(0x8817, why="condense")
+        optics.nudge_deflector("BA1", dx=0x10)       # other work: OLf stays held
+        assert scope.get_optics_state()["lenses"]["OLf"] == {"value": 0x8817, "flc": True}
+        optics.return_olf()
+        assert scope.get_optics_state()["lenses"]["OLf"] == {"value": 0x8017, "flc": False}
+        assert optics.return_olf() is None           # already there: nothing written
+        with pytest.raises(OpticsStepError, match="above the maximum"):
+            optics.hold_olf(0x9001)
+
+
+def test_olf_moved_on_the_panel_is_returned_by_writing_the_reference():
+    """The operator condensed with the knob (off FLC): a release would keep their value."""
+    scope = _scope("Alignment")
+    # On restore the release goes back to the panel, which nimbus cannot turn:
+    # the operator's knob value. The restore says so.
+    with pytest.warns(RuntimeWarning, match="lens:OLf"):
+        with OpticsSession(scope) as optics:
+            scope.set_lens_for_test("OLf", 0x8A00)
+            optics.return_olf()
+            assert scope.get_optics_state()["lenses"]["OLf"] == {"value": 0x8017, "flc": True}
 
 
 def test_olf_is_put_back_even_when_the_observation_fails():

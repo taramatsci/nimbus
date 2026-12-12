@@ -791,7 +791,7 @@ def _tilt_free():
 
 
 def test_the_engine_rocks_olf_by_the_rock_it_is_given():
-    from nimbus.workflows.optics_session import OLF_ROCK_WINDOW
+    from nimbus.workflows.optics_session import DEFAULT_OLF_ROCK
 
     scope = _misaligned()
     offsets = _olf_offsets(scope)
@@ -799,28 +799,22 @@ def test_the_engine_rocks_olf_by_the_rock_it_is_given():
     result = AlignmentEngine(scope, ask=_operator(scope, []), camera=_camera(scope),
                              olf_rock=0x480).run(procedure)
     assert result.completed, result.reason
-    assert max(abs(o) for o in offsets) == 0x480 > OLF_ROCK_WINDOW
+    assert max(abs(o) for o in offsets) == 0x480 > DEFAULT_OLF_ROCK
     start = next(r for r in result.log.records if r.decision == "run started")
     assert start.reasoning["olf_rock"] == 0x480
 
 
-def test_the_session_refuses_a_rock_past_the_ceiling_and_keeps_olf_inside_its_rock():
-    from nimbus.workflows.optics_session import (MAX_OLF_ROCK, OpticsSession,
-                                                 OpticsStepError)
+def test_the_operators_maximum_olf_bounds_the_rock_not_a_fixed_ceiling():
+    """2026-12-11: no fixed OLf limit; the operator gives the maximum OLf value."""
+    from nimbus.workflows.optics_session import OpticsSession, OpticsStepError
 
     scope = _misaligned()
-    with pytest.raises(ValueError):
-        OpticsSession(scope, olf_rock=MAX_OLF_ROCK + 1)
-    with OpticsSession(scope, olf_rock=0x400) as optics:
-        assert optics.step_caps["OLf"] == 0x400
-        reference = optics.state()["lenses"]["OLf"]["value"]
-        with optics.olf_rocked(+0x400):
+    reference = scope.get_optics_state()["lenses"]["OLf"]["value"]
+    with OpticsSession(scope, olf_rock=0x3000, olf_max=reference + 0x3000) as optics:
+        with optics.olf_rocked(+0x3000):            # past the old 0x2000 ceiling
             pass
-        with pytest.raises(OpticsStepError):
-            optics.set_lens("OLf", reference + 0x401)
-        optics.set_olf_rock(0x800)
-        with optics.olf_rocked(-0x800):
-            pass
+        with pytest.raises(OpticsStepError, match="above the maximum OLf"):
+            optics.set_lens("OLf", reference + 0x3001)
 
 
 def test_rock_at_the_go_prompt_sets_it_before_the_step_measures():
@@ -829,12 +823,15 @@ def test_rock_at_the_go_prompt_sets_it_before_the_step_measures():
     prompts = []
     gos = iter(["rock 0x2001", "rock 0x400", "go"])
     procedure = [StepSpec("tilt", "6.2", "tilt", "Alignment")]
+    olf_max = scope.get_optics_state()["lenses"]["OLf"]["value"] + 0x2000
     result = AlignmentEngine(scope, ask=_supervisor(scope, prompts, go=lambda p: next(gos)),
-                             camera=_camera(scope), supervise="step").run(procedure)
+                             camera=_camera(scope), supervise="step",
+                             olf_max=olf_max).run(procedure)
     assert result.completed, result.reason
     go_prompts = [p for p in prompts if "Type 'go'" in p]
     assert "OLf 0 and ±0x300" in go_prompts[0] and "rock <counts>" in go_prompts[0]
-    assert "not an OLf rock" in go_prompts[1]            # 0x2001 is past the ceiling
+    assert "above the maximum OLf" in go_prompts[1]      # 0x2001 is past the operator's max
+    assert f"OLf at most {olf_max:#06x}" in go_prompts[0]
     assert "OLf 0 and ±0x400" in go_prompts[2]
     assert max(abs(o) for o in offsets) == 0x400
     changed = [r for r in result.log.records if r.decision == "OLf rock changed"]
@@ -986,3 +983,181 @@ def test_a_haadf_nimbus_cannot_retract_goes_to_the_operator():
         left = next(r for r in result.log.records if r.decision == "HAADF left to the operator")
         assert left.reasoning["why"].startswith(why)
         assert ("nimbus could not" in asked) == ("failed" in why)
+
+
+# --- the per-CM loop (operator procedure, 2026-12-11) --------------------------------------
+
+from nimbus.microscopes.mock import DetectorMockMicroscope  # noqa: E402
+from nimbus.workflows.nanobeam_procedure import per_cm_procedure  # noqa: E402
+
+
+def test_the_per_cm_loop_runs_at_cm_2000_to_8000_in_the_sop_order():
+    steps = per_cm_procedure()
+    names = [s.name for s in steps]
+    assert names[0] == "start_state"
+    raises = [s for s in steps if s.kind == "set_lens"]
+    assert [s.params for s in raises] == [{"lens": "CM", "value": cm}
+                                          for cm in (0x2000, 0x4000, 0x6000, 0x8000)]
+    block = [s for s in steps if s.name.startswith("cm_2000_")]
+    assert [s.sop for s in block] == ["3.1", "3.2", "3.3", "3.5", "3.5", "3.6", "3.7", "3.8",
+                                      "3.8", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13",
+                                      "3.14", "3.14", "3.14"]
+    # CL3 is focused in MAG only; ALIGN gets OLf, BA2, BA1, CA, PLA.
+    assert all(s.mode == "MAG" for s in steps if s.kind == "haadf_focus")
+    assert all(s.mode == "Alignment" for s in steps
+               if s.kind in ("olf_condense", "tilt", "olf_back", "aperture"))
+    # The tilt is judged on the OLf-condensed beam, not by rocking.
+    assert all(s.params == {"rock": 0} for s in steps if s.kind == "tilt")
+    assert names.index("cm_2000_olf_condense") < names.index("cm_2000_tilt") \
+        < names.index("cm_2000_centre") < names.index("cm_2000_olf_back") \
+        < names.index("cm_2000_ca_in") < names.index("cm_2000_aperture_check")
+
+
+def test_the_per_cm_loop_ends_at_the_final_cm_and_checks_its_arguments():
+    names = [s.name for s in per_cm_procedure(final_cm=0x5000)]
+    assert [n for n in names if n.endswith("_raise")] == ["cm_2000_raise", "cm_4000_raise",
+                                                         "cm_5000_raise"]
+    with pytest.raises(ValueError):
+        per_cm_procedure(final_cm=0x1000)
+    with pytest.raises(ValueError):
+        per_cm_procedure(cm_step=0)
+
+
+def _loop_scope():
+    """MAG on the specimen after the CM 0 STEM alignment: small CA (hole 2) and HAADF in."""
+    scope = DetectorMockMicroscope(haadf_inserted=True)
+    scope.select_function_mode("MAG")
+    return _with_apertures(scope)
+
+
+def _loop_operator(scope, prompts, condense_to=0x8817, back="done"):
+    """Says 'done'; condenses with the OLf knob (off FLC) and turns it back when asked."""
+    reference = scope.get_optics_state()["lenses"]["OLf"]["value"]
+
+    def ask(prompt):
+        prompts.append(prompt)
+        if "Condense the beam with OLf" in prompt:
+            scope.set_lens_for_test("OLf", condense_to)
+        if "turn the OLf knob back" in prompt:
+            if back == "done":
+                scope.set_lens_for_test("OLf", reference)
+            return back
+        return "done"
+    return ask
+
+
+def test_the_per_cm_loop_by_hand_completes_with_olf_back_and_no_cl3_written():
+    scope = _loop_scope()
+    reference = scope.get_optics_state()["lenses"]["OLf"]["value"]
+    prompts = []
+    result = AlignmentEngine(scope, ask=_loop_operator(scope, prompts), camera=None,
+                             small_cla_hole=2, olf_max=reference + 0x1000).run(
+        per_cm_procedure(final_cm=0x4000))
+    assert result.completed, result.reason
+    state = scope.get_optics_state()
+    assert state["lenses"]["CM"] == {"value": 0x4000, "flc": True}
+    assert state["lenses"]["OLf"]["value"] == reference
+    # By hand nimbus writes CM only: CL3 is the operator's (in MAG), OLf the knob's.
+    written = {kw["name"] for name, kw in scope.calls if name == "set_lens_flc"}
+    assert written == {"CM"}
+    # The CA out and back in, and the HAADF out and in, at every CM.
+    assert scope.aperture_moves == [("CLA", 0), ("CLA", 2)] * 2
+    assert scope.haadf_inserted is True
+    assert sum(1 for n, _ in scope.calls if n == "retract_detector") == 2
+    # Every OLf return was read back at the reference.
+    backs = [r for r in result.log.records if r.decision == "OLf back to the reference"]
+    assert len(backs) == 2 * 2
+    assert [r.reasoning["how"] for r in backs] == ["turned back by the operator",
+                                                   "already at the reference"] * 2
+    # The knob was never left dead: OLf ends off FLC, at the reference.
+    assert state["lenses"]["OLf"] == {"value": reference, "flc": False}
+    condensed = [r for r in result.log.records if r.decision == "OLf condensed"]
+    assert [r.reasoning["olf_offset"] for r in condensed] == ["+0x800"] * 2
+    # The operator was told the maximum and asked for CL3 on the HAADF image.
+    assert any("Condense the beam with OLf" in p and f"{reference + 0x1000:#06x}" in p
+               for p in prompts)
+    assert any("Focus the HAADF image" in p and "CL3 only" in p for p in prompts)
+    assert any("Rock OLf" in p and "maximum" in p for p in prompts)
+    assert any("Beam Align 2" in p and "condensed spot" in p for p in prompts)
+    assert any("with PLA" in p for p in prompts)
+
+
+def test_a_condense_above_the_maximum_olf_is_handed_back():
+    scope = _loop_scope()
+    reference = scope.get_optics_state()["lenses"]["OLf"]["value"]
+    prompts = []
+    # Too far, then within the maximum when handed back (and on the retry).
+    values = iter([reference + 0x1800, reference + 0x0800, reference + 0x0800])
+
+    def ask(prompt):
+        prompts.append(prompt)
+        if "Condense the beam with OLf" in prompt or "condense at or below" in prompt:
+            scope.set_lens_for_test("OLf", next(values))
+        if "turn the OLf knob back" in prompt:
+            scope.set_lens_for_test("OLf", reference)
+        return "done"
+
+    procedure = [s for s in per_cm_procedure(final_cm=0x2000)
+                 if s.name in ("cm_2000_olf_condense", "cm_2000_olf_back")]
+    result = AlignmentEngine(scope, ask=ask, camera=None,
+                             olf_max=reference + 0x1000).run(procedure)
+    assert result.completed, result.reason
+    assert any("above the maximum OLf" in p for p in prompts)
+    decisions = [r.decision for r in result.log.records]
+    assert decisions.count("OLf above the maximum") == 1 and "OLf condensed" in decisions
+    assert scope.get_optics_state()["lenses"]["OLf"]["value"] == reference
+
+
+def test_the_camera_tilt_on_the_held_beam_never_touches_olf():
+    """3.8 by the camera: BA2 corrected with OLf held where the operator condensed it."""
+    scope = _misaligned()
+    reference = scope.get_optics_state()["lenses"]["OLf"]["value"]
+    # The simulator shows its halo on the + side of OLf: hold OLf there.
+    scope.set_lens_for_test("OLf", reference + 0x300)
+    offsets = _olf_offsets(scope)
+    prompts = []
+    procedure = [StepSpec("tilt", "3.8", "tilt", "Alignment", params={"rock": 0})]
+    result = AlignmentEngine(scope, ask=_supervisor(scope, prompts), camera=_camera(scope),
+                             supervise="step").run(procedure)
+    assert result.completed, result.reason
+    assert offsets == []                       # no OLf write at all
+    go = next(p for p in prompts if "Type 'go'" in p)
+    assert "OLf held" in go and "rock <counts>" not in go
+    judged = next(r for r in result.log.records if r.decision.startswith("halo judged"))
+    assert judged.decision == "halo judged at OLf +0x0"
+
+
+def test_write_puts_olf_back_under_flc_and_the_knob_is_freed_before_the_next_olf_step():
+    scope = _loop_scope()
+    reference = scope.get_optics_state()["lenses"]["OLf"]["value"]
+    prompts = []
+    procedure = [s for s in per_cm_procedure(final_cm=0x4000)
+                 if s.name in ("cm_2000_olf_condense", "cm_2000_olf_back",
+                               "cm_4000_rock_check")]
+    result = AlignmentEngine(scope, ask=_loop_operator(scope, prompts, back="write"),
+                             camera=None).run(procedure)
+    assert result.completed, result.reason
+    decisions = [r.decision for r in result.log.records]
+    assert "OLf reference written" in decisions
+    # Before the operator rocks again, the FLC hold is released: the knob works.
+    assert decisions.index("OLf released for the knob") > decisions.index("OLf reference written")
+    assert scope.get_optics_state()["lenses"]["OLf"]["flc"] is False
+    back = next(r for r in result.log.records if r.decision == "OLf back to the reference")
+    assert back.reasoning["how"] == "written under FLC (operator's choice)"
+    assert back.reasoning["olf_after"] == hex(reference)
+
+
+def test_a_camera_rock_that_would_pass_the_maximum_olf_goes_to_the_operator():
+    """Refused mid-step, the rock would end the run; the step is taken by hand instead."""
+    scope = _misaligned()
+    reference = scope.get_optics_state()["lenses"]["OLf"]["value"]
+    offsets = _olf_offsets(scope)
+    prompts = []
+    procedure = [StepSpec("aperture_check", "3.11", "aperture", "Alignment")]
+    result = AlignmentEngine(scope, ask=_operator(scope, prompts), camera=_camera(scope),
+                             olf_rock=0x1000, olf_max=reference + 0x800).run(procedure)
+    assert result.completed, result.reason
+    assert offsets == []
+    assert any(r.decision == "OLf rock past the maximum: taken by hand"
+               for r in result.log.records)
+    assert any("centre the condenser aperture" in p for p in prompts)

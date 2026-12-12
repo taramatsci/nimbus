@@ -245,7 +245,7 @@ server bundle before using the new `acquire_tem_image` route.
 
 ### 5a. The nanobeam alignment and its capture (JEOL)
 
-The F200 quasi-parallel STEM alignment (NBD SOP 6.2–6.6) as code, layered so
+The F200 quasi-parallel STEM alignment (the per-CM loop, operator's procedure of 2026-12-11) as code, layered so
 that each layer has one job and nothing above the controllers decides by
 anything other than a measurement. **Built and tested on the simulated
 column; not yet run on the microscope.**
@@ -259,8 +259,10 @@ column; not yet run on the microscope.**
   identified by perturbation on the instrument are writable. Archived per
   event: each lens's DAC count is `power_setting`, never `current`.
 - **`OpticsSession`** — the only way a workflow changes optics: per-write step
-  caps (tight first-run values), a range warning, a record of every write, OLf
-  only rocked (within `OLF_ROCK_WINDOW` of its start, for the tilt check), and a
+  caps (tight first-run values; OLf has none), a range warning, a record of every write,
+  OLf never written above the operator's maximum (`olf_max`, asked every run; no fixed
+  window), held only for the condensed spot (`hold_olf`) and always returned to its start
+  (`return_olf`: releases FLC if the run started off FLC), and a
   restore on exit that visits every function mode the run entered (CL stig,
   PLA and FLC values are per mode; BA1/BA2 are shared). `keep()` leaves a
   finished alignment on the column; an exception always restores.
@@ -272,7 +274,8 @@ column; not yet run on the microscope.**
   alignment.
 - **Controllers** (`alignment_controllers.py`): centre (BA1 / PLA), tilt (BA2:
   the bright spot centred in its faint halo, within a tenth of the halo's width,
-  on whichever of OLf 0 / ±rock shows the halo most lopsided; a ring (the
+  on whichever of OLf 0 / ±rock shows the halo most lopsided — or, with `rock=0`, on the
+  spot as the operator condensed it with OLf, which is what the per-CM loop does; a ring (the
   saturated rim of a defocused disc) is not a spot; the operator's criterion of
   2026-12-07, which replaced "the probe stays put through focus"), focus (CL3,
   OLf fixed), stigmation, aperture check (follows the bright spot through the
@@ -284,7 +287,17 @@ column; not yet run on the microscope.**
   correction whose frame shows no effect is looked at once more, then flagged
   to the operator as a possibly stale frame.
 - **The SOP as data** (`nanobeam_procedure.py`): `StepSpec`s run by
-  `AlignmentEngine`, with handovers, `on_fail` edges and a loop guard. With
+  `AlignmentEngine`, with handovers, `on_fail` edges and a loop guard.
+  `per_cm_procedure(final_cm=0x8000)` is the procedure (SOP 3.1–3.14 once per CM,
+  0x2000 steps from CM 2000; CM 0 is the regular STEM alignment); `nimbus nbd-session`
+  s12 and `align_and_scan` run it. By hand: CL3 focus on the HAADF image (MAG), the moves
+  to vacuum and back, the OLf condense, the CL stigmator. **OLf back:** nimbus undoes its
+  own OLf writes; if the operator moved the knob it asks them to turn it back (or writes
+  the reference under FLC on `write`, and frees the knob before the next by-hand OLf step),
+  because the mock models the panel knob as dead while OLf is under FLC — unverified on
+  the column. A camera rock that would pass `olf_max` goes to the operator.
+  `nanobeam_procedure()` (the old ALIGN-only CM ramp) is **superseded and wrong**, kept
+  only as the engine's test fixture. With
   `camera=None` the operator does the judged steps and nimbus the
   deterministic writes. nimbus retracts the HAADF at SOP 6.3 (the operator
   still checks the DF detector); a hand-set aperture is read back; a run that
@@ -406,7 +419,9 @@ session to learn.
     caps, keeps the record of every write, and puts the column back in every
     mode the run touched. A workflow that calls `set_lens_flc` directly
     bypasses all three, and the next user inherits a column nobody can
-    reconstruct. OLf is rocked, never used to focus; OLc is never written.
+    reconstruct. OLf is borrowed only in ALIGN (rocked, or held to condense the
+    spot), never above the operator's maximum, and always returned to its
+    reference; focusing is CL3's job, in MAG. OLc is never written.
 
 12. **Act only on a confident measurement.** Every measurement returns a
     confidence, and every one is tested against pure noise, because a

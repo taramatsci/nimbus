@@ -1,8 +1,21 @@
 """The nanobeam (quasi-parallel STEM) alignment as data, and the engine that runs it.
 
-:func:`nanobeam_procedure` writes SOP 6.2–6.6 (F200 NBD SOP v0.2) as a list of
-:class:`StepSpec`. :class:`AlignmentEngine` runs the list step by step inside
-one :class:`~.optics_session.OpticsSession`:
+:func:`per_cm_procedure` writes the operator's **per-CM loop** (2026-12-11, F200
+NBD SOP section 3) as a list of :class:`StepSpec`: at CM 2000, 4000, 6000 and
+8000 in turn, raise CM and focus the HAADF image with CL3 in MAG on the
+specimen; then in vacuum, in ALIGN (the beam in reciprocal space at a very high
+camera length, not a real-space probe), take the CA and HAADF out, rock OLf,
+condense the beam **with OLf** to the smallest spot and judge the tilt (BA2,
+spot in halo) and the centring (BA1) on it, return OLf, put the CA back and
+check it with an OLf rock, centre with PLA; then MAG, HAADF in, a CL3
+touch-up. CM 0 is the regular STEM alignment, done before.
+
+:func:`nanobeam_procedure` (the CM ramp in ALIGN alone, SOP v0.2 6.2–6.6) is
+**superseded and wrong for the F200**: it read ALIGN as a real-space probe and
+focused there with CL3. It is kept only as the engine's test fixture.
+
+:class:`AlignmentEngine` runs a list step by step inside one
+:class:`~.optics_session.OpticsSession`:
 
 - **Judged steps** (centre, tilt, focus, stigmation, aperture, condense) are
   judged **per step**: by the camera, through its controller, when the
@@ -43,8 +56,9 @@ one :class:`~.optics_session.OpticsSession`:
   put back and takes the step by hand.
 - **The operator sets the OLf rock** of the tilt and aperture checks (F200
   2026-12-04: 0x300 was too small to see the beam's shadow): ``rock
-  <counts>`` (up to :data:`~.optics_session.MAX_OLF_ROCK`) at the step's
-  "go", at a BA2 proposal, or at a result. Set mid-step, the step is measured
+  <counts>`` at the step's "go", at a BA2 proposal, or at a result. There is
+  no fixed ceiling (2026-12-11): every OLf write is refused above the
+  **maximum OLf value** the operator gives (``olf_max``). Set mid-step, the step is measured
   again with the new rock (corrections already kept stay). Under ``"move"``,
   a rock that shows nothing to correct ("no tilt", "aperture centred") is
   put to the operator too: too small a rock also shows nothing.
@@ -75,7 +89,7 @@ import numpy as np
 from . import alignment_controllers as controllers
 from .alignment_controllers import RECAP
 from .decision_records import DecisionLog, DecisionRecord, optics_digest
-from .optics_session import MAX_OLF_ROCK, STEP_CAPS, OpticsSession, RestoreReport
+from .optics_session import STEP_CAPS, OpticsSession, RestoreReport
 
 #: Step kinds that rock OLf, so take ``rock <counts>``.
 ROCK_KINDS = ("tilt", "aperture")
@@ -89,10 +103,15 @@ COPIED_LENSES = ("CL1", "CL2", "CL3", "CM")
 
 CONTROLLER_KINDS = ("centre", "tilt", "focus", "stigmation", "aperture")
 #: Steps judged on the beam: by a controller, or by the operator's eye.
-#: ``condense`` has no controller: nothing yet says when "a little more" is enough.
-JUDGED_KINDS = CONTROLLER_KINDS + ("condense",)
+#: These have no controller yet, so are always by hand:
+#: ``condense`` (CL3, old procedure), ``haadf_focus`` (CL3 on the HAADF image
+#: in MAG, per-CM loop 3.2/3.14), ``olf_condense`` (OLf to the smallest spot,
+#: 3.7), ``stig_check`` (CL stigmator on the condensed spot, 3.8: the
+#: stigmation controller scans CL3, which is not used in ALIGN).
+BY_HAND_KINDS = ("condense", "haadf_focus", "olf_condense", "stig_check")
+JUDGED_KINDS = CONTROLLER_KINDS + BY_HAND_KINDS
 KINDS = JUDGED_KINDS + ("operator", "set_lens", "set_aperture", "retract_detector",
-                        "copy_to_mag", "round_trip")
+                        "insert_detector", "olf_back", "copy_to_mag", "round_trip")
 SUPERVISION = ("off", "step", "move")
 
 #: What the operator is asked to do when a controller step runs without a camera.
@@ -105,6 +124,15 @@ _BY_HAND = {
     "aperture": ("Rock OLf: if the bright spot moves sideways, centre the condenser aperture with "
                  "its knobs (not Beam Align 2)."),
     "condense": "Condense a little more with CL3, as judged on the screen.",
+    "haadf_focus": ("Focus the HAADF image on the specimen with CL3 only (scan on). "
+                    "Do not touch OLf."),
+    "olf_condense": ("Condense the beam with OLf to the smallest spot, and leave OLf "
+                     "there{olf_max}. nimbus puts OLf back after the tilt and centring."),
+    "tilt_held": ("On the condensed spot (OLf held): correct with Beam Align 2 until the bright "
+                  "spot sits in the middle of the faint halo (offset under a tenth of the halo "
+                  "width)."),
+    "stig_check": ("If the condensed spot is elliptical, make it round with the CL "
+                   "stigmator; otherwise leave it."),
 }
 
 #: What a camera step will do, said before it starts under supervision.
@@ -114,6 +142,8 @@ _BY_CAMERA = {
     "tilt": "look at OLf 0 and ±{rock:#x}, and on the side where the halo is most lopsided correct "
             "Beam Align 2 until the bright spot is in the middle of the halo (within a tenth "
             "of its width)",
+    "tilt_held": "judge the condensed beam as it is (OLf held) and correct Beam Align 2 until "
+                 "the bright spot is in the middle of the halo (within a tenth of its width)",
     "focus": "scan CL3 around its value, fit the V-curve on the unclipped frames, and go "
              "to its vertex",
     "stigmation": "judge the probe's shape off focus on both sides of CL3 and correct the "
@@ -206,14 +236,123 @@ class StepSpec:
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
             raise ValueError(f"unknown step kind {self.kind!r}")
-        needs_text = ("operator", "set_aperture", "retract_detector")
+        needs_text = ("operator", "set_aperture", "retract_detector", "insert_detector")
         if self.kind in needs_text and not self.instruction:
             raise ValueError(f"{self.kind} step {self.name!r} needs an instruction")
 
 
+def _holds_olf(spec: StepSpec) -> bool:
+    """A tilt judged on the beam as it is (OLf held condensed), not by rocking."""
+    return spec.kind == "tilt" and spec.params.get("rock") == 0
+
+
+def _rocks(spec: StepSpec) -> bool:
+    """The step rocks OLf, so takes ``rock <counts>``."""
+    return spec.kind in ROCK_KINDS and not _holds_olf(spec)
+
+
+#: The CM values of the per-CM loop (operator 2026-12-11): CM 0 is the
+#: regular STEM alignment, done before; the loop runs at each of these.
+PER_CM_STEP = 0x2000
+PER_CM_FINAL = 0x8000
+
+
+def per_cm_procedure(*, final_cm: int = PER_CM_FINAL,
+                     cm_step: int = PER_CM_STEP) -> list[StepSpec]:
+    """The operator's per-CM nanobeam alignment (2026-12-11) as data.
+
+    F200 NBD SOP section 3, steps 3.1–3.14, once at each CM from ``cm_step``
+    to ``final_cm`` in ``cm_step`` (default 0x2000 → 0x8000). The run starts
+    in MAG on the specimen after the regular STEM alignment at CM 0, with the
+    small (10 µm) CA in and the HAADF in.
+
+    At each CM:
+
+    ====  =====  ==========================================  ==================
+    SOP   mode   step                                        by
+    ====  =====  ==========================================  ==================
+    3.1   MAG    CM up one step (FLC)                        nimbus
+    3.2   MAG    focus the HAADF image with CL3 only         operator
+    3.3   MAG    move to a nearby vacuum region              operator
+    3.4   ALIGN  switch (no CL3 in ALIGN)                    nimbus
+    3.5   ALIGN  CA out, HAADF out                           nimbus or operator
+    3.6   ALIGN  rock OLf (~0x1000): symmetric?              operator
+    3.7   ALIGN  OLf to the smallest spot, held              operator
+    3.8   ALIGN  BA2 spot-in-halo, BA1 centre, CL stig       camera or operator
+    3.9   ALIGN  OLf back to the reference                   nimbus
+    3.10  ALIGN  small CA in                                 nimbus or operator
+    3.11  ALIGN  rock OLf: the beam must not move (CA)       camera or operator
+    3.12  ALIGN  OLf back to the reference                   nimbus
+    3.13  ALIGN  centre with PLA                             camera or operator
+    3.14  MAG    back to the specimen, HAADF in, CL3 touch   nimbus / operator
+    ====  =====  ==========================================  ==================
+
+    CL3 is never touched in ALIGN, and OLf is only borrowed there: every
+    rock and condense returns to the reference OLf the run started with.
+    """
+    final_cm, cm_step = int(final_cm), int(cm_step)
+    if cm_step <= 0:
+        raise ValueError("cm_step must be positive")
+    if not cm_step <= final_cm <= 0xFFFF:
+        raise ValueError(f"final CM {final_cm:#x} is outside {cm_step:#x}..0xFFFF")
+    cms = list(range(cm_step, final_cm, cm_step)) + [final_cm]
+    steps = [
+        StepSpec("start_state", "2", "operator", "MAG",
+                 instruction="Start state: the regular STEM alignment is done at CM 0; MAG, "
+                             "on the specimen, small (10 µm) condenser aperture in, HAADF in, "
+                             "scan on."),
+    ]
+    for cm in cms:
+        t = f"cm_{cm:04x}"
+        steps += [
+            StepSpec(f"{t}_raise", "3.1", "set_lens", "MAG", params={"lens": "CM", "value": cm}),
+            StepSpec(f"{t}_haadf_focus", "3.2", "haadf_focus", "MAG"),
+            StepSpec(f"{t}_to_vacuum", "3.3", "operator", "MAG",
+                     instruction="Move to a nearby vacuum region."),
+            StepSpec(f"{t}_haadf_out", "3.5", "retract_detector", "Alignment",
+                     instruction="Retract the HAADF detector."),
+            StepSpec(f"{t}_ca_out", "3.5", "set_aperture", "Alignment",
+                     params={"aperture": "CLA", "hole": 0},
+                     instruction="Take the condenser aperture out. The whole beam should "
+                                 "be on the screen camera."),
+            StepSpec(f"{t}_rock_check", "3.6", "operator", "Alignment", params={"olf": True},
+                     instruction="Rock OLf, mostly in 0x1000 steps: does the beam expand and "
+                                 "contract symmetrically? (Asymmetry is corrected with BA2 on "
+                                 "the condensed spot next.)"),
+            StepSpec(f"{t}_olf_condense", "3.7", "olf_condense", "Alignment"),
+            StepSpec(f"{t}_tilt", "3.8", "tilt", "Alignment", params={"rock": 0}),
+            StepSpec(f"{t}_centre", "3.8", "centre", "Alignment"),
+            StepSpec(f"{t}_stig", "3.8", "stig_check", "Alignment"),
+            StepSpec(f"{t}_olf_back", "3.9", "olf_back", "Alignment"),
+            StepSpec(f"{t}_ca_in", "3.10", "set_aperture", "Alignment",
+                     params={"aperture": "CLA", "hole": "small"},
+                     instruction="Put the small (10 µm) condenser aperture back in."),
+            StepSpec(f"{t}_aperture_check", "3.11", "aperture", "Alignment", max_attempts=4),
+            StepSpec(f"{t}_olf_back_2", "3.12", "olf_back", "Alignment"),
+            StepSpec(f"{t}_pla", "3.13", "centre", "Alignment",
+                     params={"knob": "PLA", "quantity": "probe"}),
+            StepSpec(f"{t}_to_specimen", "3.14", "operator", "MAG",
+                     instruction="Move back to the specimen."),
+            StepSpec(f"{t}_haadf_in", "3.14", "insert_detector", "MAG",
+                     instruction="Insert the HAADF detector."),
+            StepSpec(f"{t}_haadf_touch_up", "3.14", "haadf_focus", "MAG",
+                     params={"touch_up": True}),
+        ]
+    names = [s.name for s in steps]
+    if len(set(names)) != len(names):
+        raise AssertionError("step names must be unique")
+    return steps
+
+
 def nanobeam_procedure(*, target_cm: int = 0x4000, cm_step: int = 0x1000,
                        stig_from_cm: int = 0x6000) -> list[StepSpec]:
-    """SOP 6.2–6.6 as data, with the operator's corrections of 2026-11-26.
+    """SUPERSEDED, wrong for the F200 (2026-12-11): use :func:`per_cm_procedure`.
+
+    It ramps CM in ALIGN alone and focuses there with CL3, reading ALIGN as a
+    real-space probe; ALIGN is the beam in reciprocal space at a very high
+    camera length (operator). Kept only as the engine's test fixture.
+
+    SOP 6.2–6.6 as data, with the operator's corrections of 2026-11-26.
 
     - **Probe size 1 and the condenser aperture out come first** (6.3 before
       6.2): the centring and tilt are done on the probe the ramp starts from.
@@ -309,7 +448,7 @@ class AlignmentEngine:
                  step_caps: dict[str, int] | None = None, loop_factor: int = 3,
                  camera_for: Collection[str] | None = None, supervise: str = "off",
                  frames_dir: str | Path | None = None, olf_rock: int | None = None,
-                 small_cla_hole: int | None = None):
+                 small_cla_hole: int | None = None, olf_max: int | None = None):
         if supervise not in SUPERVISION:
             raise ValueError(f"supervise must be one of {SUPERVISION}, not {supervise!r}")
         self.microscope = microscope
@@ -325,6 +464,9 @@ class AlignmentEngine:
         self._frames_saved = 0
         #: The OLf rock the run starts with (None: the session default).
         self.olf_rock = olf_rock
+        #: The largest OLf value any write may set, the operator's (None: no
+        #: limit). Also checked on what the operator leaves after a condense.
+        self.olf_max = None if olf_max is None else int(olf_max)
         #: The CLA hole of the smallest condenser aperture (SOP 6.6), or None:
         #: then the operator inserts it.
         self.small_cla_hole = small_cla_hole
@@ -359,11 +501,12 @@ class AlignmentEngine:
         limit = self.loop_factor * len(procedure)
         stopped_at, reason, completed = None, "", False
         with OpticsSession(self.microscope, step_caps=self.step_caps,
-                           olf_rock=self.olf_rock) as optics:
+                           olf_rock=self.olf_rock, olf_max=self.olf_max) as optics:
             self._engine(optics, "start", "run started",
                          camera=getattr(self.camera, "name", None),
                          camera_for=sorted(self.camera_for) if self.camera is not None else [],
                          supervise=self.supervise, olf_rock=optics.olf_rock,
+                         olf_max=optics.olf_max, olf_reference=optics.olf_reference,
                          judged_by={s.name: self.judged_by(s) for s in procedure
                                     if s.kind in JUDGED_KINDS},
                          steps=[s.name for s in procedure])
@@ -417,7 +560,11 @@ class AlignmentEngine:
 
     def _execute(self, spec: StepSpec, optics: OpticsSession) -> tuple[str, str]:
         if spec.kind == "operator":
-            return ("ok", "") if self._operator_does(optics, spec, spec.instruction) \
+            if spec.params.get("olf"):
+                self._free_olf_knob(optics, spec)
+            text = spec.instruction + (self._olf_limit_note(optics)
+                                       if spec.params.get("olf") else "")
+            return ("ok", "") if self._operator_does(optics, spec, text) \
                 else ("abort", "aborted")
         if spec.kind == "set_lens":
             self._focus_fit = None   # a new CM: the last focus fit no longer applies
@@ -428,6 +575,10 @@ class AlignmentEngine:
             return self._set_aperture(optics, spec)
         if spec.kind == "retract_detector":
             return self._retract_detector(optics, spec)
+        if spec.kind == "insert_detector":
+            return self._insert_detector(optics, spec)
+        if spec.kind == "olf_back":
+            return self._olf_back(optics, spec)
         if spec.kind == "copy_to_mag":
             return self._copy_to_mag(optics, spec)
         if spec.kind == "round_trip":
@@ -440,10 +591,23 @@ class AlignmentEngine:
                 return "abort", "aborted"
             if choice == "hand":
                 self._judge = "operator"
+        if self._judge == "camera" and _rocks(spec) and optics.olf_max is not None \
+                and optics.olf_reference + optics.olf_rock > optics.olf_max:
+            # The camera's rock would be refused mid-step, which ends the run.
+            self._engine(optics, spec.name, "OLf rock past the maximum: taken by hand",
+                         olf_reference=hex(optics.olf_reference), rock=hex(optics.olf_rock),
+                         olf_max=hex(optics.olf_max))
+            self._judge = "operator"
         if self._judge == "operator":
             if spec.kind == "focus":
                 self._focus_fit = None
-            return self._by_hand(optics, spec)
+            if spec.kind in ("olf_condense", "aperture") or (spec.kind == "tilt"
+                                                              and not _holds_olf(spec)):
+                self._free_olf_knob(optics, spec)
+            status, message = self._by_hand(optics, spec)
+            if status == "ok" and spec.kind == "olf_condense":
+                return self._check_condensed(optics, spec)
+            return status, message
         step_start = optics.state()
         try:
             result = self._controller(spec, optics)
@@ -493,23 +657,129 @@ class AlignmentEngine:
         return self._by_hand(optics, spec)
 
     def _by_hand(self, optics: OpticsSession, spec: StepSpec) -> tuple[str, str]:
-        text = _BY_HAND[spec.kind].format(
+        key = "tilt_held" if _holds_olf(spec) else spec.kind
+        text = _BY_HAND[key].format(
             quantity=spec.params.get("quantity", "probe"),
-            knob={"PLA": "PLA"}.get(spec.params.get("knob", "BA1"), "Beam Align 1"))
+            knob={"PLA": "PLA"}.get(spec.params.get("knob", "BA1"), "Beam Align 1"),
+            olf_max=(f", at or below the maximum OLf {optics.olf_max:#06x}"
+                     if optics.olf_max is not None else ""))
+        if spec.kind == "haadf_focus" and spec.params.get("touch_up"):
+            text = "If needed, a slight CL3 touch-up of the HAADF image. " + text
         return ("ok", "") if self._operator_does(optics, spec, text) else ("abort", "aborted")
+
+    def _olf_limit_note(self, optics: OpticsSession) -> str:
+        if optics.olf_max is None:
+            return ""
+        return (f" Keep OLf at or below the maximum {optics.olf_max:#06x} (reference "
+                f"{optics.olf_reference:#06x}).")
+
+    def _check_condensed(self, optics: OpticsSession, spec: StepSpec) -> tuple[str, str]:
+        """3.7 done by hand: record where OLf was left, and hold the operator's maximum."""
+        olf = optics.state()["lenses"]["OLf"]
+        value = int(olf["value"])
+        over = optics.olf_max is not None and value > optics.olf_max
+        self._engine(optics, spec.name, "OLf above the maximum" if over else "OLf condensed",
+                     sop=spec.sop, olf=hex(value), flc=bool(olf["flc"]),
+                     olf_reference=hex(optics.olf_reference),
+                     olf_offset=f"{value - optics.olf_reference:+#x}",
+                     olf_max=hex(optics.olf_max) if optics.olf_max is not None else None)
+        if over:
+            return "handover", (f"OLf reads {value:#06x}, above the maximum OLf "
+                                f"{optics.olf_max:#06x}: condense at or below it")
+        return "ok", ""
+
+    def _olf_back(self, optics: OpticsSession, spec: StepSpec) -> tuple[str, str]:
+        """3.9, 3.12: OLf back to the reference the run started with, read back.
+
+        **The OLf knob is dead while OLf is under FLC** (the FLC value wins, as
+        the simulator models it), and the operator rocks and condenses with
+        the knob. So nimbus does not simply write the reference under FLC:
+
+        - its own FLC writes are released (back to the knob's value);
+        - if the knob itself has moved, the operator turns it back, and nimbus
+          reads it back; ``write`` is the fallback (the reference under FLC,
+          released again before the next step where the operator uses the knob);
+        - a run that started with OLf under FLC gets its starting value written.
+        """
+        reference = optics.olf_reference
+        start = optics.olf_start
+        before = optics.state()["lenses"]["OLf"]
+        why = f"{spec.name} (SOP {spec.sop})"
+        how = "already at the reference"
+        if before != start:
+            if start["flc"]:
+                optics.return_olf(why=why)
+                how = "written back under FLC"
+            else:
+                if before["flc"]:
+                    optics.release_lens("OLf", why=f"{why}: release nimbus's OLf write")
+                    how = "released to the knob"
+                now = optics.state()["lenses"]["OLf"]
+                if int(now["value"]) != reference:
+                    how = self._olf_knob_back(optics, spec)
+                    if how == "abort":
+                        return "abort", "aborted"
+        after = optics.state()["lenses"]["OLf"]
+        back = int(after["value"]) == reference
+        self._engine(optics, spec.name, "OLf back to the reference" if back
+                     else "OLf NOT back to the reference", sop=spec.sop, how=how,
+                     olf_before=hex(int(before["value"])), olf_after=hex(int(after["value"])),
+                     olf_reference=hex(reference), flc_after=bool(after["flc"]))
+        return ("ok", "") if back else (
+            "failed", f"OLf reads {int(after['value']):#06x}, not the reference "
+                      f"{reference:#06x}")
+
+    def _olf_knob_back(self, optics: OpticsSession, spec: StepSpec) -> str:
+        """The operator turns the OLf knob back to the reference; 'write' lets nimbus."""
+        reference = optics.olf_reference
+        for _ in range(5):
+            now = int(optics.state()["lenses"]["OLf"]["value"])
+            if now == reference:
+                return "turned back by the operator"
+            reply = self._reply(
+                f"[SOP {spec.sop}] {spec.name}: turn the OLf knob back to the reference "
+                f"{reference:#06x} (it reads {now:#06x}, {now - reference:+#x}).\nType 'done', "
+                "'write' (nimbus writes the reference under FLC; the knob is inactive until "
+                "nimbus releases OLf before your next OLf step), or 'abort': ",
+                ("done", "write", "abort"))
+            self.log.add(DecisionRecord(
+                step=spec.name, decided_by="operator",
+                decision={"done": "OLf knob turned back", "write": "OLf reference written",
+                          "abort": "aborted"}[reply],
+                state_before=optics_digest(optics.state()),
+                reasoning={"olf_reads": hex(now), "olf_reference": hex(reference)}))
+            if reply == "abort":
+                return "abort"
+            if reply == "write":
+                optics.set_lens("OLf", reference, why=f"{spec.name}: the operator asked")
+                return "written under FLC (operator's choice)"
+        return "not turned back"
+
+    def _free_olf_knob(self, optics: OpticsSession, spec: StepSpec) -> None:
+        """Before the operator uses the OLf knob: release an FLC hold nimbus left on it.
+
+        Only for a run that started with OLf off FLC; the beam goes to the
+        knob's value, which is recorded.
+        """
+        olf = optics.state()["lenses"]["OLf"]
+        if olf["flc"] and not optics.olf_start["flc"]:
+            optics.release_lens("OLf", why=f"{spec.name}: free the OLf knob for the operator")
+            after = optics.state()["lenses"]["OLf"]
+            self._engine(optics, spec.name, "OLf released for the knob",
+                         olf_before=hex(int(olf["value"])), olf_after=hex(int(after["value"])))
 
     def _go_or_hand(self, optics: OpticsSession, spec: StepSpec) -> str:
         """Supervised: may the camera step start? 'go', 'hand' or 'abort'."""
-        rocks = spec.kind in ROCK_KINDS
+        rocks = _rocks(spec)
         reply, note = "abort", ""
         for _ in range(5):
-            plan = _BY_CAMERA[spec.kind].format(
+            plan = _BY_CAMERA["tilt_held" if _holds_olf(spec) else spec.kind].format(
                 quantity=spec.params.get("quantity", "probe"),
                 knob=spec.params.get("knob", "BA1"), rock=optics.olf_rock)
             answer = str(self.ask(
                 f"{note}[SOP {spec.sop}] {spec.name}: nimbus will {plan}, on the Screen Camera."
                 "\nType 'go', 'hand' (you do it by hand), "
-                + (f"'rock <counts>' (rock OLf wider or narrower; at most {MAX_OLF_ROCK:#x}), "
+                + (f"'rock <counts>' (rock OLf wider or narrower{self._max_text(optics)}), "
                    if rocks else "") + "or 'abort': ")).strip().lower()
             if answer in ("go", "hand", "abort"):
                 reply = answer
@@ -598,8 +868,8 @@ class AlignmentEngine:
                   "the bright spot)" if halo else
                   f"\n  The frame nimbus judged: {frame}\n  (green +: target, red o: the probe "
                   "now, yellow o: before)") if frame else "")
-        rock = (f"'rock <counts>' (rock OLf again, now {optics.olf_rock:#x}, at most "
-                f"{MAX_OLF_ROCK:#x}), " if kind in ROCK_KINDS else "")
+        rock = (f"'rock <counts>' (rock OLf again, now {optics.olf_rock:#x}"
+                f"{self._max_text(optics)}), " if kind in ROCK_KINDS else "")
         if verdict and "core_offset_px" in report:
             prompt = (f"  {step}: nimbus sees {verdict}: the bright spot is "
                       f"{report['core_offset_px']} px from the halo centre, with OLf at "
@@ -650,9 +920,13 @@ class AlignmentEngine:
         """``rock <counts>``: set the OLf rock. (True, "") if set, else (False, a note)."""
         words = answer.split()
         counts = _parse_counts(words[1]) if len(words) == 2 and words[0] == "rock" else None
-        if counts is None or not 0 < counts <= MAX_OLF_ROCK:
-            return False, (f"  not an OLf rock: 'rock <counts>', 1 to {MAX_OLF_ROCK:#x} "
+        if counts is None or counts <= 0:
+            return False, ("  not an OLf rock: 'rock <counts>', a positive number of counts "
                            "(decimal, or hex as 0x...)\n")
+        if optics.olf_max is not None and optics.olf_reference + counts > optics.olf_max:
+            return False, (f"  OLf rock {counts:#x} would take OLf to "
+                           f"{optics.olf_reference + counts:#06x}, above the maximum OLf "
+                           f"{optics.olf_max:#06x}\n")
         old = optics.olf_rock
         optics.set_olf_rock(counts)
         self.log.add(DecisionRecord(
@@ -660,6 +934,10 @@ class AlignmentEngine:
             action={"rock_before": old, "rock": counts},
             state_before=optics_digest(optics.state())))
         return True, ""
+
+    @staticmethod
+    def _max_text(optics: OpticsSession) -> str:
+        return (f"; OLf at most {optics.olf_max:#06x}" if optics.olf_max is not None else "")
 
     def _save_check_frame(self, step: str, report: dict, obs: Any) -> Path | None:
         """The observation's frame as a marked picture, or None (no dir, no image, or failed).
@@ -714,12 +992,14 @@ class AlignmentEngine:
         kwargs["step"] = spec.name
         if spec.kind == "stigmation" and getattr(self, "_focus_fit", None):
             kwargs.setdefault("focus_fit", self._focus_fit)
+        # A tilt judged on the held beam does not rock, so offers no 'rock'.
+        rock_kind = spec.kind if _rocks(spec) else None
         if self.supervise == "move":
             kwargs["approve"] = (lambda step, action:
-                                 self._approve(optics, step, action, kind=spec.kind))
+                                 self._approve(optics, step, action, kind=rock_kind))
             if spec.kind in ("centre", "tilt", "stigmation", "aperture"):
                 kwargs["confirm"] = (lambda step, report, obs=None:
-                                     self._confirm(optics, step, report, obs, kind=spec.kind))
+                                     self._confirm(optics, step, report, obs, kind=rock_kind))
         if spec.kind == "tilt" and self.frames_dir is not None:
             kwargs["show"] = lambda step, label, obs: self._save_check_frame(
                 step, {"label": label}, obs)
@@ -797,6 +1077,29 @@ class AlignmentEngine:
                                  inserted_after=bool(inserted))
                     return "ok", ""
                 why = "the HAADF still reads inserted after the retract"
+        self._engine(optics, spec.name, "HAADF left to the operator", why=why)
+        text = spec.instruction + ("" if "cannot" in why else f" (nimbus could not: {why})")
+        return ("ok", "") if self._operator_does(optics, spec, text) else ("abort", "aborted")
+
+    def _insert_detector(self, optics: OpticsSession, spec: StepSpec) -> tuple[str, str]:
+        """3.14: the HAADF back in, by the server where it can, else the operator; read back."""
+        from ..microscopes.capabilities import has_capability
+
+        insert = getattr(self.microscope, "insert_detector", None)
+        why = None
+        if not callable(insert) or has_capability(self.microscope, "detector_mechanics") is False:
+            why = "this server cannot move the detector"
+        else:
+            try:
+                inserted = insert()
+            except Exception as exc:  # noqa: BLE001 - the operator can still do it
+                why = f"the insert failed: {type(exc).__name__}: {exc}"
+            else:
+                if inserted:
+                    self._engine(optics, spec.name, "HAADF inserted", sop=spec.sop,
+                                 inserted_after=bool(inserted))
+                    return "ok", ""
+                why = "the HAADF still reads retracted after the insert"
         self._engine(optics, spec.name, "HAADF left to the operator", why=why)
         text = spec.instruction + ("" if "cannot" in why else f" (nimbus could not: {why})")
         return ("ok", "") if self._operator_does(optics, spec, text) else ("abort", "aborted")

@@ -358,13 +358,18 @@ def correct_tilt(optics: OpticsSession, observer: Any, log: DecisionLog, *,
     centre through focus), which reported convergence on 2026-12-07 with the
     spot still ~30 px off the halo centre. ``rock`` defaults to the session's
     (``optics.olf_rock``, which the operator sets).
+
+    **``rock=0``: judge the beam as it is, OLf not touched** (per-CM loop 3.8,
+    operator 2026-12-11): OLf has already been taken to the smallest spot and
+    is held there, and the halo is judged on that condensed beam.
     """
     _require_quantitative(observer)
     rock = optics.olf_rock if rock is None else int(rock)
     cap = optics.step_caps["BA2"]
     nudge = min(int(nudge or cap), cap)
 
-    seen = {olf: _halo_at(optics, observer, olf) for olf in (0, +rock, -rock)}
+    sides_looked_at = (0,) if rock == 0 else (0, +rock, -rock)
+    seen = {olf: _halo_at(optics, observer, olf) for olf in sides_looked_at}
     if show is not None:
         # Every side, for the operator and the record: the halo usually
         # shows on one side only, and which one is part of the judgement.
@@ -374,9 +379,10 @@ def correct_tilt(optics: OpticsSession, observer: Any, log: DecisionLog, *,
     sides = {f"{olf:+#x}": _halo_summary(o) for olf, o in seen.items()}
     if not usable:
         best = max(seen.values(), key=lambda o: o.confidence)
-        return _handover(step, 0, f"no halo around the bright spot at OLf 0 or "
-                         f"±{rock:#x}: rock wider, or correct BA2 by hand, then confirm",
-                         best, log, optics)
+        where = ("on the condensed beam: condense with OLf again" if rock == 0 else
+                 f"at OLf 0 or ±{rock:#x}: rock wider")
+        return _handover(step, 0, f"no halo around the bright spot {where}, or correct "
+                         "BA2 by hand, then confirm", best, log, optics)
     # The most lopsided halo: spot offset relative to halo width. Not the
     # largest halo (2026-12-08, CM 1000): the largest was a defocused disc
     # with a saturated rim, nearly symmetric, while the other side showed the

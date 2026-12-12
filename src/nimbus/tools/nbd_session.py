@@ -399,14 +399,14 @@ def s11_park_beam(s: Session) -> dict:
             "operator_saw_it_move": moved}
 
 
-#: What s12 offers the camera by default: the steps that rest on the probe's
-#: centroid, which a clipped 12-bit Screen Camera frame still gives and which
-#: n03 has done on the column (2026-11-26). Focus (a V-curve on the unclipped
-#: frames either side of focus) and stigmation (the shape judged off focus,
-#: both sides) avoid the clip by design, but are qualified on the simulator
-#: only, so the operator adds them at the prompt when trying them:
-#: ``centre,tilt,aperture,focus,stigmation``.
+#: What s12 offers the camera by default. In the per-CM loop (2026-12-11) the
+#: camera can judge the BA2 tilt on the OLf-condensed beam, the BA1 and PLA
+#: centring, and the CA check (OLf rock). The CL3 focus is on the HAADF image
+#: in MAG and the CL stigmator on the condensed spot: both the operator's for
+#: now, so ``focus`` and ``stigmation`` do nothing in this procedure.
 S12_CAMERA_DEFAULT = "centre,tilt,aperture"
+#: The kinds the per-CM loop gives the camera to judge.
+S12_CAMERA_KINDS = ("centre", "tilt", "aperture")
 
 #: The knob each camera-judged kind writes, for asking its move limit.
 _S12_LIMIT_KNOBS = {"centre": "BA1", "tilt": "BA2", "stigmation": "CL_STIG"}
@@ -440,7 +440,7 @@ def _move_limits(s: Session, kinds: frozenset[str]) -> dict[str, int]:
     caps = dict(STEP_CAPS)
     knobs = [_S12_LIMIT_KNOBS[k] for k in ("centre", "tilt", "stigmation") if k in kinds]
     if "centre" in kinds:
-        knobs.append("PLA")   # centre_disc centres the disc with PLA, in MAG
+        knobs.append("PLA")   # 3.13 centres the beam with PLA, in ALIGN
     for knob in knobs:
         while True:
             reply = s.text(f"Largest single {knob} move per correction, in counts (decimal, or "
@@ -454,25 +454,47 @@ def _move_limits(s: Session, kinds: frozenset[str]) -> dict[str, int]:
 
 
 def _olf_rock(s: Session, kinds: frozenset[str]) -> int | None:
-    """The OLf rock for the camera's tilt and aperture checks, asked once per run.
+    """The OLf rock for the camera's CA check (3.11), asked once per run.
 
-    None when the camera judges neither. The default 0x300 was too small to
-    see the beam's shadow on the F200 (2026-12-04); ``rock <counts>`` at the
-    step changes it again mid-run.
+    None when the camera does not judge the aperture (the tilt is judged on
+    the held, condensed beam and does not rock). The operator rocks "mostly in
+    0x1000 steps" (2026-12-11); there is no fixed ceiling, the maximum OLf
+    bounds it. ``rock <counts>`` at the step changes it again mid-run.
     """
     from ..workflows.nanobeam_procedure import _parse_counts
-    from ..workflows.optics_session import MAX_OLF_ROCK, OLF_ROCK_WINDOW
+    from ..workflows.optics_session import OPERATOR_OLF_ROCK
 
-    if not kinds & {"tilt", "aperture"}:
+    if "aperture" not in kinds:
         return None
     while True:
-        reply = s.text("OLf rock for the tilt and aperture checks, counts either side of focus "
-                       f"(decimal, or hex as 0x...; at most {MAX_OLF_ROCK:#x}; {OLF_ROCK_WINDOW:#x} "
-                       "was too small to see the shadow on 2026-12-04)?", hex(OLF_ROCK_WINDOW))
+        reply = s.text("OLf rock for the aperture check, counts either side of the reference "
+                       "(decimal, or hex as 0x...)?", hex(OPERATOR_OLF_ROCK))
         counts = _parse_counts(reply)
-        if counts is not None and 0 < counts <= MAX_OLF_ROCK:
+        if counts is not None and counts > 0:
             return counts
-        s.say(f"not an OLf rock: 1 to {MAX_OLF_ROCK:#x} counts")
+        s.say("not an OLf rock: a positive number of counts")
+
+
+def _olf_max(s: Session) -> int:
+    """The maximum OLf value, the operator's: no OLf write above it, and a condense
+    left above it is handed back (user decision 2026-12-11: no fixed OLf limit).
+
+    Asked every run, with OLf as it reads now; it must be above that reading,
+    or nothing could be rocked or condensed upwards.
+    """
+    from ..workflows.nanobeam_procedure import _parse_counts
+
+    olf = int(s.microscope.get_optics_state()["lenses"]["OLf"]["value"])
+    while True:
+        reply = s.text(f"Maximum OLf value (hex, e.g. 0x9017)? OLf reads {olf:#06x} now; nimbus "
+                       "writes no OLf above the maximum, and you keep your condense at or "
+                       "below it.", "").strip()
+        if reply and not reply.lower().startswith("0x"):
+            reply = "0x" + reply
+        value = _parse_counts(reply) if reply else None
+        if value is not None and olf < value <= 0xFFFF:
+            return value
+        s.say(f"a maximum OLf is a hex value above the current {olf:#06x}, at most 0xffff")
 
 
 def _small_cla_hole(s: Session) -> int | None:
@@ -489,9 +511,9 @@ def _small_cla_hole(s: Session) -> int | None:
             or has_capability(m, "aperture_control") is False:
         return None
     while True:
-        reply = s.text("nimbus takes the condenser aperture out at SOP 6.3. For SOP 6.6, which "
-                       "CLA hole is the smallest aperture (1-4), or 'hand' to insert it "
-                       "yourself?", "hand").strip().lower()
+        reply = s.text("nimbus takes the condenser aperture out at every CM (3.5) and puts it "
+                       "back (3.10). Which CLA hole is the small (10 µm) aperture (1-4), or "
+                       "'hand' to move it yourself?", "hand").strip().lower()
         if reply == "hand":
             return None
         if reply in ("1", "2", "3", "4"):
@@ -520,8 +542,10 @@ def _camera_for(s: Session) -> tuple[Any, frozenset[str]]:
             break
         s.say(f"not a camera-judged kind: {unknown}")
     exposure = {"probe": float(s.text("Probe exposure in s (ALIGN)?", "0.001"))}
-    if "centre" in kinds:
-        exposure["disc"] = float(s.text("Disc exposure in s (MAG, the PLA centring)?", "0.01"))
+    unused = sorted(kinds - set(S12_CAMERA_KINDS))
+    if unused:
+        s.say(f"{unused}: not judged by the camera in the per-CM loop (the operator does "
+              "them); ignored.")
     return CameraObserver(m, exposure_s=exposure), kinds
 
 
@@ -536,9 +560,16 @@ def s12_manual_alignment(s: Session) -> dict:
                  "which steps the camera judges)?"):
         return {"status": "skipped by operator"}
     from ..workflows.decision_records import DecisionLog
-    from ..workflows.nanobeam_procedure import SUPERVISION, AlignmentEngine, nanobeam_procedure
+    from ..workflows.nanobeam_procedure import (PER_CM_FINAL, PER_CM_STEP, SUPERVISION,
+                                                AlignmentEngine, per_cm_procedure)
 
-    target = int(s.text("Target CM (hex)?", "4000"), 16)
+    s.say("The per-CM loop (operator, 2026-12-11): start in MAG on the specimen after the "
+          f"regular STEM alignment at CM 0. At each CM, {PER_CM_STEP:#x} apart: CM up and CL3 "
+          "focus on the HAADF image in MAG; then in vacuum, in ALIGN: CA and HAADF out, rock "
+          "OLf, condense with OLf, BA2/BA1 on that spot, OLf back, CA in and checked, PLA; "
+          "then MAG and HAADF in.")
+    target = int(s.text("Final CM (hex)?", f"{PER_CM_FINAL:x}"), 16)
+    olf_max = _olf_max(s)
     camera, kinds = _camera_for(s)
     supervise = "off"
     if camera is not None:
@@ -555,12 +586,12 @@ def s12_manual_alignment(s: Session) -> dict:
         result = AlignmentEngine(s.microscope, ask=s.ask, camera=camera, log=log,
                                  camera_for=kinds if camera is not None else None,
                                  supervise=supervise, step_caps=caps, olf_rock=rock,
-                                 small_cla_hole=small_cla,
+                                 small_cla_hole=small_cla, olf_max=olf_max,
                                  # Beside the log, same attempt number:
                                  # alignment_decisions_2.jsonl <-> alignment_frames_2/
                                  frames_dir=path.with_name(
                                      path.stem.replace("decisions", "frames"))
-                                 ).run(nanobeam_procedure(target_cm=target))
+                                 ).run(per_cm_procedure(final_cm=target))
     except BaseException as exc:   # Ctrl-C too
         # The log is the record of what was done to the column; a failure is
         # exactly when it is needed. Written, then the failure goes on.
@@ -575,7 +606,9 @@ def s12_manual_alignment(s: Session) -> dict:
             judged[record.step] = record.reasoning["judged_by"]
     return {"completed": result.completed, "reason": result.reason,
             "stopped_at": result.stopped_at, "decisions": path.name,
-            "target_cm": hex(target), "camera_for": sorted(kinds), "supervise": supervise,
+            "procedure": "per_cm_loop_2026-12-11",
+            "final_cm": hex(target), "olf_max": hex(olf_max),
+            "camera_for": sorted(kinds), "supervise": supervise,
             "move_limits": ({k: caps[k] for k in sorted(set(_S12_LIMIT_KNOBS.values()) | {"PLA"})}
                             if caps else None),
             "olf_rock": hex(rock) if rock is not None else None,

@@ -44,7 +44,7 @@ the whole package:
 | Vendor interfaces | PyJEM + FEMTUS (JEOL), AutoScript and COM/TIA (Thermo Fisher) |
 | Hardware-validated | HAADF, point EDS, EDS mapping, selected-area diffraction, an unattended particle loop, and 4D-STEM on the JEOL MDP lookup table (F200, from 2026-11-20) |
 | Run on a microscope, under supervision | the guided JEOL nanobeam session (`nimbus nbd-session`); the alignment itself has so far been done by hand |
-| Built, not yet run on a microscope | the camera-judged nanobeam alignment steps, the watchdog's server-side stop, and the client–server wire-schema checks — tested on a simulated column |
+| Built, not yet run on a microscope | the per-CM nanobeam alignment loop and its camera-judged steps, the watchdog's server-side stop, and the client–server wire-schema checks — tested on a simulated column |
 | Archives | validated against the reference NeXus validator |
 
 Two of the three deployments run with no electronic lab notebook at all, and
@@ -196,19 +196,25 @@ accepted).
 
 ### Nanobeam alignment and 4D-STEM (JEOL, supervised)
 
-The quasi-parallel STEM alignment of the F200 NBD SOP (6.2–6.6) runs as a
-procedure: nimbus moves the condenser lenses (through free lens control) and
-the alignment deflectors, measures the probe on the **screen camera**, and
-hands every step it cannot do — probe size, the DF detector, the screen,
-aperture centring — to the operator. On a server with motorised apertures it
-takes the condenser aperture out itself (SOP 6.3), and puts the small one in
-at 6.6 when the operator names its hole; it retracts the HAADF at 6.3, and the
-operator checks the DF detector. The beam tilt (Beam Align 2) is judged the way
-the operator judges it: the bright spot centred in the faint halo around it,
-within a tenth of the halo's width. Without a camera configured, the operator judges each step by eye
-and nimbus still makes the CM ramp, the mode switches and the copy into MAG,
-recording everything. A completed alignment is kept; when a run stops, the
-operator chooses to restore the column or keep it as it is.
+The quasi-parallel STEM alignment runs as a per-CM loop (the operator's
+procedure of 2026-12-11): CM is raised in 0x2000 steps from the regular STEM
+alignment at CM 0 up to a final CM (default 0x8000), and at each CM the
+HAADF image is focused with CL3 in MAG, then in ALIGN — the beam in reciprocal
+space at a very high camera length, over vacuum, with the condenser aperture
+and HAADF out — the spot is condensed with OLf, the tilt (Beam Align 2) and
+centre (Beam Align 1) are set on it, OLf goes back, the small aperture goes in
+and is checked by rocking OLf, and PLA centres the beam. nimbus steps CM,
+switches modes, moves the aperture and the HAADF, returns OLf, and can judge
+BA2, BA1, the aperture check and PLA on the **screen camera**; the operator
+focuses with CL3, moves to vacuum and back, condenses with OLf and sets the
+CL stigmator. The tilt is judged the way the operator judges it: the bright
+spot centred in the faint halo around it, within a tenth of the halo's width.
+OLf has no fixed limit: the operator gives the maximum OLf value at the start
+of each run and nimbus writes nothing above it. Without a camera configured,
+the operator judges every step by eye. A completed alignment is kept; when a
+run stops, the operator chooses to restore the column or keep it as it is.
+**The per-CM loop is tested on the simulated column only**; the alignment
+used on the instrument so far is done by hand.
 The capture then parks the beam on a grid and records one
 diffraction pattern per point on the bottom camera (TVCAM_B):
 
