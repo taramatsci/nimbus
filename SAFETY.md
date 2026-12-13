@@ -46,7 +46,7 @@ diffraction default is spot 9 rather than the spot 3 used for STEM and
 spectroscopy. For any camera acquisition, confirm the beam and exposure are
 appropriate for the specimen and sensor.
 
-### Point-by-point 4D-STEM (`experiments.pointwise_4dstem`, `experiments.lut_4dstem`, `examples/nanobeam_4dstem.ipynb`)
+### Point-by-point 4D-STEM (`experiments.pointwise_4dstem`, `experiments.lut_4dstem`, `examples/particle_4dstem.ipynb`)
 
 Fires the bottom camera (TVCAM_B on the F200) at every scan point with a parked
 beam, and **moves the HAADF detector** (user decision 2026-11-11): in for the

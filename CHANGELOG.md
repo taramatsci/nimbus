@@ -25,7 +25,19 @@
   `summary()` for an acquisition's `extra_parameters`; `write_decisions(dir)`
   copies the log beside an archive. Who judges a step is a parameter
   (`camera`, `camera_for`), so the same call runs with fewer answers as the
-  camera controllers are settled. `olf_max` is required. Mock only.
+  camera controllers are settled. `olf_max` is required. It also saves
+  `alignment_summary.json`, so a later session names the alignment by its
+  folder (`load_alignment_summary`, `copy_decisions`). `alignments.nanobeam.
+  simulated` gives the mock a motorised CA and a simulated operator for it.
+  Mock only; the algorithm itself is unchanged and still being worked on.
+- **`examples/nanobeam_alignment.ipynb`**: the alignment alone — the starting
+  state, `align_nanobeam`, what it did (who judged each step, the decisions,
+  the check frames), and, as a separate cell for the end of the day, the
+  return to normal STEM from the saved baseline.
+- **`examples/particle_4dstem.ipynb` records the alignment its scans use**:
+  `ALIGNMENT_SESSION` names an alignment already done, or `ALIGN = True`
+  aligns first. Its summary is archived with every particle's run and its
+  decision log copied beside each archive.
 - **`examples/particle_eds.ipynb`**: the session `particle_loop` runs as one
   function, as cells — survey, particles found, the operator confirms, then
   `run_point_eds` (or `run_point_multimodal` for a pattern too) at each
@@ -43,12 +55,10 @@
 ### Removed
 
 - **`nanobeam_capture.align_and_scan`** (align, ask the operator, scan): it is a
-  session, not a building block. The alignment half is now the block
-  `align_nanobeam`; the session is the notebook
-  `examples/nanobeam_4dstem.ipynb`: `align_nanobeam`, the operator's
-  confirmation (recorded), the LUT 4D-STEM scan with the alignment's summary
-  archived under `run_parameters.caller`, the decision log beside the
-  archive, and optionally the return to normal STEM.
+  session, not a building block. The alignment is now the block
+  `align_nanobeam` (run alone in `examples/nanobeam_alignment.ipynb`), and a
+  scan after it is `particle_4dstem.ipynb` with the alignment's session
+  folder, or `nimbus lut-4dstem` for a plain grid.
   `nimbus.workflows.nanobeam_capture` no longer imports. Run on the mock only.
 
 ### Fixed

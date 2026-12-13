@@ -5,6 +5,6 @@
 camera, HAADF sharpness, the operator) and ``normal_stem`` (back to normal
 STEM, SOP 6.11). ``align`` puts them together as one call,
 ``align_nanobeam``: baseline, the per-CM loop, the decision log. Aligning and
-then acquiring is a session, so it is a notebook:
-``examples/nanobeam_4dstem.ipynb``.
+then acquiring is a session: ``examples/nanobeam_alignment.ipynb`` aligns,
+and ``examples/particle_4dstem.ipynb`` names that alignment with every scan.
 """

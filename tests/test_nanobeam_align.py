@@ -62,3 +62,25 @@ def test_the_saved_baseline_takes_the_column_back(tmp_path):
                        session_dir=tmp_path, final_cm=0x2000, small_cla_hole=2)
     report = return_to_normal_stem(scope, a.baseline, ask=lambda p: "done")
     assert report["mismatches"] == {} and "CM" in report["released"]
+
+
+def test_a_later_session_can_name_the_alignment_from_its_folder(tmp_path):
+    from nimbus.alignments.nanobeam.align import copy_decisions, load_alignment_summary
+
+    scope = _loop_scope()
+    a = align_nanobeam(scope, ask=_loop_operator(scope, []), olf_max=_reference(scope) + 0x1000,
+                       session_dir=tmp_path / "s", final_cm=0x2000, small_cla_hole=2)
+    assert load_alignment_summary(tmp_path / "s") == json.loads(json.dumps(a.summary()))
+    copied = copy_decisions(tmp_path / "s", tmp_path / "run")
+    assert copied.read_text() == a.decisions_path.read_text()
+    with pytest.raises(FileNotFoundError):
+        load_alignment_summary(tmp_path / "empty")
+
+
+def test_the_simulated_column_aligns(tmp_path):
+    from nimbus.alignments.nanobeam.simulated import simulated_column
+
+    col = simulated_column(say=None)
+    a = align_nanobeam(col.microscope, ask=col.ask, olf_max=col.olf_max, session_dir=tmp_path,
+                       final_cm=0x4000, small_cla_hole=col.small_cla_hole)
+    assert a.completed, a.reason

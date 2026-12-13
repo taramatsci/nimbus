@@ -4,8 +4,10 @@
 acquisition: it saves the normal-STEM starting state (the way back), runs the
 per-CM loop (``per_cm_procedure`` through ``AlignmentEngine``) and writes every
 decision to the session folder, also when the run fails. The acquisition after
-it is the caller's -- e.g. ``examples/nanobeam_4dstem.ipynb`` aligns, then runs
-``run_lut_4dstem``.
+it is the caller's: ``examples/nanobeam_alignment.ipynb`` only aligns;
+``examples/particle_4dstem.ipynb`` can align first (or point at an earlier
+session folder, ``load_alignment_summary``) and archives the summary with every
+scan.
 
 Who judges each step is a parameter, not a different function: today the
 operator judges most steps (``camera=None``); as the camera controllers are
@@ -15,6 +17,8 @@ answers, until it runs unattended.
 
 from __future__ import annotations
 
+import json
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Collection
@@ -26,6 +30,8 @@ from .procedure import PER_CM_FINAL, PER_CM_STEP, AlignmentEngine, EngineResult,
 #: Written in the session folder, and by ``write_decisions`` beside an archive.
 DECISIONS_FILE = "alignment_decisions.jsonl"
 BASELINE_FILE = "normal_stem_baseline.json"
+#: ``NanobeamAlignment.summary()``, so a later session can name this alignment.
+SUMMARY_FILE = "alignment_summary.json"
 FRAMES_DIR = "alignment_frames"
 
 
@@ -137,9 +143,25 @@ def align_nanobeam(
     finally:
         log.write_jsonl(decisions)        # the record of what was done to the column
 
-    return NanobeamAlignment(
+    aligned = NanobeamAlignment(
         completed=result.completed, reason=result.reason, stopped_at=result.stopped_at,
         final_cm=final_cm, olf_max=olf_max, session_dir=session, decisions_path=decisions,
         baseline=baseline, baseline_path=baseline_path, judged_by=_judged_by(log),
         log=log, engine=result,
     )
+    (session / SUMMARY_FILE).write_text(json.dumps(aligned.summary(), indent=1), encoding="utf-8")
+    return aligned
+
+
+def load_alignment_summary(session_dir: str | Path) -> dict[str, Any]:
+    """The summary ``align_nanobeam`` saved in ``session_dir``, for a later acquisition.
+
+    Raises ``FileNotFoundError`` when the folder holds no alignment.
+    """
+    return json.loads((Path(session_dir) / SUMMARY_FILE).read_text(encoding="utf-8"))
+
+
+def copy_decisions(session_dir: str | Path, directory: str | Path) -> Path:
+    """An alignment session's decision log, copied beside an archive."""
+    Path(directory).mkdir(parents=True, exist_ok=True)
+    return Path(shutil.copy2(Path(session_dir) / DECISIONS_FILE, Path(directory) / DECISIONS_FILE))

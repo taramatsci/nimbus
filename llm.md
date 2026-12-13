@@ -108,7 +108,7 @@ there ends any MDP hold, blanks the beam and refuses exposures until cleared.
 | `wire/` | The client half of the wire contract: load the schema, validate, `WireContract` (§2) |
 | `experiments/` | **Building blocks** (§6, invariant 14): one acquisition each, with its own safety checks and archiving — not a user's session. `single_frame`, `point_eds`, `eds_map`, `saed`, `tem_camera` (real-space TEM camera image), `tomography`, `multi_modal_particle` (the particle loop), `pointwise_4dstem` (one survey, then a parked beam and a pattern per point), `lut_4dstem` (the same with the beam placed and held by the JEOL MDP lookup table; on JEOL `pointwise_4dstem` hands over to it; `take_mdp_survey` and `reference_survey=` register a scan to an earlier survey). `multi_modal_particle` is a pre-rule recipe: its notebook is `examples/particle_eds.ipynb`, and the module is removed once that has run on the column. `point_eds` takes `settle_s` and `extra_parameters` |
 | `procedures/` | Closed-loop steps that experiments and notebooks compose: autofocus, beam shift, eucentric height, grid scan, stage alignment, live view, EDS map scan, stage bookmark. Was `workflows/` until 2026-12-13; `nimbus.workflows` still imports, with a deprecation warning |
-| `alignments/` | Column alignments (§5a): `optics_session.py` (the only way optics are changed: caps, record, restore), `decision_records.py`, `check_frames.py`; `nanobeam/` holds the nanobeam alignment: `procedure.py` (the per-CM loop as data, `AlignmentEngine`), `controllers.py`, `observers.py`, `normal_stem.py`, and `align.py` (`align_nanobeam`: baseline + per-CM loop + decision log in one call; the block a session calls before a nanobeam acquisition). Align-then-scan is `examples/nanobeam_4dstem.ipynb` |
+| `alignments/` | Column alignments (§5a): `optics_session.py` (the only way optics are changed: caps, record, restore), `decision_records.py`, `check_frames.py`; `nanobeam/` holds the nanobeam alignment: `procedure.py` (the per-CM loop as data, `AlignmentEngine`), `controllers.py`, `observers.py`, `normal_stem.py`, and `align.py` (`align_nanobeam`: baseline + per-CM loop + decision log in one call; the block a session calls before a nanobeam acquisition). `simulated.py` (a mock column and operator for it). The alignment alone is `examples/nanobeam_alignment.ipynb`; `particle_4dstem.ipynb` names it by its session folder |
 | `nxem/` | The record. `tree.py` (backend-neutral IR), `build.py`, `zarr_store.py`, `hdf5.py`, `sink.py` (Zarr working store), `datacube.py` (a 4D-STEM cube filled pattern by pattern, with a done map), `package.py` (Zarr → `.nxs`), `preview.py` |
 | `metadata/` | `snapshot.py` (instrument state per event), `conventions.py` (sample ids, materials), `sample.py`, `operator.py`, `provenance.py`, `fields.py`, `camera_lengths.py`, `ed_calibration.py` |
 | `runs/` | Run lifecycle. `teardown.py` (`run_context`), `storage.py` (`archived_run`, `deposit_run`), `sink.py` (the `Sink` protocol), `resume.py`, `errors.py`, `logging.py`, `large_tier.py` (multipart upload of large archives to S3/MinIO), `conditions.py` (each experiment's declared pre- and postconditions), `safe_state.py` (blank the beam when a run fails), `watchdog.py` (`nimbus watchdog`: the stop file, disk and progress checks) |
@@ -292,7 +292,7 @@ column; not yet run on the microscope.**
   `AlignmentEngine`, with handovers, `on_fail` edges and a loop guard.
   `per_cm_procedure(final_cm=0x8000)` is the procedure (SOP 3.1–3.14 once per CM,
   0x2000 steps from CM 2000; CM 0 is the regular STEM alignment); `nimbus nbd-session`
-  s12 and `align_nanobeam` (`alignments/nanobeam/align.py`, called by `examples/nanobeam_4dstem.ipynb`) run it. By hand: CL3 focus on the HAADF image (MAG), the moves
+  s12 and `align_nanobeam` (`alignments/nanobeam/align.py`, run alone in `examples/nanobeam_alignment.ipynb`) run it. By hand: CL3 focus on the HAADF image (MAG), the moves
   to vacuum and back, the OLf condense, the CL stigmator. **OLf back:** nimbus undoes its
   own OLf writes; if the operator moved the knob it asks them to turn it back (or writes
   the reference under FLC on `write`, and frees the knob before the next by-hand OLf step),
@@ -313,9 +313,10 @@ column; not yet run on the microscope.**
   first; **the HAADF is moved by nimbus** — in for every survey, out for the
   patterns, restored at the end — because the F200 camera cannot see past it.
   Test with `DetectorMockMicroscope`, which enforces that; the plain mock has
-  no detector mechanics and let the conflict through). Align-then-scan is the
-  notebook `examples/nanobeam_4dstem.ipynb` (scan only after a completed
-  alignment and the operator's "scan"; decisions written beside the archive).
+  no detector mechanics and let the conflict through). A scan records its
+  alignment by the session folder `align_nanobeam` wrote
+  (`load_alignment_summary` into `extra_parameters`, `copy_decisions` beside
+  the archive), as `examples/particle_4dstem.ipynb` does.
 - **On the F200 the capture is `experiments/lut_4dstem`** (`nimbus lut-4dstem`,
   run on the column from 2026-11-20): one MDP survey, then each pattern with
   the beam placed by the MDP lookup table and held through the exposure, in one
