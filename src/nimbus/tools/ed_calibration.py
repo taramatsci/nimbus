@@ -1,16 +1,17 @@
 """Record what a diffraction camera's pixels are worth in reciprocal space.
 
     nimbus ed-calibration add --camera TVCAM_B --camera-length 300mm \
-        --scale 0.000614 --unit 1/A
+        --illumination STEM --scale 0.000614 --unit 1/A
     nimbus ed-calibration list
     nimbus ed-calibration list --camera TVCAM_B
+    nimbus ed-calibration fit <run dir> [--record]   # measure it from an Au pattern
 
 **The instrument cannot answer this and nimbus will not guess it.** FEMTUS
 draws a scalebar on a diffraction pattern but does not persist the number:
 measured 2026-09-02, its worksheet reports ``{Scale: 216663, Unit: Nanometer}``
 in both MAG and DIFF — the sensor's pixels-per-metre, real space, identical in
 either mode. So the reciprocal scale is measured by the operator against a
-standard and typed in here.
+standard and typed in here -- or fitted from an Au pattern with ``fit``.
 
 **Measure it per camera length.** Camera lengths are discrete lens settings and
 do not scale linearly, so one entry does not cover another. A length with no
@@ -33,6 +34,8 @@ import sys
 
 from ..metadata.ed_calibration import (
     CALIBRATION_FILE_ENV_VAR,
+    ILLUMINATIONS,
+    parse_illumination,
     binning_key,
     STORED_UNIT,
     UNIT_TO_INV_NM,
@@ -59,9 +62,10 @@ def _cmd_list(camera: str | None) -> int:
     if camera:
         store = {k: v for k, v in store.items() if k == camera}
 
-    # Counted at the leaf: the store is camera -> length -> binning, so
-    # summing the middle level reports lengths and calls two binnings one.
-    total = sum(len(b) for lengths in store.values() for b in lengths.values())
+    # Counted at the leaf: the store is camera -> length -> binning ->
+    # illumination, so summing a middle level would merge distinct entries.
+    total = sum(len(i) for lengths in store.values() for b in lengths.values()
+                for i in b.values())
     print(f"{total} calibration(s) in {path}")
     if not total:
         print("\n  Nothing measured yet. Every diffraction pattern will carry")
@@ -75,10 +79,11 @@ def _cmd_list(camera: str | None) -> int:
         # 1500 between 100 and 250, which is where an operator looks for a
         # missing entry and does not find it.
         for length in sorted(store[name], key=lambda v: int(v)):
-          for binning in sorted(store[name][length]):
-            entry = store[name][length][binning]
+          for binning, illumination in sorted(
+                  (b, i) for b in store[name][length] for i in store[name][length][b]):
+            entry = store[name][length][binning][illumination]
             scale = entry.get("scale_inv_nm")
-            line = (f"    {length:>6} mm  bin {binning:<8} "
+            line = (f"    {length:>6} mm  bin {binning:<8} {illumination:<12} "
                     f"{scale:.6g} {STORED_UNIT}")
             entered = entry.get("entered_unit")
             if entered and entered.lower().replace(" ", "") not in ("1/nm", "nm-1"):
@@ -129,6 +134,7 @@ def _cmd_add(args) -> int:
         millimetres = parse_camera_length_mm(args.camera_length)
         scale_inv_nm = to_inv_nm(args.scale, args.unit)
         binning = _parse_binning(args.binning)
+        illumination = parse_illumination(args.illumination)
     except ValueError as exc:
         print(f"refused: {exc}")
         return 1
@@ -146,6 +152,7 @@ def _cmd_add(args) -> int:
         args.camera,
         millimetres,
         binning=binning,
+        illumination=illumination,
         scale_inv_nm=scale_inv_nm,
         entered_value=args.scale,
         entered_unit=args.unit,
@@ -154,7 +161,8 @@ def _cmd_add(args) -> int:
         note=args.note,
     )
 
-    print(f"{args.camera} at {millimetres} mm, binning {binning_key(binning)}: "
+    print(f"{args.camera} at {millimetres} mm, binning {binning_key(binning)}, "
+          f"illumination {illumination}: "
           f"{scale_inv_nm:.6g} {STORED_UNIT}")
     # Echoed whenever a conversion happened, so a factor-of-ten mistake is
     # visible at the moment it is made rather than in a d-spacing months later.
@@ -207,6 +215,12 @@ def main(argv: list[str] | None = None) -> int:
                              "pixel pitch, so a calibration measured at one "
                              "does not hold at another, and they are stored "
                              "separately")
+    adding.add_argument("--illumination", required=True,
+                        metavar="|".join(ILLUMINATIONS),
+                        help="what the standard was measured under: STEM (any STEM "
+                             "pattern, e.g. the 4D-STEM route) or TEM/<probe mode>. "
+                             "Required and never guessed: a scale is only applied "
+                             "to patterns taken under the same illumination")
     adding.add_argument("--sensor-pitch", type=float, default=None,
                         help="metres per sensor pixel at the readout used "
                              "(4.6155e-6 on the F200 at full resolution)")
@@ -215,7 +229,16 @@ def main(argv: list[str] | None = None) -> int:
     adding.add_argument("--note", default=None,
                         help="what it was measured against, e.g. 'Au(111) ring'")
 
+    fitting = sub.add_parser("fit", help="measure the scale from an Au pattern or 4D scan")
+    from .ed_calibration_fit import add_arguments
+
+    add_arguments(fitting)
+
     args = parser.parse_args(argv)
+    if args.action == "fit":
+        from .ed_calibration_fit import run
+
+        return run(args)
     if args.action == "list":
         return _cmd_list(args.camera)
     return _cmd_add(args)

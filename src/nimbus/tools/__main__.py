@@ -47,6 +47,26 @@ COMMANDS: dict[str, tuple[str, str]] = {
         "nimbus.tools.check_catalog",
         "check a catalog instance behaves the way nimbus assumes",
     ),
+    "nbd-session": (
+        "nimbus.tools.nbd_session",
+        "guided first session for the nanobeam work: API questions, one answer each",
+    ),
+    "lut-4dstem": (
+        "nimbus.tools.lut_4dstem",
+        "point-by-point 4D-STEM on JEOL, beam placed by the MDP lookup table",
+    ),
+    "plot-4d": (
+        "nimbus.tools.plot_4d",
+        "average diffraction pattern, survey and virtual images of a 4D-STEM run",
+    ),
+    "check-points": (
+        "nimbus.tools.check_points",
+        "check a 4D-STEM run's stalled or stale patterns against their neighbours",
+    ),
+    "watchdog": (
+        "nimbus.runs.watchdog",
+        "watch the archive disk and running scans; ask a scan to stop when unsafe",
+    ),
     "check-link": (
         "nimbus.tools.check_link",
         "diagnose the link to a microscope, layer by layer",

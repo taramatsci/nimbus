@@ -31,16 +31,19 @@ from ..microscopes.transport import HOST_ENV_VAR
 MODELS = ("f200", "arm200f")
 
 
-def format_report(payload: dict) -> str:
+def format_report(payload: dict, what: str = "current-like") -> str:
     """Table of what exists, what it returned, and what refused."""
     findings = list(payload.get("findings") or [])
     words = ", ".join(payload.get("matched_on") or [])
 
     lines = [
-        "current-like readings exposed by PyJEM on this instrument",
+        f"{what} readings exposed by PyJEM on this instrument",
         f"  (names containing: {words})",
         "",
     ]
+    if not findings and what != "current-like":
+        return "\n".join(lines + ["  NONE: no zero-argument getter matches. The watchdog "
+                                   "cannot sample vacuum on this instrument."])
     if not findings:
         lines += [
             "  NONE.",
@@ -104,6 +107,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default="f200", choices=MODELS)
     parser.add_argument("--host", default=None, help=f"defaults to ${HOST_ENV_VAR}")
     parser.add_argument("--port", type=int, default=7002)
+    parser.add_argument("--vacuum", action="store_true",
+                        help="list vacuum / valve readings instead (for the watchdog's "
+                             "--watch-read on the server)")
     args = parser.parse_args(argv)
 
     from ..microscopes.jeol import ARM200FMicroscope, F200Microscope
@@ -124,6 +130,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 3
 
+        if args.vacuum:
+            payload = microscope.discover_vacuum()
+            print(format_report(payload or {}, what="vacuum / valve"))
+            print("\nA reading that answers can be sampled by the watchdog: restart the "
+                  "server with --watch-read <owner>.<name> (repeatable).")
+            return 0
         payload = microscope.discover_currents()
         print(format_report(payload or {}))
         return 0

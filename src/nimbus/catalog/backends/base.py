@@ -146,11 +146,15 @@ class CatalogBackend(Protocol):
         """
         ...
 
-    def attach(self, identifier: str, path: str, *, external: bool = False) -> None:
+    def attach(self, identifier: str, path: str, *, external: bool = False,
+               size_bytes: int | None = None, sha256: str | None = None) -> None:
         """Attach a payload, or a reference to one held elsewhere.
 
         ``external=True`` means the bytes live outside the catalog and the
         record carries a URI, size and checksum instead. The catalog cannot
         verify objects it did not write, so integrity checking is ours.
+        ``size_bytes``/``sha256`` are given when the checksum was computed
+        elsewhere -- by the large-tier uploader, which hashes while it uploads,
+        so a multi-GB file is not read a second time.
         """
         ...

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from scipy.ndimage import shift as ndshift
+
+ndshift = pytest.importorskip("scipy.ndimage", reason="the `analysis` extra").shift
 
 from nimbus.microscopes.capabilities import CapabilityUnavailableError
 from nimbus.microscopes.types import HAADFFrame

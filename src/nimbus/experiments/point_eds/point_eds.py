@@ -195,6 +195,7 @@ def _run_point(
 
         with run_context(
             "point_eds",
+            microscope=microscope,
             sink=sink,
             run_id=run_files.run_id,
             sample_id=sample_id,

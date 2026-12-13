@@ -2,7 +2,7 @@
 
     export NIMBUS_ED_CALIBRATION_FILE=/scratch/nimbus_site_files/ed_calibration.json
     nimbus ed-calibration add --camera TVCAM_B --camera-length 300mm \
-        --scale 0.000614 --unit 1/A
+        --illumination STEM --scale 0.000614 --unit 1/A
     nimbus ed-calibration list
 
 **Why this is a file and not a number the instrument reports.** FEMTUS draws a
@@ -66,7 +66,7 @@ _CAMERA_LENGTH_RE = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*(mm|cm|m)?\s*$", re.I)
 #: Camera, length and binning already warned about, so a series of fifty
 #: patterns at an uncalibrated setting warns once rather than fifty times.
 #: Binning is part of the key because changing it is a different miss.
-_WARNED: set[tuple[str, int, str]] = set()
+_WARNED: set[tuple[str, int, str, str]] = set()
 
 
 def reset_warning_state() -> None:
@@ -164,6 +164,78 @@ def binning_key(binning: tuple[int, int] | None) -> str:
     return f"{int(binning[0])}x{int(binning[1])}"
 
 
+#: The probe-mode names ``GetProbeMode`` reports, from one table.
+PROBE_MODES = ("TEM", "EDS", "NBD", "CBD")
+
+#: Every illumination key a calibration can be stored under.
+ILLUMINATIONS = ("STEM",) + tuple(f"TEM/{m}" for m in PROBE_MODES) + ("TEM/unknown", "unknown")
+
+
+def illumination_key(imaging_mode: str | None, probe_mode_raw: Any = None) -> str:
+    """The illumination a pattern was formed under, as a calibration key.
+
+    **Why it is in the key** (automation brief, Part 7 "Probe mode, and NBD"):
+    the convergence and the lens settings that form the pattern differ between
+    illuminations, so a reciprocal scale measured under one is not known to
+    hold under another, and nothing recorded which one an entry was measured
+    with until 2026-11-22.
+
+    - ``"STEM"``: STEM, any probe. Probe mode is not part of it, because on the
+      F200 ``GetProbeMode`` read ``[0, 'TEM']`` in STEM ALIGN and MAG alike
+      (2026-08-11, 2026-11-16): it does not describe STEM illumination.
+    - ``"TEM/<mode>"``: TEM with the probe mode read cleanly (TEM, EDS, NBD,
+      CBD); ``"TEM/unknown"`` when it was not.
+    - ``"unknown"``: the imaging mode was not read (an older server, a failed
+      read, an entry written before the key existed). **Its own key, never
+      relabelled** -- the ``binning_key`` rule: likely is not measured.
+    """
+    mode = str(imaging_mode or "").strip().upper()
+    if mode == "STEM":
+        return "STEM"
+    if mode != "TEM":
+        return "unknown"
+    name = None
+    if isinstance(probe_mode_raw, (list, tuple)) and len(probe_mode_raw) >= 2:
+        try:
+            index, name = int(probe_mode_raw[0]), str(probe_mode_raw[1]).strip().upper()
+        except (TypeError, ValueError):
+            name = None
+        else:
+            # Both halves must agree with the one table, or the read is not trusted.
+            if not (0 <= index < len(PROBE_MODES) and PROBE_MODES[index] == name):
+                name = None
+    return f"TEM/{name}" if name in PROBE_MODES else "TEM/unknown"
+
+
+def parse_illumination(text: str) -> str:
+    """Operator input -> a key. ``stem``, ``tem/nbd``, ``TEM-NBD``, ``unknown``."""
+    cleaned = str(text).strip().upper().replace("-", "/").replace(":", "/")
+    if cleaned == "UNKNOWN":
+        return "unknown"
+    if cleaned == "TEM/UNKNOWN":
+        return "TEM/unknown"
+    if cleaned in ILLUMINATIONS:
+        return cleaned
+    raise ValueError(
+        f"illumination {text!r} is not one of {', '.join(ILLUMINATIONS)}. STEM for any "
+        "STEM pattern (the 4D-STEM route); TEM/<probe mode> for TEM diffraction."
+    )
+
+
+def _normalised(store: dict[str, Any]) -> dict[str, Any]:
+    """Old files stop at binning (``camera -> length -> binning -> entry``).
+
+    Read as illumination ``unknown`` -- never relabelled -- so every file has
+    the same four levels: ``camera -> length -> binning -> illumination``.
+    """
+    for lengths in store.values():
+        for binnings in lengths.values():
+            for key, node in list(binnings.items()):
+                if isinstance(node, dict) and "scale_inv_nm" in node:
+                    binnings[key] = {"unknown": {**node, "illumination": "unknown"}}
+    return store
+
+
 def calibration_path() -> Path | None:
     """Where the calibrations live, or ``None`` when no site is configured."""
     explicit = (os.environ.get(CALIBRATION_FILE_ENV_VAR) or "").strip()
@@ -179,7 +251,7 @@ def calibration_path() -> Path | None:
 
 
 def read_calibrations() -> dict[str, dict[str, Any]]:
-    """Everything on file, ``{camera: {length_mm: entry}}``.
+    """Everything on file, ``{camera: {length_mm: {binning: {illumination: entry}}}}``.
 
     A missing file is not an error: a lab that has never calibrated a camera is
     in a legitimate state, and every pattern it takes is honestly uncalibrated.
@@ -188,7 +260,7 @@ def read_calibrations() -> dict[str, dict[str, Any]]:
     if path is None or not path.exists():
         return {}
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return _normalised(json.loads(path.read_text(encoding="utf-8")))
     except json.JSONDecodeError as exc:
         raise ValueError(
             f"{path} is not readable as JSON ({exc}). Fix or remove it — a "
@@ -202,6 +274,7 @@ def write_calibration(
     camera_length_mm: int,
     *,
     binning: tuple[int, int] | None = None,
+    illumination: str = "unknown",
     scale_inv_nm: float,
     entered_value: float,
     entered_unit: str,
@@ -242,9 +315,12 @@ def write_calibration(
     if note:
         entry["note"] = str(note)
 
+    illumination = parse_illumination(illumination)
     entry["binning"] = binning_key(binning)
+    entry["illumination"] = illumination
     (store.setdefault(str(camera), {})
-          .setdefault(str(int(camera_length_mm)), {})[binning_key(binning)]) = entry
+          .setdefault(str(int(camera_length_mm)), {})
+          .setdefault(binning_key(binning), {}))[illumination] = entry
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(store, indent=2, sort_keys=True), encoding="utf-8")
     return path
@@ -255,6 +331,7 @@ def lookup(
     camera_length_m: float | None,
     *,
     binning: tuple[int, int] | None = None,
+    illumination: str = "unknown",
     sensor_pitch_m: float | None = None,
     image_shape: tuple[int, int] | None = None,
     warn: bool = True,
@@ -279,26 +356,33 @@ def lookup(
 
     at_length = (read_calibrations().get(str(camera)) or {}).get(str(millimetres)) or {}
     wanted = binning_key(binning)
-    entry = at_length.get(wanted)
+    lit = illumination if illumination in ILLUMINATIONS else "unknown"
+    entry = (at_length.get(wanted) or {}).get(lit)
     if entry is None:
-        if warn and (str(camera), millimetres, wanted) not in _WARNED:
-            _WARNED.add((str(camera), millimetres, wanted))
-            # The binning is named because this is the miss an operator is
-            # most likely to be surprised by: a 300 mm entry exists, they
-            # changed the binning in the GUI, and a message saying only
-            # "no calibration at 300 mm" would look like the file was lost.
-            others = ", ".join(sorted(at_length)) or "none"
+        if warn and (str(camera), millimetres, wanted, lit) not in _WARNED:
+            _WARNED.add((str(camera), millimetres, wanted, lit))
+            # Binning and illumination are named because these are the misses
+            # an operator is most likely to be surprised by: a 300 mm entry
+            # exists, but at another binning or measured under another
+            # illumination, and "no calibration at 300 mm" would look like the
+            # file was lost.
+            have = ", ".join(f"{b} {i}" for b in sorted(at_length)
+                             for i in sorted(at_length[b])) or "none"
+            hint = ("" if lit != "unknown" else
+                    " The illumination is 'unknown' because the server did not report "
+                    "the imaging mode -- an older server; re-stage it.")
             warnings.warn(
                 f"no ED calibration for {camera} at {millimetres} mm, binning "
-                f"{wanted}, so this pattern has no reciprocal axis "
-                f"(calibrated binnings at this length: {others}). Binning "
-                "multiplies the pixel pitch, so another binning's scale does "
-                "not apply. The inputs are archived, so a calibration measured "
-                "later still applies to this pattern. Add one with:\n\n"
+                f"{wanted}, illumination {lit}, so this pattern has no reciprocal "
+                f"axis (on file at this length: {have}). Binning multiplies the "
+                "pixel pitch and the illumination changes how the pattern is "
+                "formed, so another entry's scale does not apply." + hint +
+                " The inputs are archived, so a calibration measured later still "
+                "applies to this pattern. Add one with:\n\n"
                 f"    nimbus ed-calibration add --camera {camera} "
                 f"--camera-length {millimetres}mm --binning {wanted} "
-                "--scale <value> --unit 1/A"
-                "\n\nWarned once per camera, length and binning.",
+                f"--illumination {lit} --scale <value> --unit 1/A"
+                "\n\nWarned once per camera, length, binning and illumination.",
                 RuntimeWarning,
                 stacklevel=3,
             )

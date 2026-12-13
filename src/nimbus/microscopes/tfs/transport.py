@@ -32,6 +32,10 @@ def _default_client_id() -> str:
     return f"{user}@{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
 
 
+class ServerReplyTimeout(TimeoutError):
+    """No reply within the caller's bound: the server stopped, or is still busy."""
+
+
 class ZMQTransport:
     """ZMQ REQ-socket transport, paired with a per-instrument TFS server
     (``themis_server.py`` etc.) on the microscope PC.
@@ -86,7 +90,22 @@ class ZMQTransport:
                 f"Unexpected ping reply from {self.host}:{self.port}: {reply!r}"
             )
 
-    def send(self, message: dict[str, Any]) -> dict[str, Any]:
+    #: ``send`` takes ``timeout_s``: a client may bound its wait for a reply.
+    supports_reply_timeout = True
+
+    def send(self, message: dict[str, Any], timeout_s: float | None = None) -> dict[str, Any]:
+        """Send one message and wait for its reply.
+
+        ``timeout_s`` bounds the wait for this reply (None: the transport's
+        own ``send_timeout_ms``, which is unbounded by default). On expiry it
+        raises ``ServerReplyTimeout``; the socket still owes that reply, so the
+        next ``send`` recovers it first (``_recover``) -- drained if it has
+        arrived, else the socket is rebuilt.
+
+        Added 2026-11-30 (H-5): with no bound, a server process that died
+        mid-call left the client waiting for ever, holding a run open with
+        nothing to say so.
+        """
         if self._awaiting_reply:
             self._recover()
         # Protocol 4 is the newest every supported Python can read. PyJEM
@@ -95,7 +114,21 @@ class ZMQTransport:
         payload = {"client_id": self.client_id, **message}
         self._awaiting_reply = True
         self._socket.send(pickle.dumps(payload, protocol=4))
-        reply = pickle.loads(self._socket.recv())
+        if timeout_s is None:
+            raw = self._socket.recv()
+        else:
+            self._socket.setsockopt(zmq.RCVTIMEO, max(1, int(float(timeout_s) * 1000)))
+            try:
+                raw = self._socket.recv()
+            except zmq.error.Again as exc:
+                raise ServerReplyTimeout(
+                    f"no reply to {message.get('type')!r} from {self.host}:{self.port} "
+                    f"within {float(timeout_s):g} s. The server may have stopped, or "
+                    "may still be running it: check its console before retrying."
+                ) from exc
+            finally:
+                self._socket.setsockopt(zmq.RCVTIMEO, self._send_timeout_ms)
+        reply = pickle.loads(raw)
         self._awaiting_reply = False
         message_text = reply.get("reply_message", "")
         if isinstance(message_text, str) and message_text.startswith("error: LockError"):

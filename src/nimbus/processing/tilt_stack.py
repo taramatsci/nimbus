@@ -22,9 +22,15 @@ from dataclasses import dataclass
 from typing import Optional, Sequence
 
 import numpy as np
-from scipy.ndimage import gaussian_filter
-from scipy.ndimage import shift as ndshift
-from skimage.registration import phase_cross_correlation
+
+from .._optional import missing
+
+try:
+    from scipy.ndimage import gaussian_filter
+    from scipy.ndimage import shift as ndshift
+    from skimage.registration import phase_cross_correlation
+except ImportError as exc:  # pragma: no cover - covered by the core-only CI job
+    raise missing("Tilt-stack alignment", exc) from exc
 
 
 @dataclass(slots=True)

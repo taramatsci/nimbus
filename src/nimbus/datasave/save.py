@@ -1,9 +1,8 @@
 """Data saving utilities for multi-modal TEM acquisitions.
 
-Two output formats supported:
-
-  - quantem (Zarr) — primary.
-  - HyperSpy (.hspy) — one file per modality.
+One output format: quantem (Zarr). The HyperSpy (.hspy) savers were removed
+on 2026-11-30 as not worth their dependency weight; the validated archive of
+every run is the NXem ``acquisition.nxs``.
 
 Ported from ``datasave/save.py`` at the repo root. Behaviour preserved;
 class lookup paths updated for the new module location.
@@ -206,120 +205,55 @@ def save_quantem(
         if eds_cube_dispersion_ev is None:
             acq.eds_map.units = ["m", "m", "channel"]
 
-    acq.save(str(path), mode=mode, store=store, compression_level=compression_level)
+    def write(target: str, write_mode: str) -> None:
+        acq.save(target, mode=write_mode, store=store, compression_level=compression_level)
+
+    _save_atomically(path, mode, write)
     print(f"Saved quantem archive → {path}")
 
 
-def save_hyperspy(
-    path,
-    *,
-    haadf_image=None,
-    pixel_to_m=None,
-    mosaic_image=None,
-    mosaic_pixel_to_m=None,
-    ed_image=None,
-    pixel_to_inv_nm=None,
-    eds_spectrum=None,
-    dispersion_ev=None,
-    metadata: Optional[dict] = None,
-):
-    """Save acquisition data as one HyperSpy ``.hspy`` file per modality.
+def _remove(path: Path) -> None:
+    import shutil
 
-    File suffixes: ``_haadf.hspy``, ``_haadf_mosaic.hspy``, ``_ed.hspy``,
-    ``_eds.hspy``. Axes are calibrated (nm for HAADF, 1/nm for ED, keV for
-    EDS).
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+    elif path.exists():
+        path.unlink()
+
+
+def _save_atomically(path, mode: str, write) -> None:
+    """Write to a temporary name beside ``path``, then rename it into place.
+
+    The ``datasave/`` audit (H-5, 2026-11-30): ``save`` wrote straight to the
+    final name, so a failure partway -- a full disk, a Ctrl-C -- left a
+    truncated archive under the name of a good one, with nothing to say so.
+    Now the final name appears only once the archive is complete, and a
+    failed write leaves nothing behind. ``mode="w"`` refuses an existing
+    archive here (the temporary name is always new), ``"o"`` replaces it;
+    any other mode is passed to quantem unchanged and not made atomic.
     """
-    import hyperspy.api as hs
+    import os
 
-    # HyperSpy v2 moved EDS signals to the separate ``exspy`` package.
+    path = Path(path)
+    if mode not in ("w", "o"):
+        write(str(path), mode)
+        return
+    if mode == "w" and path.exists():
+        raise FileExistsError(f"{path} exists; mode='o' overwrites it")
+    temporary = path.with_name(f".{path.stem}.partial-{os.getpid()}{path.suffix}")
+    _remove(temporary)
     try:
-        import exspy
-        EDSTEMSpectrum = exspy.signals.EDSTEMSpectrum
-    except Exception:
-        try:
-            EDSTEMSpectrum = hs.signals.EDSTEMSpectrum
-        except AttributeError:
-            EDSTEMSpectrum = hs.signals.Signal1D
-
-    base = str(Path(path).with_suffix(""))
-    meta = metadata or {}
-
-    def _apply_metadata(sig):
-        for k, v in meta.items():
-            try:
-                sig.metadata.set_item(f"Acquisition_instrument.TEM.{k}", v)
-            except Exception:
-                pass
-
-    if haadf_image is not None:
-        if pixel_to_m is None:
-            raise ValueError("pixel_to_m is required when haadf_image is provided")
-        sig = hs.signals.Signal2D(haadf_image.astype(float))
-        sig.metadata.General.title = "HAADF"
-        scale_nm = pixel_to_m * 1e9
-        for ax in sig.axes_manager.signal_axes:
-            ax.name = "Position"
-            ax.scale = scale_nm
-            ax.units = "nm"
-            ax.offset = 0.0
-        _apply_metadata(sig)
-        out = f"{base}_haadf.hspy"
-        sig.save(out, overwrite=True)
-        print(f"Saved HyperSpy HAADF → {out}")
-
-    if mosaic_image is not None:
-        if mosaic_pixel_to_m is None:
-            raise ValueError(
-                "mosaic_pixel_to_m is required when mosaic_image is provided"
-            )
-        sig = hs.signals.Signal2D(mosaic_image.astype(float))
-        sig.metadata.General.title = "HAADF_mosaic"
-        scale_nm = mosaic_pixel_to_m * 1e9
-        for ax in sig.axes_manager.signal_axes:
-            ax.name = "Position"
-            ax.scale = scale_nm
-            ax.units = "nm"
-            ax.offset = 0.0
-        _apply_metadata(sig)
-        out = f"{base}_haadf_mosaic.hspy"
-        sig.save(out, overwrite=True)
-        print(f"Saved HyperSpy mosaic → {out}")
-
-    if ed_image is not None:
-        if pixel_to_inv_nm is None:
-            raise ValueError("pixel_to_inv_nm is required when ed_image is provided")
-        sig = hs.signals.Signal2D(ed_image.astype(float))
-        sig.metadata.General.title = "ElectronDiffraction"
-        for ax in sig.axes_manager.signal_axes:
-            ax.name = "Scattering vector"
-            ax.scale = pixel_to_inv_nm
-            ax.units = "1/nm"
-            ax.offset = 0.0
-        _apply_metadata(sig)
-        out = f"{base}_ed.hspy"
-        sig.save(out, overwrite=True)
-        print(f"Saved HyperSpy ED → {out}")
-
-    if eds_spectrum is not None:
-        sig = EDSTEMSpectrum(eds_spectrum.astype(float))
-        sig.metadata.General.title = "EDS"
-        ax = sig.axes_manager.signal_axes[0]
-        ax.name = "Energy"
-        if dispersion_ev is not None:
-            ax.scale = dispersion_ev / 1000.0  # eV → keV
-            ax.units = "keV"
-        else:
-            ax.scale = 1.0
-            ax.units = "channel"
-        ax.offset = 0.0
-        _apply_metadata(sig)
-        out = f"{base}_eds.hspy"
-        sig.save(out, overwrite=True)
-        print(f"Saved HyperSpy EDS → {out}")
+        write(str(temporary), "w")
+    except BaseException:
+        _remove(temporary)
+        raise
+    if path.is_dir():
+        _remove(path)
+    os.replace(temporary, path)
 
 
 # ---------------------------------------------------------------------------
-# Loaders — symmetric with the savers above. Reading data back for analysis.
+# Loader — symmetric with the saver above. Reading data back for analysis.
 # ---------------------------------------------------------------------------
 
 
@@ -335,31 +269,3 @@ def load_quantem(path):
     from quantem.core.io import load
 
     return load(str(path))
-
-
-def load_hyperspy(base_path):
-    """Load the per-modality ``.hspy`` files written by :func:`save_hyperspy`.
-
-    ``base_path`` is the acquisition stem (no suffix); this looks for the
-    ``_haadf.hspy`` / ``_haadf_mosaic.hspy`` / ``_ed.hspy`` / ``_eds.hspy``
-    siblings and loads whichever exist. The EDS signal is returned as loaded;
-    call ``.set_signal_type("EDS_TEM")`` on it before quantification.
-
-    Returns a dict mapping modality name (``"haadf"``, ``"mosaic"``, ``"ed"``,
-    ``"eds"``) to its HyperSpy signal. Missing modalities are omitted.
-    """
-    import hyperspy.api as hs
-
-    base = str(Path(base_path).with_suffix(""))
-    suffixes = {
-        "haadf": "_haadf.hspy",
-        "mosaic": "_haadf_mosaic.hspy",
-        "ed": "_ed.hspy",
-        "eds": "_eds.hspy",
-    }
-    signals = {}
-    for modality, suffix in suffixes.items():
-        candidate = Path(f"{base}{suffix}")
-        if candidate.exists():
-            signals[modality] = hs.load(str(candidate))
-    return signals

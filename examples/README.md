@@ -1,0 +1,24 @@
+# Examples
+
+Notebooks that put nimbus's building blocks together into a whole session.
+Each one is a **workflow**: the order of the steps, the loop, and the choices
+(which targets, what to do when one fails) are in the notebook, where you can
+see and change them. The acquisitions themselves, with their safety checks
+and archiving, are in the package.
+
+**Copy a notebook out of this folder before you use it**, then edit your
+copy. That way `git pull` never conflicts with your changes, and the example
+stays a clean starting point for the next person.
+
+Every notebook starts with `MOCK = True`: it runs on the simulated
+microscope, writes to a temporary folder and deposits nothing. Run it like
+that first, then set `MOCK = False` at the microscope. Cells that touch the
+column are marked 🔬 COLUMN. Read [SAFETY.md](../SAFETY.md) before running
+anything that fires a camera.
+
+| Notebook | What it does | Instrument |
+|---|---|---|
+| [`particle_4dstem.ipynb`](particle_4dstem.ipynb) | MDP survey → particles found → you confirm → one 4D-STEM scan per particle, each registered to the survey so drift since is corrected | JEOL F200 (MDP lookup table) |
+
+The examples are run on the mock by the test suite (`tests/test_examples.py`),
+so one that no longer matches the package fails there first.

@@ -60,6 +60,7 @@ def _discover(objects):
     from nimbus.servers.jeol.server import JEOLControl
 
     control = JEOLControl.__new__(JEOLControl)
+    control._tem3 = objects.pop("_tem3", _Tem3(_Empty))
     for attr in _TEM3_ATTRS:
         setattr(control, attr, _Empty())
     for attr, obj in objects.items():
@@ -69,6 +70,43 @@ def _discover(objects):
 
 class _Empty:
     """A TEM3 object exposing nothing of interest."""
+
+
+class _Tem3:
+    """The TEM3 module, as far as the sweep uses it: ``Camera3()``."""
+
+    def __init__(self, camera3):
+        self._camera3 = camera3
+
+    def Camera3(self):
+        return self._camera3()
+
+
+class _Camera3:
+    """PyJEM's Camera3, with the reading the sweep missed until 2026-11-30."""
+
+    def GetCurrentDensity(self):
+        return 12.5                               # pA/cm2 at the film plane
+
+    def GetExposureTime(self):                    # no current word in the name
+        return 1.0
+
+
+def test_camera3_is_swept_and_its_current_density_found():
+    """``Camera3().GetCurrentDensity()`` is on Camera3, which the sweep never opened."""
+    findings = _discover({"_tem3": _Tem3(_Camera3)})["findings"]
+    found = {(f["owner"], f["name"]): f for f in findings}
+    assert found[("Camera3", "GetCurrentDensity")]["value"] == repr(12.5)
+    assert ("Camera3", "GetExposureTime") not in found
+
+
+def test_a_camera3_that_will_not_open_is_reported_not_fatal():
+    def refuse():
+        raise RuntimeError("Camera3 is not available")
+
+    findings = _discover({"_tem3": _Tem3(refuse)})["findings"]
+    (entry,) = [f for f in findings if f["owner"] == "Camera3"]
+    assert "could not open Camera3" in entry["error"]
 
 
 def test_no_setter_is_ever_called():

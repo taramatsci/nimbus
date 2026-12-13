@@ -362,6 +362,7 @@ def test_check_catalog_reports_a_backend_that_duplicates(monkeypatch, capsys):
 
 def test_check_catalog_passes_against_a_conforming_manager(monkeypatch, capsys):
     """And stays quiet when every assumption holds, or it is noise."""
+    pytest.importorskip("kadi_apy", reason="the `catalog` extra")
     from nimbus.catalog.config import HOST_ENV_VAR, PAT_ENV_VAR
     from nimbus.tools import check_catalog
 

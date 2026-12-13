@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 import numpy as np
 
@@ -107,6 +107,8 @@ class TrackedAcquisition:
 class TrackedSeriesResult:
     tilt_steps_rad: tuple[float, ...]
     acquisitions: list[TrackedAcquisition] = field(default_factory=list)
+    #: Why the series stopped between steps, or None when it ran to the end.
+    stopped: Optional[str] = None
 
 
 def _require(microscope, use_live_scan: bool, autofocus: bool = False) -> None:
@@ -217,6 +219,10 @@ def run_tracked_tilt_series(
     sink: Optional[Sink] = None,
     run_id: Optional[str] = None,
     live: Optional[LiveView] = None,
+    #: Asked between steps; truthy ends the run after the step in hand, the
+    #: ordinary way, marked incomplete (2026-12-01). The watchdog's stop file
+    #: is honoured too, whether or not this is given.
+    stop_requested: Optional[Callable[[], bool]] = None,
 ) -> TrackedSeriesResult:
     """Tracked tilt series: stage feed-forward + beam-shift residual + autofocus.
 
@@ -276,6 +282,7 @@ def run_tracked_tilt_series(
 
         with run_context(
             "tracked_tilt_series",
+            microscope=microscope,
             sink=sink,
             snapshot=opening_snapshot,
             run_id=run_files.run_id or run_id,
@@ -288,7 +295,11 @@ def run_tracked_tilt_series(
                     lambda: microscope.stop_live_scan(),
                 )
 
+            run.add_stop(stop_requested)
             for i, delta in enumerate(tilt_steps_rad):
+                if run.should_stop():
+                    result.stopped = run.stop_reason
+                    break
                 if use_live_scan:
                     microscope.start_live_scan(live_dwell, shape, offset)
                 if float(delta) != 0.0:

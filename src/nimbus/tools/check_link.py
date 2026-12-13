@@ -164,6 +164,32 @@ def _identify(transport: Any) -> Check:
     )
 
 
+def _server_build(transport: Any) -> Check:
+    """Is the server the same build as this client? Nothing used to say."""
+    from ..microscopes.server_build import RESTAGE, read_server_build
+
+    reply = transport.send({"type": "identify"})
+    info = reply.get("reply_data") if str(reply.get("reply_message")) == "ok" else None
+    build = read_server_build(info)
+    problems = build.problems()
+    lines = [
+        f"server : nimbus {build.server_version or '?'} {build.server_revision or '(no revision)'}"
+        + (f"  staged {build.build.get('staged_utc')}" if build.build and
+           build.build.get("staged_utc") else ""),
+        f"client : nimbus {build.client_version} {build.client_revision or '(no revision)'}",
+    ]
+    if build.routes is not None:
+        lines.append(f"routes : {len(build.routes)} instructions handled")
+    lines += [f"NOTE: {p}" for p in problems]
+    return Check(
+        "server is current",
+        not problems,
+        build.server_revision or "unknown",
+        "" if not problems else RESTAGE[0].upper() + RESTAGE[1:] + ".",
+        extra=lines,
+    )
+
+
 def _lock(transport: Any) -> Check:
     reply = transport.send({"type": "lock_status"})
     holder = (reply.get("reply_data") or {}) if isinstance(reply.get("reply_data"), dict) else {}
@@ -217,7 +243,7 @@ def run_checks(host: str, port: int, timeout_ms: int = 2000) -> list[Check]:
         return checks
 
     try:
-        for probe in (_identify, _lock, _state):
+        for probe in (_identify, _server_build, _lock, _state):
             try:
                 checks.append(probe(transport))
             except Exception as exc:  # noqa: BLE001 - a failure is the finding

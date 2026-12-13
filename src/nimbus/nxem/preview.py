@@ -138,11 +138,13 @@ def write_preview(
     region_px: tuple[int, int, int, int] | None = None,
     point_px: tuple[int, int] | None = None,
     points_px: Any = None,
-) -> Path | None:
-    """Write a stretched 8-bit preview with a scale bar. ``None`` if skipped.
+) -> Path:
+    """Write a stretched 8-bit preview with a scale bar; return the path.
 
-    Returns the path written, or ``None`` when Pillow is unavailable — the
-    caller should treat that as a missing convenience, not a failed run.
+    Pillow is a core dependency (2026-11-30). It used to be guarded here, and
+    ``None`` returned without it, so an install missing Pillow wrote no
+    preview for any run and said nothing. Now a missing Pillow raises, and the
+    archive's teardown step reports it as a warning without masking the run.
 
     ``region_px`` is ``(left, top, width, height)`` and ``point_px`` is
     ``(row, col)``, both in pixels of ``image`` as passed. They mark **where
@@ -158,11 +160,7 @@ def write_preview(
     at a run a month later cannot tell which part of it the spectrum came
     from, and that is the question they will actually have.
     """
-    try:
-        from PIL import Image, ImageDraw
-    except ImportError:
-        return None
-
+    from PIL import Image, ImageDraw
     import numpy as np
 
     def _font(px: int):

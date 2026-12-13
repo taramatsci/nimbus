@@ -100,10 +100,6 @@ def main(argv: list[str] | None = None) -> int:
     written = write_preview(
         survey, run_dir / args.output, pixel_size_m=pixel_size_m, points_px=points
     )
-    if written is None:
-        print("\nPillow is not installed, so no image was written.")
-        return 1
-
     print(f"\nwrote {written}")
     return 0
 

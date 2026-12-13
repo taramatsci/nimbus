@@ -19,12 +19,23 @@ from nimbus.microscopes.mock import MockMicroscope
 
 
 class TEMMock(MockMicroscope):
-    """A mock in a diffraction mode, which the plain mock is not."""
+    """A mock TEM column whose function mode can be switched."""
 
     mode = "DIFF"
+    imaging_mode = "TEM"
+
+    def get_function_mode(self):
+        self._record("get_function_mode")
+        return {"imaging_mode": self.imaging_mode, "name": self.mode}
+
+    def select_function_mode(self, name, settle_s=0.0):
+        self._record("select_function_mode", name=name, settle_s=settle_s)
+        self.mode = name
+        return {"imaging_mode": self.imaging_mode, "name": self.mode}
 
     def get_instrument_state(self):
         state = super().get_instrument_state()
+        state["imaging_mode"] = self.imaging_mode
         state["function_mode"] = self.mode
         return state
 
@@ -45,34 +56,53 @@ def site(tmp_path, monkeypatch):
 SAMPLE = "fkf-magical-20260907-01"
 
 
-# --- the mode guard -------------------------------------------------------
+# --- mode selection -------------------------------------------------------
 
 
-def test_it_refuses_outside_a_diffraction_mode(site):
-    """A pattern acquired in an imaging mode is an image, and an archive that
-    called it diffraction would not be detectably wrong afterwards."""
-    scope = TEMMock()
-    scope.mode = "SM-MAG"
-    with pytest.raises(RuntimeError, match="not a diffraction mode"):
-        run_saed(scope, sample_id=SAMPLE, exposure=0.1)
-
-
-def test_the_refusal_names_the_mode_it_found(site):
-    scope = TEMMock()
-    scope.mode = "SM-MAG"
-    with pytest.raises(RuntimeError) as excinfo:
-        run_saed(scope, sample_id=SAMPLE, exposure=0.1)
-    assert "SM-MAG" in str(excinfo.value)
-
-
-def test_the_refusal_says_nimbus_will_not_switch_it(site):
-    """Otherwise the obvious next question is "why not just change it?", and
-    the answer — that nimbus reads modes and does not set them — is the design
-    rule rather than a missing feature."""
+def test_it_switches_from_mag_to_diff_before_acquisition(site):
     scope = TEMMock()
     scope.mode = "MAG"
-    with pytest.raises(RuntimeError, match="does not change it"):
+
+    result = run_saed(scope, sample_id=SAMPLE, exposure=0.1, settle_s=0.6)
+
+    assert scope.mode == "DIFF"
+    assert ("select_function_mode", {"name": "DIFF", "settle_s": 0.6}) in (
+        scope.calls
+    )
+    assert result.metadata["instrument_state"]["function_mode"] == "DIFF"
+    assert result.metadata["parameters"]["function_mode_settle_s"] == 0.6
+
+
+def test_it_stays_in_diff_when_already_there(site):
+    scope = TEMMock()
+
+    result = run_saed(scope, sample_id=SAMPLE, exposure=0.1)
+
+    assert not any(call[0] == "select_function_mode" for call in scope.calls)
+    assert result.metadata["parameters"]["function_mode_settle_s"] == 0.0
+
+
+def test_it_does_not_switch_between_stem_and_tem(site):
+    scope = TEMMock()
+    scope.mode = "MAG"
+    scope.imaging_mode = "STEM"
+
+    with pytest.raises(RuntimeError, match="cannot switch between TEM and STEM"):
         run_saed(scope, sample_id=SAMPLE, exposure=0.1)
+    assert not any(call[0] == "select_function_mode" for call in scope.calls)
+
+
+def test_it_refuses_to_acquire_when_diff_readback_does_not_take(site):
+    class RefusesDiff(TEMMock):
+        def select_function_mode(self, name, settle_s=0.0):
+            self._record("select_function_mode", name=name, settle_s=settle_s)
+            return {"imaging_mode": "TEM", "name": "MAG"}
+
+    scope = RefusesDiff()
+    scope.mode = "MAG"
+    with pytest.raises(RuntimeError, match="read-back reports TEM 'MAG'"):
+        run_saed(scope, sample_id=SAMPLE, exposure=0.1)
+    assert not any(call[0] == "acquire_ed" for call in scope.calls)
 
 
 def test_an_instrument_that_does_not_report_a_mode_is_not_blocked(site):
@@ -83,8 +113,16 @@ def test_an_instrument_that_does_not_report_a_mode_is_not_blocked(site):
     that could not run is the failure the capability probes already avoid: a
     check that errored is not evidence the mode is wrong.
     """
-    scope = TEMMock()
-    scope.mode = None            # state comes back, without a function_mode
+    class NoMode(MockMicroscope):
+        get_function_mode = None
+        select_function_mode = None
+
+        def get_instrument_state(self):
+            state = super().get_instrument_state()
+            state.pop("function_mode", None)
+            return state
+
+    scope = NoMode()
     run_saed(scope, sample_id=SAMPLE, exposure=0.1)      # must not raise
 
 

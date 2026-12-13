@@ -173,5 +173,16 @@ cython_debug/
 ## VS CODE FILES
 *.DS_Store
 
+# Local planning documents and session scratch.
+#
+# Also excluded in .git/info/exclude, but that file is private to the clone and
+# build backends do not read it. Hatchling honours .gitignore only, so without
+# this line an sdist built by VCS inference swept the whole directory into a
+# release artifact - planning documents, unpublished manuscript figures and a
+# real acquisition archive included.
+.claude/
 
-SAFETY.md
+# NOTE: SAFETY.md was listed here and was removed deliberately. It is tracked,
+# so git ignored the rule - but hatchling did not, and every sdist and wheel
+# was built without the one document the README tells you to read before
+# touching an instrument.

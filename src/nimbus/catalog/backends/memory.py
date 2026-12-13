@@ -45,7 +45,11 @@ class MemoryCatalog:
             if source == identifier
         ]
 
-    def attach(self, identifier: str, path: str, *, external: bool = False) -> None:
-        self.attachments.append(
-            {"identifier": identifier, "path": path, "external": external}
-        )
+    def attach(self, identifier: str, path: str, *, external: bool = False,
+               size_bytes: int | None = None, sha256: str | None = None) -> None:
+        entry = {"identifier": identifier, "path": path, "external": external}
+        if size_bytes is not None:
+            entry["size_bytes"] = size_bytes
+        if sha256 is not None:
+            entry["sha256"] = sha256
+        self.attachments.append(entry)

@@ -113,7 +113,7 @@ def test_a_calibration_round_trips(site_file):
 def test_what_the_operator_actually_typed_is_kept(site_file):
     """If the conversion here is ever wrong, the measurement must survive it."""
     _store()
-    entry = json.loads(site_file.read_text())["TVCAM_B"]["300"]["1x1"]
+    entry = json.loads(site_file.read_text())["TVCAM_B"]["300"]["1x1"]["unknown"]
     assert entry["entered_value"] == pytest.approx(0.000614)
     assert entry["entered_unit"] == "1/A"
     assert entry["unit"] == "1/nm"
@@ -204,7 +204,7 @@ def test_cli_add_and_list(capsys, site_file):
     from nimbus.tools.ed_calibration import main
 
     assert main(["add", "--camera", "TVCAM_B", "--camera-length", "300mm",
-                 "--scale", "0.000614", "--unit", "1/A"]) == 0
+                 "--illumination", "STEM", "--scale", "0.000614", "--unit", "1/A"]) == 0
     out = capsys.readouterr().out
     assert "0.00614" in out
     assert "10x" in out, "a factor-of-ten conversion must be visible when made"
@@ -220,14 +220,14 @@ def test_cli_accepts_the_natural_spelling_of_inverse_angstrom(site_file):
     from nimbus.tools.ed_calibration import main
 
     assert main(["add", "--camera", "C", "--camera-length", "300mm",
-                 "--scale", "1", "--unit", "1/A"]) == 0
+                 "--illumination", "STEM", "--scale", "1", "--unit", "1/A"]) == 0
 
 
 def test_cli_refuses_a_bad_unit_helpfully(capsys, site_file):
     from nimbus.tools.ed_calibration import main
 
     assert main(["add", "--camera", "C", "--camera-length", "300mm",
-                 "--scale", "1", "--unit", "nm"]) == 1
+                 "--illumination", "STEM", "--scale", "1", "--unit", "nm"]) == 1
     assert "not a reciprocal unit" in capsys.readouterr().out
 
 
@@ -256,11 +256,19 @@ class _FakeJEOL:
     def has_capability(self, *a, **k):
         return False
 
+    def require_capability(self, *a, **k):
+        pass
+
 
 def _bind(fake):
     from nimbus.microscopes.jeol.base import JEOLMicroscopeBase
 
     fake.acquire_ed = JEOLMicroscopeBase.acquire_ed.__get__(fake)
+    fake.acquire_ed_at = JEOLMicroscopeBase.acquire_ed_at.__get__(fake)
+    fake._diffraction_frame = JEOLMicroscopeBase._diffraction_frame.__get__(fake)
+    fake._refuse_camera_behind_haadf = (
+        JEOLMicroscopeBase._refuse_camera_behind_haadf.__get__(fake)
+    )
     return fake
 
 
@@ -384,3 +392,146 @@ def test_acquire_ed_refuses_to_apply_across_a_binning_change():
     assert ed.pixel_to_inv_nm is None, "a 1x1 scale must not reach a 2x2 pattern"
     assert ed.binning == (2, 2), "but the archive still records what it was"
     assert any("binning 2x2" in str(w.message) for w in caught)
+
+
+# --- a pattern at an MDP LUT position ------------------------------------------
+
+
+class _HeldJEOL(_FakeJEOL):
+    """``acquire_ed_at`` replies like ``acquire_ed`` plus the ``beam`` block."""
+
+    def _call(self, name, **kw):
+        self.sent = (name, kw)
+        reply = super()._call(name, **kw)
+        reply["beam"] = {"requested": [kw["x"], kw["y"]], "signal": 93.0,
+                         "lut_position_before": [[kw["x"], kw["y"]]] * 2,
+                         "lut_position_after": [[kw["x"], kw["y"]]] * 2}
+        return reply
+
+
+def test_acquire_ed_at_sends_the_position_and_returns_the_frame_and_the_beam():
+    _store(sensor_pitch_m=4.6155e-6, image_shape=(2048, 2048))
+    scope = _bind(_HeldJEOL(0.3))
+    held = scope.acquire_ed_at((0.25, -0.5), exposure=0.1, samples=4)
+    name, kw = scope.sent
+    assert name == "acquire_ed_at"
+    assert (kw["x"], kw["y"], kw["samples"]) == (0.25, -0.5, 4)
+    assert kw["dwell_us"] == pytest.approx(30.0)
+    # Same frame building as acquire_ed: the calibration applies.
+    assert held.frame.pixel_to_inv_nm == pytest.approx(0.00614)
+    assert held.beam["requested"] == [0.25, -0.5]
+
+
+def test_acquire_ed_at_refuses_behind_an_inserted_haadf():
+    scope = _bind(_HeldJEOL(0.3))
+    scope.declared_capabilities = {"detector_mechanics": True}
+    scope.get_detector_inserted = lambda: True
+    with pytest.raises(RuntimeError, match="cannot see past it"):
+        scope.acquire_ed_at((0.0, 0.0), exposure=0.1)
+    assert not hasattr(scope, "sent")
+
+
+# --- illumination: the fourth key level (2026-11-22) ------------------------------
+
+
+@pytest.mark.parametrize("imaging, probe, key", [
+    ("STEM", [0, "TEM"], "STEM"),          # F200 STEM reads probe mode TEM: not used
+    ("STEM", None, "STEM"),
+    ("TEM", [2, "NBD"], "TEM/NBD"),
+    ("TEM", [0, "TEM"], "TEM/TEM"),
+    ("TEM", [3, "NBD"], "TEM/unknown"),    # index and name disagree: not trusted
+    ("TEM", None, "TEM/unknown"),
+    (None, [2, "NBD"], "unknown"),         # an older server sends no imaging mode
+    ("", None, "unknown"),
+])
+def test_illumination_key(imaging, probe, key):
+    assert C.illumination_key(imaging, probe) == key
+
+
+def test_illumination_spellings_and_refusal():
+    assert C.parse_illumination("stem") == "STEM"
+    assert C.parse_illumination("tem-nbd") == "TEM/NBD"
+    assert C.parse_illumination("TEM:CBD") == "TEM/CBD"
+    assert C.parse_illumination("Unknown") == "unknown"
+    with pytest.raises(ValueError, match="not one of"):
+        C.parse_illumination("parallel")
+
+
+def test_an_entry_from_before_the_key_reads_as_unknown_never_relabelled(site_file):
+    site_file.write_text(json.dumps({"TVCAM_B": {"300": {"1x1": {
+        "scale_inv_nm": 0.00614, "unit": "1/nm", "entered_value": 0.000614,
+        "entered_unit": "1/A", "binning": "1x1"}}}}))
+    store = C.read_calibrations()
+    assert list(store["TVCAM_B"]["300"]["1x1"]) == ["unknown"]
+    assert C.lookup("TVCAM_B", 0.3, binning=(1, 1))[0] == pytest.approx(0.00614)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert C.lookup("TVCAM_B", 0.3, binning=(1, 1), illumination="STEM") == (None, None)
+
+
+def test_writing_keeps_an_old_entry_under_unknown(site_file):
+    site_file.write_text(json.dumps({"TVCAM_B": {"300": {"1x1": {
+        "scale_inv_nm": 0.00614, "unit": "1/nm", "entered_value": 0.00614,
+        "entered_unit": "1/nm"}}}}))
+    C.write_calibration("TVCAM_B", 300, binning=(1, 1), illumination="STEM",
+                        scale_inv_nm=0.0172, entered_value=0.0172, entered_unit="1/nm")
+    raw = json.loads(site_file.read_text())["TVCAM_B"]["300"]["1x1"]
+    assert raw["unknown"]["scale_inv_nm"] == pytest.approx(0.00614)
+    assert raw["STEM"]["scale_inv_nm"] == pytest.approx(0.0172)
+    assert raw["STEM"]["illumination"] == "STEM"
+
+
+def test_a_scale_applies_only_under_its_own_illumination(site_file):
+    C.write_calibration("TVCAM_B", 120, binning=(1, 1), illumination="STEM",
+                        scale_inv_nm=0.0172, entered_value=0.0172, entered_unit="1/nm")
+    assert C.lookup("TVCAM_B", 0.12, binning=(1, 1), illumination="STEM")[0] == \
+        pytest.approx(0.0172)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert C.lookup("TVCAM_B", 0.12, binning=(1, 1), illumination="TEM/NBD") == \
+            (None, None)
+    text = str(caught[0].message)
+    assert "illumination TEM/NBD" in text and "1x1 STEM" in text
+    assert "--illumination TEM/NBD" in text
+
+
+def test_an_unknown_illumination_says_to_restage_the_server(site_file):
+    C.write_calibration("TVCAM_B", 120, binning=(1, 1), illumination="STEM",
+                        scale_inv_nm=0.0172, entered_value=0.0172, entered_unit="1/nm")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        C.lookup("TVCAM_B", 0.12, binning=(1, 1))
+    assert "re-stage" in str(caught[0].message)
+
+
+def test_the_client_keys_on_what_the_server_reports(site_file):
+    C.write_calibration("TVCAM_B", 300, binning=(1, 1), illumination="STEM",
+                        scale_inv_nm=0.0172, entered_value=0.0172, entered_unit="1/nm")
+    fake = _FakeJEOL(0.3)
+    base = fake._call
+
+    fake._call = lambda name, **kw: {**base(name, **kw), "imaging_mode": "STEM",
+                                     "probe_mode_raw": [0, "TEM"]}
+    ed = _bind(fake).acquire_ed(exposure=0.1)
+    assert ed.illumination == "STEM" and ed.pixel_to_inv_nm == pytest.approx(0.0172)
+
+    fake._call = lambda name, **kw: {**base(name, **kw), "imaging_mode": "TEM",
+                                     "probe_mode_raw": [2, "NBD"]}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ed = fake.acquire_ed(exposure=0.1)
+    assert ed.illumination == "TEM/NBD" and ed.pixel_to_inv_nm is None
+
+
+def test_cli_add_needs_the_illumination_and_list_shows_it(capsys):
+    from nimbus.tools.ed_calibration import main
+
+    with pytest.raises(SystemExit):
+        main(["add", "--camera", "TVCAM_B", "--camera-length", "120mm",
+              "--scale", "0.0172", "--unit", "1/nm"])
+    assert main(["add", "--camera", "TVCAM_B", "--camera-length", "120mm",
+                 "--illumination", "stem", "--scale", "0.0172", "--unit", "1/nm"]) == 0
+    capsys.readouterr()
+    assert main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "1 calibration(s)" in out and "STEM" in out

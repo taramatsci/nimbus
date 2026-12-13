@@ -339,6 +339,9 @@ def test_a_missing_pillow_does_not_fail_the_acquisition(tmp_path, monkeypatch):
     The frame is acquired, archived and safe by this point; refusing to return
     it because a preview library is absent would throw away the expensive part
     over the cheap one.
+
+    Pillow is core since 2026-11-30, so its absence is a broken install and
+    must be *said*: before, the preview was skipped without a word.
     """
     import builtins
 
@@ -351,9 +354,10 @@ def test_a_missing_pillow_does_not_fail_the_acquisition(tmp_path, monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", no_pillow)
 
-    result = run_single_frame(
-        MockMicroscope(), sample_id=SAMPLE, shape=(64, 64), data_root=tmp_path
-    )
+    with pytest.warns(RuntimeWarning, match="preview failed"):
+        result = run_single_frame(
+            MockMicroscope(), sample_id=SAMPLE, shape=(64, 64), data_root=tmp_path
+        )
 
     assert result.preview is None
     assert result.archive.exists(), "the archive must still be written"

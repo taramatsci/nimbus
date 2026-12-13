@@ -7,7 +7,8 @@ docstrings in the code carry the detail and the measurements behind each
 choice.
 
 `nimbus` = **N**ext-gen **I**nfrastructure for **M**icroscopy and **B**uilt-in
-**U**nified **S**olutions for **A**nalysis. Python ≥ 3.10.
+**U**nified **S**olutions for **A**nalysis. Python ≥ 3.11 (the staged
+microscope-PC servers: ≥ 3.8).
 
 ---
 
@@ -53,15 +54,48 @@ Two consequences shape the codebase:
 The instrument computer frequently cannot have this package installed — it is
 locked down, offline, or not yours. So the server travels there as **a handful
 of copied files** (`nimbus stage-server` builds the bundle from the *installed*
-package, never from a checked-in copy). Each server imports exactly **one**
-internal module, `servers.runlock` — asserted by
-`tests/test_stage_server.py`, which also stages the bundle and imports it on
-its own. Everything
+package, never from a checked-in copy). The servers import only from
+`servers/`: both use `runlock.py`, and the JEOL server also `lutscan.py` and
+`watch.py`; the bundle carries `wire_schema.json` too. `tests/test_stage_server.py`
+stages the bundle and imports it on its own, and parses every staged file with
+the Python 3.8 grammar (Windows 7 tops out at 3.8); CI runs the JEOL bundle
+under 3.8 with numpy 1.24 and pyzmq 22. Everything
 else — schema knowledge, unit conversion, experiment logic — lives on the
 control side, which is the half you are permitted to change.
 
 The transports are ZMQ REQ/REP with pickled payloads. JEOL defaults to port
 7002, TFS to 7001.
+
+**A copied server can go stale**, and until 2026-11-12 nothing noticed: a fix
+touching both halves reached the control PC with `git pull` and never reached
+the microscope PC. Now `stage-server` writes `BUILD.json` (version, git
+revision, time staged) into the bundle; both servers report it with the
+instructions they handle (`servers/runlock.py`: `server_build`,
+`dispatch_routes`, read from `_dispatch`'s own source so the list cannot be
+forgotten), in `identify`. The client (`microscopes/server_build.py`) warns at
+connect when the server predates this or runs a different revision, and
+**refuses an instruction the server does not handle before sending it**
+(`StaleServerError`). `nimbus check-link` shows both revisions. A test asserts
+statically that every instruction each client sends is handled by its server.
+
+**The message shapes are a versioned contract (H-4, 2026-12-01).**
+`servers/wire_schema.json` describes, per route, the request parameters and
+the reply's shape; the server reports its version and hash in `identify`, and
+the JEOL client (`wire/`, `WireContract`) checks every request before sending
+and every reply, naming the field on a mismatch (`acquire_ed_at
+reply.beam.calls_s[1][1]: expected number`). A server a major version apart is
+refused at connect; one that predates the schema is warned about once and not
+checked. `NIMBUS_WIRE_CHECK=refuse|warn|off`; use `warn` for a first session
+against real replies. Editing the schema means bumping its version: the hash
+per version is pinned in `tests/wire_schema.sha256`. This exists because of the
+`haadf_image` / `_haadf` bug (§5, `Sink`): two halves agreeing on a contract
+nothing checked.
+
+**Neither side waits forever.** The client gives every reply a deadline (600 s
+plus every duration the request carries, its `*_s` fields) and raises
+`ServerReplyTimeout`; a native EDS map is bounded only by its own `timeout_s`. The JEOL server answers a watchdog on a second
+thread and port (`servers/watch.py`, `--watch-port`, default port + 1): a stop
+there ends any MDP hold, blanks the beam and refuses exposures until cleared.
 
 ---
 
@@ -69,17 +103,20 @@ The transports are ZMQ REQ/REP with pickled payloads. JEOL defaults to port
 
 | Package | What lives there |
 |---|---|
-| `microscopes/` | Client side of the instrument. `capabilities.py` (the Protocols), `types.py` (frame/spectrum dataclasses), `jeol/`, `tfs/`, `mock.py`, `geometry.py` (pixel ↔ beam), `transport.py` |
-| `servers/` | What runs on the instrument PC. `jeol/server.py`, `tfs/themis_server.py`, `runlock.py`, `lutscan.py`. Copied, never installed |
-| `experiments/` | One acquisition pattern each: `single_frame`, `point_eds`, `eds_map`, `saed`, `tomography`, `multi_modal_particle` (the particle loop) |
-| `workflows/` | Reusable procedures composed by experiments: autofocus, beam shift, eucentric height, grid scan, stage alignment, live view |
-| `nxem/` | The record. `tree.py` (backend-neutral IR), `build.py`, `zarr_store.py`, `hdf5.py`, `sink.py` (Zarr working store), `package.py` (Zarr → `.nxs`), `preview.py` |
+| `microscopes/` | Client side of the instrument. `capabilities.py` (the Protocols), `types.py` (frame/spectrum dataclasses), `jeol/`, `tfs/`, `mock.py`, `faults.py` (the faults the mock can inject: EOS errors, timeouts, a stale server, a full disk), `geometry.py` (pixel ↔ beam), `transport.py`; and two simulators the mock drives, `probe_sim.py` (the probe on the screen, as the condenser optics move it) and `specimen_sim.py` (a phantom specimen: HAADF survey, diffraction pattern under any beam position, drift) |
+| `servers/` | What runs on the instrument PC. `jeol/server.py`, `tfs/themis_server.py`, `runlock.py`, `lutscan.py`, `watch.py` (the JEOL watchdog thread), `wire_schema.json`. Copied, never installed |
+| `wire/` | The client half of the wire contract: load the schema, validate, `WireContract` (§2) |
+| `experiments/` | **Building blocks** (§6, invariant 14): one acquisition each, with its own safety checks and archiving — not a user's session. `single_frame`, `point_eds`, `eds_map`, `saed`, `tem_camera` (real-space TEM camera image), `tomography`, `multi_modal_particle` (the particle loop), `pointwise_4dstem` (one survey, then a parked beam and a pattern per point), `lut_4dstem` (the same with the beam placed and held by the JEOL MDP lookup table; on JEOL `pointwise_4dstem` hands over to it; `take_mdp_survey` and `reference_survey=` register a scan to an earlier survey). `multi_modal_particle` is a pre-rule recipe, to be broken into blocks and an `examples/` notebook |
+| `workflows/` | **To be renamed `procedures/`** (decided 2026-12-13; the nanobeam alignment modules will move to `alignments/`, and `nanobeam_capture` becomes a notebook). Reusable procedures composed by experiments: autofocus, beam shift, eucentric height, grid scan, stage alignment, live view. The nanobeam alignment (§5a): `optics_session.py`, `observers.py`, `alignment_controllers.py`, `nanobeam_procedure.py`, `decision_records.py`, and `nanobeam_capture.py` (align, then scan) |
+| `nxem/` | The record. `tree.py` (backend-neutral IR), `build.py`, `zarr_store.py`, `hdf5.py`, `sink.py` (Zarr working store), `datacube.py` (a 4D-STEM cube filled pattern by pattern, with a done map), `package.py` (Zarr → `.nxs`), `preview.py` |
 | `metadata/` | `snapshot.py` (instrument state per event), `conventions.py` (sample ids, materials), `sample.py`, `operator.py`, `provenance.py`, `fields.py`, `camera_lengths.py`, `ed_calibration.py` |
-| `runs/` | Run lifecycle. `teardown.py` (`run_context`), `storage.py` (`archived_run`, `deposit_run`), `sink.py` (the `Sink` protocol), `resume.py`, `errors.py`, `logging.py` |
+| `runs/` | Run lifecycle. `teardown.py` (`run_context`), `storage.py` (`archived_run`, `deposit_run`), `sink.py` (the `Sink` protocol), `resume.py`, `errors.py`, `logging.py`, `large_tier.py` (multipart upload of large archives to S3/MinIO), `conditions.py` (each experiment's declared pre- and postconditions), `safe_state.py` (blank the beam when a run fails), `watchdog.py` (`nimbus watchdog`: the stop file, disk and progress checks) |
+| `datasave/` | Optional quantem (Zarr) export beside the archive; written to a temporary name and renamed, so a file is never left half-written |
 | `catalog/` | ELN/repository deposition. `record.py`, `backends/base.py` (protocol), `backends/kadi.py`, `backends/memory.py`, `config.py` |
 | `tools/` | The `nimbus` CLI. One subcommand per module; see §8 |
 | `companion/` | Optional browser live view over ZMQ for remote operation |
-| `processing/` | Image analysis used to *decide where to point the beam* — particle finding, tilt stacks. Never used to acquire |
+| `processing/` | Image analysis used to *decide where to point the beam* — particle finding, tilt stacks, `probe_metrics.py` (probe, disc, sharpness, convergence angle; numpy only, each with a confidence), `drift.py` (survey-to-survey shift, judged by overlap correlation) and `particle_targets.py` (found particles with scan boxes, and their overlay plot). Never used to acquire |
+| `examples/` (repo root, not in the wheel) | **Workflows**: notebooks that put the building blocks in order for a whole session — the loop and the choices visible in cells. Each defaults to `MOCK = True`; `tests/test_examples.py` runs every one on the mock |
 
 ---
 
@@ -102,7 +139,16 @@ experiment                                       # experiments/<name>/
                     │  optional, last
                     ▼
         CatalogBackend.upsert() + attach()       # catalog/ → Kadi4Mat or memory
+                    │  archive >= upload_max_bytes (250 MB)
+                    ▼
+        LargeTier.upload()  (runs/large_tier.py) # S3/MinIO, multipart; record holds URI+size+SHA-256
 ```
+
+A 4D-STEM scan does not `append` whole arrays: `nxem/datacube.py` writes one
+event (snapshot + survey) and pre-allocates `image_4d/real` inside it, chunked
+one pattern per scan point, filling it point by point beside a `points_done`
+map. That is what makes a scan larger than memory possible, and an interrupted
+one resumable.
 
 **One tree, two serialisations.** `nxem/tree.py` is a backend-neutral
 intermediate representation (`Group`, `Field`). The same builder feeds the Zarr
@@ -119,6 +165,37 @@ loses at most the chunk in flight, where a partially written HDF5 file can be
 unreadable entirely. Resume reads the store itself rather than a separate
 checkpoint, so the record of what completed cannot disagree with the data.
 
+**Why the upload is a separate step.** Payloads at or above a size threshold
+are left outside the catalog, which carries a URI, size and SHA-256 instead —
+see `attach(external=True)` and `CatalogConfig.external_base_uri`. The object
+store is self-hosted, so *we* are the guarantor that objects do not move, and
+that checksum is the only integrity check in the system. What goes up is the
+packaged `.nxs`, one object per run, and that is what keeps a single checksum
+sufficient: a chunked store uploaded as many objects would need an integrity
+story this system does not have.
+
+The alternative was write-through — stream to object storage as the acquisition
+runs, and skip the local copy. It was rejected because it puts the network
+inside the acquisition path, where a stalled upload becomes a stalled
+acquisition on an instrument whose run cannot simply be paused and resumed. So
+the order is fixed: acquire to the local Zarr store, `package()` at teardown,
+upload once, deposit last. Each step can fail without costing the one before
+it, which is the same reason the catalogue record is rebuilt from the archive
+on disk rather than from anything held in memory (invariant 9).
+
+**Built 2026-11-11, not yet run against a real MinIO.** The threshold is
+`CatalogConfig.upload_max_bytes`, default **250 MB** (`DEFAULT_UPLOAD_MAX_BYTES`;
+`is_external` = at or above it). `deposit_run` sends such an archive to the
+large tier — `runs/large_tier.py`, configured by `NIMBUS_LARGE_TIER_*`,
+`boto3` via the `largetier` extra — and attaches `s3://bucket/<sample>/<run>/acquisition.nxs`
+with size and SHA-256; the record and the preview still go to the catalogue.
+The upload is **always multipart** (a single PUT caps at 5 GB, and the two only
+diverge on real data, so tests assert the mechanism), hashes while reading,
+checks the stored length (deleting a wrong object) and aborts on any failure.
+With no large tier configured, or if the upload fails, the record references
+the local file instead and a warning says so; the run never fails for it.
+`external_base_uri` remains unused.
+
 ---
 
 ## 5. The four abstractions worth knowing
@@ -127,9 +204,11 @@ checkpoint, so the record of what completed cannot disagree with the data.
 
 Experiments are written against small `Protocol`s naming one thing an
 instrument might do: `STEMImager`, `EDSSpectrometer`, `EDSMapper`,
-`Diffractor`, `Tiltable`/`DualTiltable`, `FocusControl`, `BeamShiftable`,
-`BeamBlanker`, `DetectorMechanics`, `LiveScannable`, `InstrumentState`,
-`ScreenReadable`/`ScreenControl`, `MagnificationReadable`.
+`Diffractor`, `TEMCameraImager`, `Tiltable`/`DualTiltable`, `FocusControl`, `BeamShiftable`,
+`BeamBlanker`, `DetectorMechanics`, `FunctionModeControl`, `LiveScannable`,
+`InstrumentState`, `ScreenReadable`/`ScreenControl`, `MagnificationReadable`,
+`OpticsControl` (condenser lenses and alignment deflectors), `BeamImager` (the
+screen camera), `BeamParker` (move a parked beam without a raster).
 
 No experiment names a manufacturer, so the same acquisition code runs on
 instruments whose control surfaces share no call, no transport and no Python
@@ -146,6 +225,111 @@ Use `has_capability` / `require_capability`; on JEOL the results land in
 There is deliberately **no configuration file** describing the hardware. A
 static description goes stale the first time a detector is swapped or
 retracted, and it is wrong for the second instrument of the same model.
+
+**JEOL TEM-camera workflows share hardware, not data semantics.**
+`experiments.tem_camera.run_tem_camera_image` selects TEM `MAG` and returns a
+`TEMCameraFrame`; `experiments.saed.run_saed` selects TEM `DIFF` and returns a
+`DiffractionFrame`. Both verify mode read-back before acquisition, leave the
+column in the selected mode, and refuse to cross TEM/STEM. Neither moves
+detectors or apertures: the operator must retract the HAADF and prepare the
+camera/selected-area aperture. `settle_s` is a caller-supplied wait for a mode
+change, not a measured readiness flag. These transitions remain
+hardware-unverified; follow `SAFETY.md`.
+
+The server's shared camera capture reads the actual exposure, binning and
+camera name. Real-space images travel under the `tem_image` sink payload key
+and archive as `image`, not `diffraction` or HAADF. Sensor pixel pitch is
+detector metadata, **not specimen-space calibration**: these images have
+uncalibrated pixel-index axes and previews without a scale bar. Diffraction
+retains its separate reciprocal-calibration path. Deploy the updated JEOL
+server bundle before using the new `acquire_tem_image` route.
+
+### 5a. The nanobeam alignment and its capture (JEOL)
+
+The F200 quasi-parallel STEM alignment (the per-CM loop, operator's procedure of 2026-12-11) as code, layered so
+that each layer has one job and nothing above the controllers decides by
+anything other than a measurement. **Built and tested on the simulated
+column; not yet run on the microscope.**
+
+- **Optics primitives** (`servers/jeol/server.py`, client, mock): `get_optics_state`
+  (every lens with its value **and FLC state** — FLC is per lens and only
+  `Lens3.GetFLCInfo` shows it — plus BA1, BA2, CL stigmator, PLA, Spot A, raw
+  16-bit DAC), `set_deflector`, `set_lens_flc`, `release_lens_flc` (the FLC
+  dialogue's Reset: the lens returns to its preset). Every setter returns
+  `None` on the F200, so each write is proven by read-back. Only knobs
+  identified by perturbation on the instrument are writable. Archived per
+  event: each lens's DAC count is `power_setting`, never `current`.
+- **`OpticsSession`** — the only way a workflow changes optics: per-write step
+  caps (tight first-run values; OLf has none), a range warning, a record of every write,
+  OLf never written above the operator's maximum (`olf_max`, asked every run; no fixed
+  window), held only for the condensed spot (`hold_olf`) and always returned to its start
+  (`return_olf`: releases FLC if the run started off FLC), and a
+  restore on exit that visits every function mode the run entered (CL stig,
+  PLA and FLC values are per mode; BA1/BA2 are shared). `keep()` leaves a
+  finished alignment on the column; an exception always restores.
+- **Observers** (`observers.py`) all answer with one `Observation` (values,
+  confidence, reasons): `CameraObserver` (the **screen camera** — TEM Center's
+  Large Screen Camera, `--beam-camera`; probe in ALIGN, disc in MAG),
+  `HaadfObserver` (sharpness, SOP 6.7 only), `OperatorObserver` (y/n). Nothing
+  acts below confidence 0.5. TVCAM_B is for the final capture, never the
+  alignment.
+- **Controllers** (`alignment_controllers.py`): centre (BA1 / PLA), tilt (BA2:
+  the bright spot centred in its faint halo, within a tenth of the halo's width,
+  on whichever of OLf 0 / ±rock shows the halo most lopsided — or, with `rock=0`, on the
+  spot as the operator condensed it with OLf, which is what the per-CM loop does; a ring (the
+  saturated rim of a defocused disc) is not a spot; the operator's criterion of
+  2026-12-07, which replaced "the probe stays put through focus"), focus (CL3,
+  OLf fixed), stigmation, aperture check (follows the bright spot through the
+  rock; hands the centring to the operator). Aperture holes
+  (`set_aperture_hole`, 0 = open) are a server route since 2026-12-06: the
+  procedure opens the CLA at SOP 6.3; centring (`Apt3.SetPosition`) stays
+  excluded. Responses measured on the spot, writes clipped to
+  the caps (BA2 0x200 since 2026-12-07), fixed tries, then a handover. A
+  correction whose frame shows no effect is looked at once more, then flagged
+  to the operator as a possibly stale frame.
+- **The SOP as data** (`nanobeam_procedure.py`): `StepSpec`s run by
+  `AlignmentEngine`, with handovers, `on_fail` edges and a loop guard.
+  `per_cm_procedure(final_cm=0x8000)` is the procedure (SOP 3.1–3.14 once per CM,
+  0x2000 steps from CM 2000; CM 0 is the regular STEM alignment); `nimbus nbd-session`
+  s12 and `align_and_scan` run it. By hand: CL3 focus on the HAADF image (MAG), the moves
+  to vacuum and back, the OLf condense, the CL stigmator. **OLf back:** nimbus undoes its
+  own OLf writes; if the operator moved the knob it asks them to turn it back (or writes
+  the reference under FLC on `write`, and frees the knob before the next by-hand OLf step),
+  because the mock models the panel knob as dead while OLf is under FLC — unverified on
+  the column. A camera rock that would pass `olf_max` goes to the operator.
+  `nanobeam_procedure()` (the old ALIGN-only CM ramp) is **superseded and wrong**, kept
+  only as the engine's test fixture. With
+  `camera=None` the operator does the judged steps and nimbus the
+  deterministic writes. nimbus retracts the HAADF at SOP 6.3 (the operator
+  still checks the DF detector); a hand-set aperture is read back; a run that
+  stops asks `restore` or `keep`; every judged tilt side and check frame is
+  saved as PNG plus raw `.npy`.
+- **Decision records** (`decision_records.py`): one per decision — controller,
+  operator or engine — with the optics before and after; JSON lines.
+- **Capture**: `experiments/pointwise_4dstem` (survey → `park_beam` + pattern
+  per point; size checked before the scan; saturation stops it keeping the
+  data; drift re-surveys; `resume_from` re-registers to the original survey
+  first; **the HAADF is moved by nimbus** — in for every survey, out for the
+  patterns, restored at the end — because the F200 camera cannot see past it.
+  Test with `DetectorMockMicroscope`, which enforces that; the plain mock has
+  no detector mechanics and let the conflict through) and `nanobeam_capture.align_and_scan` (scan only after a completed
+  alignment and the operator's "scan"; decisions written beside the archive).
+- **On the F200 the capture is `experiments/lut_4dstem`** (`nimbus lut-4dstem`,
+  run on the column from 2026-11-20): one MDP survey, then each pattern with
+  the beam placed by the MDP lookup table and held through the exposure, in one
+  held MDP session. Confirmed three ways, all archived: a **targeting check**
+  before the patterns (a ladder of survey levels probed and fitted, measured =
+  gain × survey + offset, so a HAADF offset cannot fail it; the old
+  bright/dark ratio is recorded beside it), the same check after, and the
+  virtual dark field correlated with the survey. Per point it archives the
+  timings, camera stalls, byte-identical (stale) frames and peak counts per
+  second; `nimbus check-points` judges the stalled points against their
+  neighbours. No drift correction *during* a scan: `drift_every` is refused.
+  Before it, `reference_survey=` registers the run's own survey to an earlier
+  one (the one a region was picked on), shifts the grid by the measured drift
+  and refuses below `drift_min_confidence`; the shift and the reference image
+  are archived. `extra_parameters=` archives what the caller decided (e.g. a
+  particle and its box) under `run_parameters.caller`.
 
 ### `Sink` — `runs/sink.py`
 
@@ -193,6 +377,14 @@ session to learn.
    `True`), an error sentence identical for every fault. Dropping a return
    turns a refused setting into a hang several calls later.
 
+   **And where there is no return, read the state back.** Some setters report
+   nothing at all: `EOS3.SelectFunctionMode` and `SelectProbMode` return `None`,
+   and PyJEM flattens every EOS fault into one identical string, so neither the
+   reply nor the exception text can say whether the optics moved. The getter
+   afterwards is the only evidence. Where acting on a wrong state would produce
+   a file indistinguishable from a correct one, the mismatch **raises** rather
+   than warning — see `select_function_mode` in `servers/jeol/server.py`.
+
 3. **Bound every vendor call in time.** Some vendor calls neither succeed nor
    fail: PyJEM reaches TEM Center over HTTP with no socket timeout, so an
    unanswered request blocks forever with nothing to catch. Checking return
@@ -209,7 +401,8 @@ session to learn.
 
 6. **Teardown must not raise.** It runs in a `finally`, so an exception there
    would replace the acquisition's. Each step is guarded separately and catches
-   `BaseException`, so a second Ctrl-C cannot skip cleanup either.
+   `BaseException`, so a second Ctrl-C cannot skip cleanup either. Cleanup that
+   fails must not mask the fault that caused it (`runs.teardown.not_masking`).
 
 7. **Nothing upstream of `catalog/` may import a catalogue client.** A lab with
    no ELN must get complete, validated archives. Asserted by
@@ -227,6 +420,41 @@ session to learn.
     an unequal buffer is a transpose relative to the `(rows, cols)` convention
     used everywhere else, and a transposed frame puts the beam on the wrong
     feature.
+
+11. **Optics change only through `OpticsSession`.** It is what enforces the step
+    caps, keeps the record of every write, and puts the column back in every
+    mode the run touched. A workflow that calls `set_lens_flc` directly
+    bypasses all three, and the next user inherits a column nobody can
+    reconstruct. OLf is borrowed only in ALIGN (rocked, or held to condense the
+    spot), never above the operator's maximum, and always returned to its
+    reference; focusing is CL3's job, in MAG. OLc is never written.
+
+12. **Act only on a confident measurement.** Every measurement returns a
+    confidence, and every one is tested against pure noise, because a
+    correlation scored 1.0 on noise once on this project. A controller below
+    0.5 hands over to the operator rather than moving anything.
+
+13. **A failed run leaves the beam blanked; a stopped one says why.** Each
+    experiment declares its preconditions (imaging mode, screen position) in
+    `runs/conditions.py` and is refused when they do not hold. On failure
+    `run_context` blanks the beam (`runs/safe_state.py`), with each reply
+    bounded so a dead server cannot hang the cleanup. A stop request (Ctrl-C,
+    or the watchdog's stop file) ends a long experiment at its next step, the
+    ordinary way; the run is marked incomplete and the reason written to
+    `entry/nimbus_events`. Never retake or "fix" a point silently: the
+    ~30 s camera stalls are flagged per point, not repeated.
+14. **Building blocks in the package, workflows in notebooks** (user,
+    2026-12-13). An experiment, procedure or processing function is a
+    building block: one acquisition, closed-loop step or analysis, with its
+    own safety checks and archiving, tested on its own. A **workflow** — the
+    order of blocks for a session, its loop, and the choices (which targets,
+    skip or stop when one fails, when to ask the operator) — is a notebook in
+    `examples/`, never a new module. Every user's needs differ slightly; an
+    edited notebook transfers, a module per user does not. Add to the package
+    only a *general* block a workflow lacks. A notebook passes its decisions
+    into each run (`extra_parameters`) so the session can be replayed from the
+    archive. `particle_loop` and `nanobeam_capture` predate this rule; do not
+    copy them.
 
 ---
 
@@ -250,8 +478,14 @@ PIDs — do not describe them as persistent.
 | `NIMBUS_INSTITUTE_CODE`, `NIMBUS_INSTRUMENT_LOCATION` | site identity |
 | `NIMBUS_OPERATOR`, `NIMBUS_OPERATOR_ID`, `NIMBUS_OPERATOR_ORCID` | who acquired it (`NXuser`) |
 | `NIMBUS_MATERIALS_FILE`, `NIMBUS_USERS_FILE` | site vocabularies. **A materials file replaces the built-in list rather than extending it** |
-| `NIMBUS_CATALOG_HOST`, `NIMBUS_CATALOG_PAT` | catalogue. **Absence of the host is what turns deposition off** — not a flag |
+| `NIMBUS_CATALOG_HOST`, `NIMBUS_CATALOG_PAT` | catalogue. **Absence of the host is what turns deposition off** — not a flag. Tests deposit too: unset it before running them on a configured machine |
+| `NIMBUS_CATALOG_CA_BUNDLE`, `NIMBUS_CATALOG_INSECURE`, `NIMBUS_CATALOG_EXTERNAL_BASE_URI` | catalogue TLS trust (`INSECURE=1` is demonstration only), and an unused external base URI |
+| `NIMBUS_LARGE_TIER_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY`, `_SECRET_KEY` | the S3/MinIO large tier for archives ≥ 250 MB. Either endpoint or bucket unset = no large tier |
 | `NIMBUS_CAMERA_LENGTHS_FILE`, `NIMBUS_ED_CALIBRATION_FILE` | operator-supplied calibrations |
+| `NIMBUS_COMPANION_TOKEN_FILE` | overrides where the companion keeps its access-token file |
+| `NIMBUS_REPLY_TIMEOUT_S` | the base of the client's reply deadline, in place of 600 s (the request's own durations are still added); `0` = no bound |
+| `NIMBUS_WIRE_CHECK` | `refuse` (default), `warn` or `off`: what the client does when a message does not match the wire schema |
+| `NIMBUS_PYJEM_HTTP_TIMEOUT_S`, `NIMBUS_PYJEM_HTTP_REUSE`, `NIMBUS_SERVER_STACK_DUMP_S` | **server side** (JEOL): the bound on every PyJEM HTTP call, connection reuse (off by default), and a repeating stack dump for diagnosing a hung server (off by default; e.g. `120`) |
 
 **Operator identity comes from the environment, never the OS login.** On a
 shared instrument account the login name is wrong for everyone but one person
@@ -259,15 +493,25 @@ and undetectable downstream. Where nobody has identified themselves the
 `NXuser` group is absent rather than guessed.
 
 **Dependencies.** Core is deliberately small — `numpy`, `pyzmq`, `tqdm`,
-`zarr>=3`, `h5py>=3`. The two storage libraries are core rather than optional
-because archiving is the default path for every experiment, and a package
-whose default path raises `ImportError` is broken.
+`zarr>=3`, `h5py>=3`, `pillow`. The storage libraries and Pillow (the
+archive's preview image) are core rather than optional because archiving is
+the default path for every experiment, and a package whose default path raises
+`ImportError` — or silently skips a step — is broken. Python ≥ 3.11 (zarr 3
+requires it); the microscope-PC servers are a staged copy and never install
+the package.
+
+**A new runtime dependency** must be used on a path that matters and have no
+stdlib/numpy equivalent of reasonable size. It goes in core only if the default
+acquisition → archive path needs it; otherwise in an extra, imported lazily,
+with the error naming the extra. `tests/test_declared_dependencies.py` fails
+on any third-party import in `src/` that pyproject does not declare.
 
 Extras, reported through `_optional.py` when absent: `analysis`
-(scikit-image/learn, scipy, opencv-headless — for *deciding where to point the
-beam*, never for acquiring), `catalog` (kadi-apy), `nxem` (pynxtools, pinned,
-for validation), `companion` (fastapi/uvicorn), `quantem`, `hyperspy`,
-`zarr` (a redundant alias of the core pins), `dev` (pytest).
+(scikit-image/learn, scipy, opencv-headless, mrcfile — for *deciding where to
+point the beam* and for aligned tilt stacks, never for acquiring), `catalog` (kadi-apy), `largetier` (boto3, for the
+MinIO upload), `nxem` (pynxtools, pinned, for validation), `companion`
+(fastapi/uvicorn), `quantem`, `plot` (matplotlib), `zarr` (a redundant alias
+of the core pins), `dev` (pytest). CI pins ruff itself; it is not a dependency.
 
 The acquisition half must stay importable without any extra, because it runs
 where installing things may be impossible. `opencv-python-headless`
@@ -281,23 +525,24 @@ a locked-down instrument PC does not have and cannot easily be given.
 `nimbus <subcommand>`, one entry point (`tools/__main__.py`), each subcommand a
 module in `tools/` imported lazily.
 
-`acquire`, `check-archive`, `check-catalog`, `check-link`, `stage-server`,
-`login`, `logout`, `preview`, `deposit`, `package`, `materials`,
-`camera-lengths`, `ed-calibration`, `import-capture`, `verify-targeting`,
-`probe-currents`, `companion`.
+`acquire`, `check-archive`, `check-catalog`, `check-link`, `check-points`,
+`stage-server`, `login`, `logout`, `preview`, `plot-4d`, `deposit`, `package`,
+`materials`, `camera-lengths`, `ed-calibration`, `import-capture`,
+`verify-targeting`, `probe-currents`, `nbd-session`, `lut-4dstem`, `watchdog`,
+`companion`.
 
 **The command line is not the main interface and should not become one.** A
-tilt series with drift correction, or a particle loop that finds targets and
-points the beam, has parameters, branching and analysis between steps — none of
-which a flag expresses well. Those are Python scripts importing from
-`nimbus.experiments`. The CLI covers bring-up, single frames, and the
-diagnostics.
+session that finds targets and points the beam has parameters, branching and
+analysis between steps — none of which a flag expresses well. Those are
+notebooks in `examples/` (invariant 14). The CLI covers bring-up, single
+frames, single scans, and the diagnostics.
 
 ---
 
 ## 9. How this package is tested
 
-~80 test modules under `tests/`. Three habits matter more than coverage:
+~110 test modules under `tests/`, run by CI (`.github/workflows/ci.yml`) on a
+bare install, with every extra, and on the staged server bundles. Three habits matter more than coverage:
 
 **Validate generated artifacts, not writer functions.** A unit test asserts
 what the code *builds*; only running the reference validator against a written
@@ -319,9 +564,18 @@ independence from service-assigned identifiers, links readable after writing —
 because a method signature cannot express any of them.
 
 Instrument-dependent behaviour is exercised through `MockMicroscope` and, for
-JEOL, the vendor's offline stubs. When a stub cannot supply a value honestly,
+JEOL, the vendor's offline stubs. **Failure is tested too:** `microscopes/faults.py`
+injects the faults seen on the instruments (an EOS error at any call, a PyJEM
+timeout, a stale server, a disconnect, a full or read-only disk) into the mock,
+and each long experiment is checked to end safe — beam blanked, hold released,
+data kept, the real fault reported rather than a cleanup error. When a stub cannot supply a value honestly,
 the client declines to record it rather than archiving the stub's canned
 answer.
+
+**Examples are tested like code.** `tests/test_examples.py` runs every notebook
+in `examples/` top to bottom on the mock, and fails one saved with outputs, one
+not defaulting to `MOCK = True`, or one leaving catalogue deposit on in mock
+mode (a mock run once tried to deposit into the real catalogue).
 
 ---
 
@@ -329,6 +583,7 @@ answer.
 
 | Task | Start here |
 |---|---|
+| Build a session for a user | Copy the nearest notebook in `examples/` and edit it; add to the package only a general block it lacks (invariant 14). Never a new `experiments/` module per workflow |
 | Add a modality | `microscopes/capabilities.py` for the Protocol, then a client method per vendor, then the server route, then an experiment |
 | Support another instrument | A client subclass in `microscopes/<vendor>/` and a server module. Nothing above them changes |
 | Add a metadata field | `nxem/tree.py` / `build.py`, and `metadata/snapshot.py` if it comes from the instrument. Never in a writer |
@@ -336,6 +591,9 @@ answer.
 | Change what a run writes | `runs/storage.py` (`archived_run`, `_finish_run`) and `nxem/sink.py` |
 | Understand a failure mid-run | `runs/errors.py` for classification and retry, `runs/teardown.py` for what is guaranteed |
 | Diagnose an instrument link | `nimbus check-link`, then the server console. The client stack only ever says "no reply yet" — **instrument the server** |
+| Change the nanobeam alignment | `workflows/nanobeam_procedure.py` (the steps), `alignment_controllers.py` (how a step converges), `optics_session.py` (caps, restore). Test on `MockMicroscope`, whose `beam_model` reproduces the logged F200 behaviour |
+| Change the 4D-STEM capture | `experiments/lut_4dstem` (the F200 route) or `experiments/pointwise_4dstem`, and `nxem/datacube.py`; the mock's `specimen` (a `SpecimenPhantom`) gives position-dependent patterns and drift |
+| Add or change a server route | the server's `_dispatch`, the client call, **and** the route in `servers/wire_schema.json` (bump `wire_version`, record the hash in `tests/wire_schema.sha256`); `tests/test_wire_schema.py` fails on a served route that is not described |
 
 ---
 

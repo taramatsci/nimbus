@@ -142,12 +142,24 @@ def test_the_server_needs_neither_nimbus_nor_the_analysis_stack():
         "is another file that has to travel with it."
     )
 
+    import sys
+
+    # Python's own list of standard-library modules rather than a hand-kept
+    # subset: the property is "stdlib only", and a hand list both drifts and
+    # wrongly flags stdlib modules nobody thought to add (inspect, re and
+    # subprocess, when runlock started reporting the server's build).
     runlock = ast.parse(pathlib.Path("src/nimbus/servers/runlock.py").read_text())
-    third_party = {
-        node.names[0].name.split(".")[0]
+    imported = {
+        alias.name.split(".")[0]
         for node in ast.walk(runlock)
         if isinstance(node, ast.Import)
-    } - {"time", "os", "sys", "json", "pathlib", "threading"}
+        for alias in node.names
+    } | {
+        (node.module or "").split(".")[0]
+        for node in ast.walk(runlock)
+        if isinstance(node, ast.ImportFrom) and not node.level
+    }
+    third_party = imported - set(sys.stdlib_module_names) - {"__future__"}
     assert not third_party, f"runlock.py gained third-party imports: {third_party}"
 
 
@@ -365,6 +377,8 @@ def test_a_lazy_name_survives_being_looked_up_twice():
 
 def test_every_export_resolves_when_the_stack_is_present():
     """With the extra installed, every lazy name still reaches its object."""
+    for module in ANALYSIS_MODULES:
+        pytest.importorskip(module, reason="the `analysis` extra")
     import nimbus.processing as processing
     import nimbus.workflows as workflows
 

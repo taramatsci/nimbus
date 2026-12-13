@@ -163,6 +163,7 @@ class TestThumbnails:
         assert thumbnail_data_uri({**header, "shape": "no"}, blob) is None
 
     def test_the_opencv_encoder_is_an_equal_fallback(self, monkeypatch):
+        pytest.importorskip("cv2", reason="the `analysis` extra")
         monkeypatch.setattr(
             "nimbus.companion.bookmarks._encode_pillow", lambda *_a: None
         )

@@ -33,7 +33,44 @@ import sys
 import zmq
 
 from ..lutscan import point_lut
-from ..runlock import RunLock
+from ..watch import ALLOWED_WHILE_STOPPED, ServerWatch, start_watch_thread
+from ..runlock import RunLock, dispatch_routes, server_build, wire_info
+
+
+@contextlib.contextmanager
+def _timed(calls, name):
+    """Append ``[name, seconds]`` to ``calls`` for the block (nothing if None).
+
+    The per-call timing of a 4D point (2026-11-27): the phase timings said
+    where 2.2 s went in four lumps, and every speed-up estimate rested on how
+    those lumps split. A list, not a dict, so a call made twice (the LUT
+    position before and after) keeps both, in order. Times even when the
+    block raises, so a failing call is still seen.
+
+    ``perf_counter``, not ``monotonic`` (2026-11-30): on Windows ``monotonic``
+    ticks every ~15.6 ms, and the F200 tables came back in steps of 15.6 ms
+    with every short call reading 0 or 16. Durations here use
+    ``perf_counter``; deadlines (the hold lease) stay on ``monotonic``.
+    """
+    import time as _time
+
+    t = _time.perf_counter()
+    try:
+        yield
+    finally:
+        if calls is not None:
+            calls.append([name, _time.perf_counter() - t])
+
+
+
+class CameraNotActive(RuntimeError):
+    """A camera answered ``snapshot_rawdata`` with a status, not a frame.
+
+    ``{'status': 'Select Detector is not Active!'}``: the camera did not
+    become active after ``livestart()``. Its own class so the screen camera
+    can retry it once (2026-12-04: the alignment lost a whole run to one such
+    refusal) while every other camera failure still raises at once.
+    """
 
 #: Seconds before a PyJEM HTTP call to TEM Center gives up.
 #:
@@ -237,6 +274,7 @@ _INSTRUMENT_STATE_FIELDS = (
     "rotation",
     "imaging_mode",
     "function_mode",
+    "probe_mode",
     "high_tension",
     "screen_current",
     "dwell_time",
@@ -248,10 +286,44 @@ _INSTRUMENT_STATE_FIELDS = (
 )
 
 
+def _is_stem_align(imaging_mode, function_index):
+    """True in STEM ALIGN, False where another mode is established, None
+    where the mode could not be read.
+
+    By index, because the name varies (PyJEM documents ``Align``, the F200
+    reports ``Alignment``) while index 0 in STEM is ALIGN in both. The index
+    means ALIGN only in STEM -- 0 is ``MAG`` in TEM -- so an unknown imaging
+    mode is unknown, not "not ALIGN".
+    """
+    if imaging_mode == "TEM":
+        return False
+    if imaging_mode != "STEM" or function_index is None:
+        return None
+    return int(function_index) == 0
+
+
+def _read_stem_align(eos):
+    """``_is_stem_align`` from a fresh read; None when either read fails."""
+    try:
+        imaging_mode = ("TEM", "STEM")[int(eos.GetTemStemMode())]
+        index = int(eos.GetFunctionMode()[0])
+    except Exception:
+        return None
+    return _is_stem_align(imaging_mode, index)
+
+
 class JEOLControl:
     """Thin wrapper over PyJEM. One instance per server process."""
 
-    def __init__(self, model, offline=False, ed_camera=None):
+    def __init__(self, model, offline=False, ed_camera=None, beam_camera=None,
+                 beam_camera_package="detector"):
+        # Checked first: a typo in a startup flag should be the error the
+        # operator sees, not whatever fails after it.
+        if beam_camera_package not in ("detector", "detectorext", "sightx"):
+            raise ValueError(
+                "--beam-camera-package must be detector, detectorext or sightx, "
+                "not %r" % (beam_camera_package,)
+            )
         if offline:
             if not _HAS_PYJEM_OFFLINE:
                 raise RuntimeError(
@@ -275,9 +347,26 @@ class JEOLControl:
         #: the server runs on is the only place that knows. Reported in
         #: ``identify()`` so the client never holds one.
         self.ed_camera_name = ed_camera
+        #: The camera that watches the fluorescent screen, used for **all** of
+        #: the nanobeam alignment -- the probe in ALIGN and the disc in MAG
+        #: (operator, 2026-11-11). The bottom camera (``ed_camera``, TVCAM_B)
+        #: is for the final capture only. TEM Center calls it the **Large
+        #: Screen Camera** ("lowers the large fluorescent screen and uses the
+        #: large fluorescent screen observation camera", EMF200-15 p. 4-95).
+        #: ``PyJEM.detector.get_attached_detector()`` listed **'Screen Camera'**
+        #: in every session 2026-08-11..17, but it has never been opened, so it
+        #: is the expected name, not a confirmed one: declared at startup with
+        #: ``--beam-camera "Screen Camera" --beam-camera-package detector`` once
+        #: a frame has shown the screen. Until then ``acquire_beam_image``
+        #: refuses and the ``beam_camera`` capability is False, so the
+        #: alignment falls back to the operator answering at the console.
+        self.beam_camera_name = beam_camera
+        self.beam_camera_package = beam_camera_package
         self._tem3 = tem3
         self._detector_mod = det
         self._detectorext_mod = None if offline else detectorext
+        #: An open MDP hold (``mdp_hold_begin``), or None.
+        self._mdp_hold = None
 
         self._stage = tem3.Stage3()
         self._eos = tem3.EOS3()
@@ -313,7 +402,15 @@ class JEOLControl:
             # constant in the client would be right on one microscope and
             # quietly wrong on the next.
             "ed_camera_name": self.ed_camera_name,
+            "beam_camera_name": getattr(self, "beam_camera_name", None),
+            "beam_camera_package": getattr(self, "beam_camera_package", None),
+            # Which build this is, and what it can do, so a current client can
+            # tell it is talking to a stale server (see servers/runlock.py).
+            "server_build": server_build(),
+            "routes": dispatch_routes(_dispatch),
             "capabilities": self.capabilities(),
+            # The message shapes this server speaks (H-4, 2026-12-01).
+            "wire": wire_info(),
         }
 
     #: Optional hardware whose presence the client cannot infer from its own
@@ -359,11 +456,24 @@ class JEOLControl:
         # an acquisition mid-flight.
         probe("eds_inserted", self._probe_eds_inserted)
         probe("detector_mechanics", self._probe_detector_mechanics)
+        probe("aperture_control", self._probe_aperture_control)
         # A diffraction camera. **This one can only ever answer True or None**,
         # never False — see _probe_ed_camera. ``probe`` records a raising
         # callable as None with its reason, which is exactly the behaviour
         # wanted, so it is registered the same way as the rest.
         probe("ed_camera", self._probe_ed_camera)
+        # The screen camera. False -- not None -- when no name was declared:
+        # that is a fact about this server's configuration, not an unanswered
+        # question, and the alignment must fall back to the operator rather
+        # than try.
+        if getattr(self, "beam_camera_name", None):
+            probe("beam_camera", self._probe_beam_camera)
+        else:
+            capabilities["beam_camera"] = False
+            reasons["beam_camera"] = (
+                "no --beam-camera declared: the screen camera ('Flu Cam' in "
+                "TEM Center) has not been identified on this instrument yet"
+            )
 
         if reasons:
             print("[INFO] capabilities not determined: %r" % (reasons,))
@@ -511,6 +621,7 @@ class JEOLControl:
         deadline = time.time() + timeout_s
         axes = ("x", "y", "z", "tilt-x", "tilt-y")
         while time.time() < deadline:
+            self._watch_check()
             status = list(self._stage.GetStatus())
             limited = [axes[i] for i, s in enumerate(status[:5]) if int(s) == 2]
             if limited:
@@ -549,8 +660,18 @@ class JEOLControl:
             except Exception as exc:
                 unavailable[field] = "%s: %s" % (type(exc).__name__, exc)
 
-        read("magnification", lambda: float(self._eos.GetMagValue()[0]))
         read("probe", lambda: int(self._eos.GetSpotSize()))
+        # CL1/CL2 FLC state, VERBATIM ([state, value] per lens): the spot size
+        # is an index into the preset table for these two lenses, so while
+        # either is under FLC the index no longer describes the illumination
+        # (F200, 2026-11-16). The client decides what that means for ``probe``.
+        read(
+            "condenser_flc_raw",
+            lambda: dict(
+                (lens, [int(v) for v in list(self._lens.GetFLCInfo(lens_id))[:2]])
+                for lens, lens_id in (("CL1", 0), ("CL2", 1))
+            ),
+        )
         read("high_tension", lambda: float(self._ht.GetHtValue()))
 
         # Mode, and why both halves are needed.
@@ -570,10 +691,54 @@ class JEOLControl:
             "imaging_mode",
             lambda: ("TEM", "STEM")[int(self._eos.GetTemStemMode())],
         )
-        read("function_mode", lambda: str(self._eos.GetFunctionMode()[1]))
+        function_index = []
 
-        # Vendor units, converted client-side.
-        read("camera_length_nm", lambda: float(self._eos.GetStemCamValue()[0]) * 1e6)
+        def _function_mode():
+            raw = self._eos.GetFunctionMode()
+            function_index.append(int(raw[0]))
+            return str(raw[1])
+
+        read("function_mode", _function_mode)
+
+        # Probe mode, VERBATIM and uninterpreted: [index, name] from one table
+        # (0 TEM, 1 EDS, 2 NBD, 3 CBD). The client decides what may be archived
+        # from it, because on the F200 in STEM it returned [0, 'TEM'] while
+        # GetTemStemMode said STEM (2026-08-11), and whether that value
+        # describes STEM illumination at all is unestablished.
+        read(
+            "probe_mode_raw",
+            lambda: [int(v) if i == 0 else str(v)
+                     for i, v in enumerate(self._eos.GetProbeMode()[:2])],
+        )
+
+        # **In STEM ALIGN, magnification and camera length read nonsense.** On
+        # the F200 (2026-11-09) GetMagValue read x150M and GetStemCamValue
+        # 'x20k' in ALIGN: the panel shows the probe, not an image, and these
+        # readouts describe no image and no collection geometry. Recorded as
+        # unavailable with what was read, never archived as values -- x150M
+        # is a plausible-looking magnification, and the pixel size derived
+        # from it (~2.6 pm) passes the plausibility bounds.
+        in_align = _is_stem_align(
+            state.get("imaging_mode"),
+            function_index[0] if function_index else None,
+        )
+        if in_align:
+            for field, getter in (
+                ("magnification", lambda: self._eos.GetMagValue()),
+                ("camera_length", lambda: self._eos.GetStemCamValue()),
+            ):
+                try:
+                    shown = getter()
+                except Exception as exc:
+                    shown = "%s: %s" % (type(exc).__name__, exc)
+                unavailable[field] = (
+                    "column in STEM ALIGN, where the %s readout describes no "
+                    "image (read %r); not archived as a value" % (field, shown)
+                )
+        else:
+            read("magnification", lambda: float(self._eos.GetMagValue()[0]))
+            # Vendor units, converted client-side.
+            read("camera_length_nm", lambda: float(self._eos.GetStemCamValue()[0]) * 1e6)
         read("rotation_deg", lambda: float(self._scan.GetRotationAngleEx()))
         read("defocus_raw", lambda: int(self._eos.GetDefocus()))
         # EMISSION current, and named as such.
@@ -702,9 +867,12 @@ class JEOLControl:
             status = str(result.get("status", "")).upper()
             if status and status != "OK":
                 raise RuntimeError(
-                    "%s was refused by the instrument: %r. The scan is most "
-                    "likely in Ronchigram mode, where the imaging area cannot "
-                    "be set; switch it to Scan. Continuing would block on "
+                    "%s was refused by the instrument: %r. The refusal carries "
+                    "no reason. Known causes on the F200: the scan is in Spot "
+                    "or Ronchigram mode (the imaging area can only be set in "
+                    "Scan); the HAADF is retracted (its handle's scan setters "
+                    "are refused); a mode change the instrument will not make "
+                    "from its current state. Continuing would block on "
                     "snapshot_rawdata with no raster configured." % (call, result)
                 )
         return result
@@ -945,7 +1113,7 @@ class JEOLControl:
 
     #: What a current-like reading might be called. Matched against names that
     #: actually exist on the live objects, never used to construct a call.
-    _CURRENT_WORDS = ("current", "screen", "faraday", "dose")
+    _CURRENT_WORDS = ("current", "screen", "faraday", "dose", "density")
 
     def discover_currents(self):
         """Report which current-like readings this PyJEM actually exposes.
@@ -966,7 +1134,32 @@ class JEOLControl:
         useful answer than "absent", and it is exactly the distinction that
         made ``set_imaging_area`` look like a hang.
         """
-        objects = {
+        objects = self._tem3_objects()
+        findings = self._open_extra(objects, "Camera3")
+        findings += self._sweep_getters(objects, self._CURRENT_WORDS)
+        print("[INFO] discover_currents: %d candidate(s)" % len(findings))
+        return {"findings": findings, "matched_on": list(self._CURRENT_WORDS)}
+
+    #: What a vacuum or valve reading might be called (2026-12-01, the
+    #: watchdog). Matched against names that exist, never used to build a call.
+    _VACUUM_WORDS = ("vac", "valve", "pressure", "gauge", "pump", "penning")
+
+    def discover_vacuum(self):
+        """Which vacuum / valve readings this PyJEM exposes: the same read-only sweep.
+
+        For the watchdog (H-5): ``VACUUM3`` is read-only on JEOL but its getters
+        have never been listed here. Once one is confirmed on the column it is
+        declared at start-up with ``--watch-read VACUUM3.<Name>`` and sampled
+        between requests.
+        """
+        objects = self._tem3_objects()
+        findings = self._open_extra(objects, "VACUUM3")
+        findings += self._sweep_getters(objects, self._VACUUM_WORDS)
+        print("[INFO] discover_vacuum: %d candidate(s)" % len(findings))
+        return {"findings": findings, "matched_on": list(self._VACUUM_WORDS)}
+
+    def _tem3_objects(self):
+        return {
             "Stage3": self._stage,
             "EOS3": self._eos,
             "Lens3": self._lens,
@@ -977,15 +1170,45 @@ class JEOLControl:
             "Def3": self._def3,
         }
 
+    def _open_extra(self, objects, name):
+        """Open TEM3.<name> on demand into ``objects``; a refusal is a finding.
+
+        Camera3 holds GetCurrentDensity ("converted value to film plane",
+        pA/cm2, PyJEM docs) -- missed until 2026-11-30 because the sweep never
+        looked there. Opened only when asked, so an object that will not open
+        costs the finding, not the server's start.
+        """
+        attr = "_extra_" + name.lower()
+        obj = getattr(self, attr, None)
+        if obj is None and name == "Camera3":
+            obj = getattr(self, "_camera3", None)
+        if obj is None:
+            try:
+                obj = getattr(self._tem3, name)()
+                setattr(self, attr, obj)
+            except Exception as exc:
+                return [{"owner": name, "name": "(object)", "value": None,
+                         "error": "could not open %s: %s: %s"
+                                  % (name, type(exc).__name__, exc)}]
+        objects[name] = obj
+        return []
+
+    @staticmethod
+    def _sweep_getters(objects, words):
+        """Call every zero-argument ``Get*`` whose name contains one of ``words``.
+
+        **Discovery, not invention**: ``dir()`` on the live objects, never a
+        name written down on a guess. Only ``Get*`` is called, so nothing named
+        ``Set`` is ever reached. A method that raises is recorded, not dropped.
+        """
         findings = []
         for owner, obj in objects.items():
             for name in sorted(dir(obj)):
                 if not name.startswith("Get"):
                     continue
                 lowered = name.lower()
-                if not any(word in lowered for word in self._CURRENT_WORDS):
+                if not any(word in lowered for word in words):
                     continue
-
                 entry = {"owner": owner, "name": name, "value": None, "error": None}
                 try:
                     method = getattr(obj, name)
@@ -997,16 +1220,68 @@ class JEOLControl:
                     # Almost certainly needs arguments. Recorded rather than
                     # guessed at: calling it with invented arguments is how a
                     # read-only sweep stops being read-only.
-                    entry["error"] = "needs arguments? %s: %s" % (
-                        type(exc).__name__,
-                        exc,
-                    )
+                    entry["error"] = "needs arguments? %s: %s" % (type(exc).__name__, exc)
                 except Exception as exc:
                     entry["error"] = "%s: %s" % (type(exc).__name__, exc)
                 findings.append(entry)
+        return findings
 
-        print("[INFO] discover_currents: %d candidate(s)" % len(findings))
-        return {"findings": findings, "matched_on": list(self._CURRENT_WORDS)}
+    # --- the watchdog's server half (H-5, 2026-12-01) -----------------------
+
+    def _watch_stop_reason(self):
+        watch = getattr(self, "_watch", None)
+        return None if watch is None else watch.stop_reason()
+
+    def _watch_check(self):
+        """Between PyJEM calls in a long wait: raise when the watchdog said stop."""
+        watch = getattr(self, "_watch", None)
+        if watch is not None:
+            watch.check()
+
+    def watch_sample(self):
+        """Read-only readings for the watch thread, taken on THIS (the COM) thread.
+
+        The stage status and the blanker, which nimbus already reads, plus each
+        ``Object.Method`` declared with ``--watch-read`` (a vacuum or valve
+        getter confirmed by ``discover_vacuum``). A reading that fails is
+        recorded as its error. Never writes anything.
+        """
+        sample = {}
+        try:
+            sample["stage_status"] = [int(v) for v in list(self._stage.GetStatus())[:5]]
+        except Exception as exc:
+            sample["stage_status"] = "error: %s: %s" % (type(exc).__name__, exc)
+        try:
+            sample["beam_blanked"] = self._coerce_bool(self._def3.GetBeamBlank())
+        except Exception as exc:
+            sample["beam_blanked"] = "error: %s: %s" % (type(exc).__name__, exc)
+        for spec in getattr(self, "_watch_reads", ()) or ():
+            owner, _, name = spec.partition(".")
+            try:
+                if not name.startswith("Get"):
+                    raise ValueError("only Get* readers may be declared")
+                objects = self._tem3_objects()
+                if owner not in objects:
+                    failed = self._open_extra(objects, owner)
+                    if failed:
+                        raise RuntimeError(failed[0]["error"])
+                sample[spec] = repr(getattr(objects[owner], name)())
+            except Exception as exc:
+                sample[spec] = "error: %s: %s" % (type(exc).__name__, exc)
+        return sample
+
+    def watch_safe_state(self, reason):
+        """The declared action on a watchdog stop: end the MDP hold, blank the beam."""
+        try:
+            self.mdp_hold_end(reason="watchdog stop: %s" % (reason,))
+        except Exception as exc:
+            print("[ERROR] watchdog stop: ending the MDP hold failed: %s" % (exc,))
+        try:
+            self.set_beam_blanked(True)
+            print("[WARN] watchdog stop: beam blanked (%s)" % (reason,))
+        except Exception as exc:
+            print("[ERROR] watchdog stop: could not blank the beam: %s: %s -- blank it "
+                  "at the console" % (type(exc).__name__, exc))
 
     def set_beam_blanked(self, blanked):
         """Blank or unblank, and report the state afterwards.
@@ -1098,6 +1373,89 @@ class JEOLControl:
         print("[INFO] retracting detector %s" % (name,))
         det.retract()
         return self.get_detector_inserted()
+
+    # --- apertures -------------------------------------------------------
+    #
+    # Apt3.SelectKind / SetSize were on the DO NOT TOUCH list until 2026-12-06.
+    # The F200's apertures are motorised (operator, 2026-12-06) and the
+    # nanobeam alignment needs the condenser aperture out (SOP 6.3), which the
+    # operator had to do by hand at the right moment. Only the HOLE is set
+    # (0 = open, 1-4 = a hole, PyJEM 1.4 ``Apt3``): Apt3.SetPosition (centring)
+    # stays excluded. Every move is logged and read back.
+
+    #: Apt3 aperture kinds nimbus may open or close (``SelectKind`` indices,
+    #: PyJEM 1.4). Index 6 ("EDS") is not one of them.
+    APERTURE_KINDS = {"CLA": 1, "OLA": 2, "HCA": 3, "SAA": 4}
+    #: Longest wait for a motorised aperture to reach its hole, seconds.
+    APERTURE_MOVE_TIMEOUT_S = 20.0
+
+    def _apt(self):
+        if getattr(self, "_apt3", None) is None:
+            self._apt3 = self._tem3.Apt3()
+        return self._apt3
+
+    def _aperture_kind(self, name):
+        kind = self.APERTURE_KINDS.get(str(name).upper())
+        if kind is None:
+            raise ValueError("unknown aperture %r: nimbus opens and closes only %s"
+                             % (name, ", ".join(sorted(self.APERTURE_KINDS))))
+        return kind
+
+    def get_aperture(self, name):
+        """The hole an aperture is on: ``{"aperture", "hole", "open"}`` (hole 0 = open)."""
+        kind = self._aperture_kind(name)
+        hole = int(self._apt().GetSize(kind))
+        return {"aperture": str(name).upper(), "hole": hole, "open": hole == 0}
+
+    def set_aperture_hole(self, name, hole):
+        """Move an aperture to ``hole`` (0 = open, out of the beam) and wait for it.
+
+        The panel's selected aperture is put back afterwards, so the operator's
+        aperture knobs still act on what they acted on. Returns what is true
+        afterwards (as ``get_aperture``) plus the hole before and the time it
+        took; raises if the read-back never reaches ``hole``.
+        """
+        import time as _time
+
+        kind = self._aperture_kind(name)
+        hole = int(hole)
+        if not 0 <= hole <= 4:
+            raise ValueError("aperture hole %r is outside 0 (open) .. 4" % (hole,))
+        apt = self._apt()
+        before = int(apt.GetSize(kind))
+        if before == hole:
+            print("[INFO] aperture %s already on hole %d" % (name, hole))
+            reply = self.get_aperture(name)
+            reply.update({"hole_before": before, "seconds": 0.0})
+            return reply
+        selected = int(apt.GetKind())
+        print("[INFO] aperture %s: hole %d -> %d" % (name, before, hole))
+        start = _time.monotonic()
+        try:
+            apt.SelectKind(kind)
+            apt.SetSize(hole)
+            now = int(apt.GetSize(kind))
+            while now != hole and _time.monotonic() - start < self.APERTURE_MOVE_TIMEOUT_S:
+                _time.sleep(0.25)
+                now = int(apt.GetSize(kind))
+        finally:
+            if selected not in (0, kind):
+                try:
+                    apt.SelectKind(selected)
+                except Exception as exc:
+                    print("[WARN] could not reselect aperture kind %d: %r" % (selected, exc))
+        seconds = _time.monotonic() - start
+        if now != hole:
+            raise RuntimeError("aperture %s read hole %d %.1f s after being set to %d"
+                               % (name, now, seconds, hole))
+        print("[INFO] aperture %s on hole %d after %.1f s" % (name, now, seconds))
+        reply = self.get_aperture(name)
+        reply.update({"hole_before": before, "seconds": round(seconds, 2)})
+        return reply
+
+    def _probe_aperture_control(self):
+        self._apt().GetSize(self.APERTURE_KINDS["CLA"])
+        return True
 
     # --- imaging --------------------------------------------------------
     #
@@ -1217,6 +1575,22 @@ class JEOLControl:
             print("[WARN] no pixel size: %s: %s" % (type(exc).__name__, exc))
             return None
 
+        # In STEM ALIGN, GetMagValue reads x150M on the F200 (2026-11-09) and
+        # describes no image; 1/(2560 x 1.5e8) = 2.6 pm passes the bounds
+        # below, so the refusal has to be explicit. Only an *established*
+        # ALIGN refuses: an unreadable mode is logged and the derivation goes
+        # on as before, because the mode reads have never failed on the F200
+        # while refusing on them would stop every frame if one ever did.
+        in_align = _read_stem_align(self._eos)
+        if in_align:
+            print(
+                "[WARN] no pixel size: the column is in STEM ALIGN, where "
+                "magnification %r describes no image" % (magnification,)
+            )
+            return None
+        if in_align is None:
+            print("[INFO] pixel size: function mode unreadable; ALIGN not excluded")
+
         if horizontal <= 0 or magnification <= 0:
             print(
                 "[WARN] no pixel size: PixelsPerMeter=%r magnification=%r"
@@ -1295,6 +1669,16 @@ class JEOLControl:
         area = det.get_detectorsetting().get("ImagingArea", {})
         return int(area.get("Height")), int(area.get("Width"))
 
+    #: STEM detector samples (HAADF frames and MDP reads) are **unsigned**
+    #: 16-bit. JEOL's example decodes them as ``<i2``, and so did this server
+    #: until 2026-12-08, when a 4D-STEM survey on the F200 came back with
+    #: values from -32619 to +32672: 10 of its 65536 pixels had passed 32767
+    #: and wrapped negative (read unsigned, 32917-37779, ordinary bright
+    #: pixels next to their neighbours). Across that day's four surveys the
+    #: lowest value was 0 or 25, never a real negative. The same wrap turned
+    #: the targeting check's per-point readings negative.
+    _STEM_DTYPE = "<u2"
+
     def _decode_frame(self, raw, width, height):
         """Bytes -> 2D array.
 
@@ -1329,7 +1713,9 @@ class JEOLControl:
                 f"snapshot_rawdata returned {type(raw).__name__}, expected bytes: {raw!r}"
             )
 
-        return np.frombuffer(raw, dtype=np.dtype("<i2")).reshape((width, height))
+        return np.frombuffer(raw, dtype=np.dtype(JEOLControl._STEM_DTYPE)).reshape(
+            (width, height)
+        )
 
     def acquire_haadf(self, dwell_us, shape, offset=(0.0, 0.0), beam_m=None):
         """One HAADF frame.
@@ -1379,6 +1765,13 @@ class JEOLControl:
         # Same defect class as snapshot_rawdata's error envelope, and the same
         # remedy: this API reports failure as data, so a return value that is
         # ignored is an error that is ignored.
+        # **Scan mode first, then the imaging area** (F200, 2026-11-16). The
+        # area is refused unless the scan is in Scan mode, and a previous
+        # park_beam leaves it in Spot: every survey after a park failed here
+        # with {'status': 'FAILED'} until the order was swapped. (The same
+        # refusal in Ronchigram mode, 2026-08-17, is this rule too.)
+        self._require_ok(det.set_scanmode(0), "set_scanmode(0)")  # 0 = Scan
+        self._parked = False
         self._require_ok(
             det.set_imaging_area(Width=cols, Height=rows),
             "set_imaging_area(%d, %d)" % (cols, rows),
@@ -1402,8 +1795,8 @@ class JEOLControl:
         # normally) — the semantics are 'image, then park the beam for a
         # follow-up', not 'acquire HAADF with beam parked'." The two servers
         # must mean the same thing by the same argument, or an experiment that
-        # works on one silently misbehaves on the other.
-        self._require_ok(det.set_scanmode(0), "set_scanmode(0)")  # 0 = Scan
+        # works on one silently misbehaves on the other. (Scan mode was set
+        # above, before the imaging area.)
 
         # Unblank only if blanked, and restore afterwards. A HAADF cannot be
         # acquired through a blanked beam, and a frame of noise archives
@@ -1421,12 +1814,91 @@ class JEOLControl:
             # from wherever the beam happened to be, and nothing in the archive
             # says so.
             self._require_ok(det.set_scanmode(1), "set_scanmode(1)")  # 1 = Spot
+            self._parked = True
             self._require_ok(
                 det.set_spotposition(X=col, Y=row),
                 "set_spotposition(X=%d, Y=%d)" % (col, row),
             )
 
+        # Remembered so park_beam can address this field without a new raster.
+        self._last_survey_shape = (rows, cols)
         return image, self._pixel_size_m(shape)
+
+    def park_beam(self, beam_m):
+        """Move the parked beam within the last survey's field. No raster.
+
+        Point-by-point 4D-STEM needs one survey and then a park per point;
+        a full ``acquire_haadf`` per point would cost a frame of dwell and
+        dose every time. This is the second half of ``acquire_haadf``'s
+        image-then-park on its own: Spot mode, then ``set_spotposition``,
+        both returns checked (a silently unparked beam puts every following
+        pattern somewhere nobody recorded).
+
+        Refused without a survey in this server process -- the position is in
+        that field's coordinates -- and outside the field.
+        """
+        shape = getattr(self, "_last_survey_shape", None)
+        if shape is None:
+            raise RuntimeError(
+                "park_beam needs a survey first: the position is in the field "
+                "of the last acquire_haadf, and this server has taken none."
+            )
+        row, col = self._beam_m_to_scan_px(beam_m, shape)
+        rows, cols = shape
+        if not (0 <= row < rows and 0 <= col < cols):
+            raise ValueError(
+                "beam position %r m is outside the %dx%d survey field "
+                "(pixel %d, %d)" % (tuple(beam_m), rows, cols, row, col)
+            )
+        det, _name = self._haadf()
+        # **Spot -> Spot is refused** (F200, 2026-11-16): with the scan already
+        # parked, set_scanmode(1) answered FAILED at +0, +2 and +5 s with the
+        # HAADF in, while Scan -> Spot succeeded. And with the HAADF retracted
+        # the mode change is refused too -- yet a parked beam STAYS parked
+        # when the HAADF retracts (observed the same day).
+        #
+        # So when the mode change is refused and this server itself parked the
+        # beam (``_parked``: set on a Scan -> Spot entry, cleared by every
+        # survey), the beam is already in Spot and only the POSITION is sent.
+        # That is the one-survey 4D scan: park, retract the HAADF once, then
+        # move point to point. Without ``_parked`` a position-only move is
+        # never tried -- a raster could be running, and an accepted position
+        # would claim a park that never happened. Then Spot is re-entered
+        # through Scan (a moment of raster, recorded); a refusal there is
+        # final.
+        via_scan = position_only = False
+        result = det.set_scanmode(1)  # 1 = Spot
+        if self._refused(result) and getattr(self, "_parked", False):
+            moved = det.set_spotposition(X=col, Y=row)
+            if not self._refused(moved):
+                position_only = True
+                print("[INFO] park_beam: already parked; position only "
+                      "(Spot mode change refused, as from Spot)")
+                return {"row": row, "col": col, "survey_shape": [rows, cols],
+                        "reentered_through_scan": False, "position_only": True}
+        if self._refused(result):
+            via_scan = True
+            print("[INFO] park_beam: Spot refused from the current mode; "
+                  "re-entering through Scan")
+            self._require_ok(det.set_scanmode(0), "set_scanmode(0)")  # 0 = Scan
+            self._parked = False
+            result = det.set_scanmode(1)
+        self._require_ok(result, "set_scanmode(1)")
+        self._parked = True
+        self._require_ok(
+            det.set_spotposition(X=col, Y=row),
+            "set_spotposition(X=%d, Y=%d)" % (col, row),
+        )
+        return {"row": row, "col": col, "survey_shape": [rows, cols],
+                "reentered_through_scan": via_scan, "position_only": position_only}
+
+    @staticmethod
+    def _refused(result):
+        """True when a detector setter answered a non-OK status in band."""
+        if isinstance(result, dict):
+            status = str(result.get("status", "")).upper()
+            return bool(status) and status != "OK"
+        return False
 
     # --- EDS ------------------------------------------------------------
 
@@ -1624,8 +2096,178 @@ class JEOLControl:
         )
         return ext.Detector(first), first
 
+    def _beam_camera(self):
+        """The screen camera's handle, from the package it was declared in."""
+        if not getattr(self, "beam_camera_name", None):
+            raise RuntimeError(
+                "no screen camera is configured. Start the server with "
+                "--beam-camera <name> (and --beam-camera-package sightx if it is "
+                "a SightX camera) once the 'Flu Cam' has been identified."
+            )
+        package = getattr(self, "beam_camera_package", "detector")
+        if package == "sightx":
+            from PyJEM import sightx
+
+            module = sightx
+        elif package == "detector":
+            module = self._detector_mod
+        else:
+            module = self._detectorext()
+        return module.Detector(self.beam_camera_name), self.beam_camera_name
+
+    def _screen_or_none(self):
+        try:
+            return self.get_screen_position()
+        except Exception as exc:
+            print("[WARN] screen position unreadable: %s: %s" % (type(exc).__name__, exc))
+            return None
+
+    def _probe_beam_camera(self):
+        """Whether the declared screen camera answers as a camera. True or raise.
+
+        Read-only, like ``_probe_ed_camera``: settings are asked for, the
+        camera is not started.
+        """
+        det, name = self._beam_camera()
+        settings = det.get_detectorsetting() or {}
+        if "OutputImageInformation" not in settings:
+            raise RuntimeError(
+                "%r answered get_detectorsetting() without "
+                "OutputImageInformation, so it is not a camera: %r"
+                % (name, sorted(settings))
+            )
+        return True
+
+    def get_beam_camera_settings(self):
+        """The screen camera's settings, read WITHOUT starting it.
+
+        For the first session with an unconfirmed camera: what it reports
+        (frame size, data bits, exposure ladder, gain, insertion) before
+        anything is switched on -- starting it may lower the screen.
+        """
+        det, name = self._beam_camera()
+        settings = det.get_detectorsetting() or {}
+        try:
+            inserted = det.get_insert_state()
+        except Exception as exc:  # noqa: BLE001 - recorded, not fatal
+            inserted = "unreadable: %s: %s" % (type(exc).__name__, exc)
+        return {"camera_name": name, "package": getattr(self, "beam_camera_package", None),
+                "settings": settings, "insert_state_raw": repr(inserted)}
+
+    def acquire_beam_image(self, exposure_s):
+        """One frame from the screen camera: the probe in ALIGN, the disc in MAG.
+
+        Same camera discipline as diffraction (``_read_camera_frame``): the
+        camera is stopped on every path, the archived exposure is the read-back,
+        and the frame's shape comes from the camera, not the STEM raster.
+
+        **Nothing moves here.** The screen is not lowered and no detector is
+        inserted or retracted; the screen position is read and returned so a
+        frame of a raised screen is recognisable afterwards.
+        """
+        det, name = self._beam_camera()
+        print("[INFO] screen camera %r" % (name,))
+        # Read before and after: in TEM Center, selecting the Large Screen
+        # Camera LOWERS the screen. If starting it through PyJEM does too, that
+        # is a physical motion nimbus otherwise never makes (SetScreen is
+        # excluded), and it must be visible rather than silent.
+        before = self._screen_or_none()
+        image, settings, actual_us, refusals = self._beam_frame_with_retry(
+            det, name, exposure_s
+        )
+        screen = self._screen_or_none()
+        if before is not None and screen is not None and before != screen:
+            print(
+                "[WARN] the screen moved while the screen camera ran: %r -> %r. "
+                "Starting the camera moves the screen on this instrument."
+                % (before, screen)
+            )
+        mode = None
+        try:
+            mode = self.get_function_mode()
+        except Exception as exc:
+            print("[WARN] function mode unreadable: %s: %s" % (type(exc).__name__, exc))
+        return {
+            "image": image,
+            "exposure_s": float(actual_us) / 1e6,
+            "camera_name": name,
+            "screen_position": screen,
+            "screen_position_before": before,
+            "function_mode": mode,
+            "binning": self._binning_of(settings),
+            # Extra field (the schema allows them); one entry per refusal
+            # before this frame, so the client can record that it happened.
+            "camera_refusals": refusals,
+        }
+
+    #: Screen-camera frames tried in total when the camera refuses: one retry.
+    BEAM_CAMERA_ATTEMPTS = 2
+    #: Seconds between the camera's stop and the retry's start.
+    BEAM_CAMERA_RETRY_WAIT_S = 1.0
+
+    def _beam_frame_with_retry(self, det, name, exposure_s):
+        """One screen-camera frame, retried once if the camera says "not Active".
+
+        **Why (F200, 2026-12-04):** the camera-judged alignment failed twice
+        at the same step, the first frame at CM 4000, with ``Select Detector
+        is not Active!``, after dozens of good frames; the operator could
+        start the camera by hand straight afterwards. Only that refusal is
+        retried: nothing moves, the camera is stopped between attempts (the
+        ``_camera_live`` discipline), and the probe is on the screen anyway,
+        so a second 1 ms frame costs nothing. Any other failure raises at once.
+
+        Every refusal is printed with what is needed to find its cause: the
+        frame's number since the server started, the time since the last good
+        frame, what ``livestart()`` answered, and each camera call's duration.
+        Returns ``(image, settings, actual_us, refusals)``.
+        """
+        import time as _time
+
+        self._beam_frames = getattr(self, "_beam_frames", 0) + 1
+        frame_no = self._beam_frames
+        refusals = []
+        for attempt in range(1, self.BEAM_CAMERA_ATTEMPTS + 1):
+            calls = []
+            self._last_livestart_reply = None
+            try:
+                image, settings, actual_us, _output = self._read_camera_frame(
+                    det, name, exposure_s, calls=calls
+                )
+            except CameraNotActive as exc:
+                last_good = getattr(self, "_beam_last_good", None)
+                since = None if last_good is None else _time.monotonic() - last_good
+                refusal = {
+                    "frame": frame_no,
+                    "attempt": attempt,
+                    "good_frames_before": getattr(self, "_beam_good_frames", 0),
+                    "seconds_since_last_good": since,
+                    "livestart_reply": repr(self._last_livestart_reply),
+                    "calls_s": [[n, round(float(t), 4)] for n, t in calls],
+                    "error": str(exc),
+                }
+                refusals.append(refusal)
+                print(
+                    "[WARN] screen camera %r refused frame %d (attempt %d of %d; "
+                    "%d good frames since the server started; %s since the last "
+                    "good one; livestart() answered %s; calls %s): %s"
+                    % (name, frame_no, attempt, self.BEAM_CAMERA_ATTEMPTS,
+                       refusal["good_frames_before"],
+                       "n/a" if since is None else "%.1f s" % since,
+                       refusal["livestart_reply"], refusal["calls_s"], exc)
+                )
+                if attempt == self.BEAM_CAMERA_ATTEMPTS:
+                    raise
+                _time.sleep(self.BEAM_CAMERA_RETRY_WAIT_S)
+                continue
+            self._beam_good_frames = getattr(self, "_beam_good_frames", 0) + 1
+            self._beam_last_good = _time.monotonic()
+            if refusals:
+                print("[INFO] screen camera %r: frame %d taken on attempt %d"
+                      % (name, frame_no, attempt))
+            return image, settings, actual_us, refusals
+
     @contextlib.contextmanager
-    def _camera_live(self, det, name):
+    def _camera_live(self, det, name, calls=None):
         """Activate the camera for the duration, and stop it on every path.
 
         **``livestart()`` is the activation gate, not a convenience.** Without
@@ -1639,12 +2281,16 @@ class JEOLControl:
         runs on every path including the failure one — same discipline as
         ``_mdp_session``.
         """
-        det.livestart()
+        with _timed(calls, "camera.livestart"):
+            # Kept for the refusal log: what livestart() answered is the first
+            # thing to look at when the next snapshot says "not Active".
+            self._last_livestart_reply = det.livestart()
         try:
             yield det
         finally:
             try:
-                det.livestop()
+                with _timed(calls, "camera.livestop"):
+                    det.livestop()
             except Exception as exc:
                 print(
                     "[ERROR] livestop() failed for %r: %s: %s — the camera may "
@@ -1674,7 +2320,7 @@ class JEOLControl:
         # sees it — a dict reaching frombuffer raises a TypeError naming
         # nothing relevant. Same trap as _decode_frame's.
         if isinstance(raw, dict):
-            raise RuntimeError(
+            raise CameraNotActive(
                 "the camera returned a status instead of image data: %r. The "
                 "most likely cause is that livestart() did not take, or the "
                 "camera is not inserted." % (raw.get("status", raw),)
@@ -1738,24 +2384,44 @@ class JEOLControl:
 
     def acquire_ed(self, exposure_s, image_size=None, binning=None,
                    camera_name=None):
-        """One diffraction pattern off the camera.
+        """One diffraction pattern off the camera."""
+        return self._capture_camera(
+            exposure_s,
+            image_size=image_size,
+            binning=binning,
+            camera_name=camera_name,
+        )
 
-        **Nothing is inserted or retracted here.** Sequencing modalities is a
-        workflow concern, and a focused diffraction spot on a bottom-mounted
-        CCD is a damage risk that belongs to the operator at the console. The
-        HAADF-in-the-beam check is the client's, for the same reason.
+    def _capture_camera(self, exposure_s, image_size=None, binning=None,
+                        camera_name=None):
+        """Read one frame from the shared TEM camera.
 
-        Returns the frame plus the inputs a later calibration needs, and the
-        **read-back** exposure rather than the requested one — see below.
+        **Nothing is inserted or retracted here.** Detector positioning is a
+        workflow concern; the client refuses while the HAADF is inserted.
+
+        Returns the frame plus camera settings, including the **read-back**
+        exposure rather than the requested one — see below.
         """
         det, name = self._ed_camera(camera_name)
-        print("[INFO] ED camera %r" % (name,))
+        print("[INFO] camera %r" % (name,))
+        image, settings, actual_us, output = self._read_camera_frame(
+            det, name, exposure_s, image_size=image_size, binning=binning
+        )
+        return self._diffraction_reply(name, image, settings, actual_us, output)
 
-        with self._camera_live(det, name):
+    def _read_camera_frame(self, det, name, exposure_s, image_size=None,
+                           binning=None, calls=None):
+        """Live, set, read back, snapshot, stop. Shared by every camera.
+
+        Returns ``(image, settings, actual_exposure_us, output_info)``.
+        """
+        with self._camera_live(det, name, calls):
             if binning is not None:
-                self._set_binning_or_refuse(det, name, int(binning))
+                with _timed(calls, "camera.binning"):
+                    self._set_binning_or_refuse(det, name, int(binning))
             if image_size is not None:
-                det.set_imaging_area(Width=int(image_size), Height=int(image_size))
+                with _timed(calls, "camera.set_imaging_area"):
+                    det.set_imaging_area(Width=int(image_size), Height=int(image_size))
 
             # **THE SETTER'S REPLY IS NOT THE VALUE.** Measured 2026-08-31:
             # set_exposuretime_value(200000.0) returns {'ExposureTimeValue': 12}
@@ -1768,17 +2434,12 @@ class JEOLControl:
             # became 206.656 ms and 100 ms became 103.328 ms, both +3.3%. The
             # request is not a record of the experiment. Only the read-back is.
             requested_us = float(exposure_s) * 1e6
-            det.set_exposuretime_value(requested_us)
+            with _timed(calls, "camera.set_exposure"):
+                det.set_exposuretime_value(requested_us)
 
-            settings = det.get_detectorsetting() or {}
-            actual_us = settings.get("ExposureTimeValue")
-            if actual_us is None:
-                raise RuntimeError(
-                    "ExposureTimeValue absent from get_detectorsetting(): %r. "
-                    "Without the read-back the archive could only claim the "
-                    "requested exposure, which this camera does not honour."
-                    % (settings,)
-                )
+            with _timed(calls, "camera.get_settings"):
+                settings = det.get_detectorsetting() or {}
+            actual_us = self._exposure_readback_us(settings, name)
             if abs(float(actual_us) - requested_us) > 0.01 * requested_us:
                 print(
                     "[INFO] exposure quantised: asked %.0f us, got %.0f us "
@@ -1788,20 +2449,128 @@ class JEOLControl:
                 )
 
             output = settings.get("OutputImageInformation") or {}
-            size = output.get("ImageSize") or {}
-            width, height = size.get("Width"), size.get("Height")
-            if not width or not height:
-                raise RuntimeError(
-                    "OutputImageInformation.ImageSize absent from "
-                    "get_detectorsetting(): %r. The frame cannot be reshaped "
-                    "from the STEM imaging area — that is a different detector."
-                    % (settings,)
-                )
+            with _timed(calls, "camera.snapshot"):
+                raw = det.snapshot_rawdata()
 
-            raw = det.snapshot_rawdata()
+        width, height, source = self._camera_frame_geometry(raw, settings)
+        if source != "ImageSize":
+            print(
+                "[INFO] %r frame shaped %dx%d from %s: ImageSize reports %r"
+                % (name, width, height, source, output.get("ImageSize"))
+            )
+        with _timed(calls, "camera.decode"):
+            image = self._decode_camera_frame(raw, width, height)
+        return image, settings, actual_us, {**output, "frame_geometry_source": source}
 
-        image = self._decode_camera_frame(raw, width, height)
+    @staticmethod
+    def _camera_frame_geometry(raw, settings):
+        """``(width, height, source)`` for a camera frame, from what it reported.
 
+        **Which field is the read-out differs per camera.** TVCAM_B reports its
+        read-out (a 2048x2048 centred crop) in
+        ``OutputImageInformation.ImageSize``. The Screen Camera does not: on the
+        F200 (2026-11-16) ``ImageSize`` read the full 1072x1072 sensor while
+        the frame was the 512x512 ``ImagingArea`` -- 524,288 bytes.
+
+        So ``ImageSize`` is tried first and ``ImagingArea`` (as reported, then
+        divided by ``BinningSize``) second, and a candidate is taken **only when
+        the byte count matches it exactly**. Nothing is guessed: a frame that
+        matches neither still reaches ``_decode_camera_frame`` and is refused.
+        The STEM imaging area is never consulted -- that is another detector.
+        """
+        settings = settings or {}
+        output = settings.get("OutputImageInformation") or {}
+        size = output.get("ImageSize") or {}
+        candidates = []
+        if size.get("Width") and size.get("Height"):
+            candidates.append((int(size["Width"]), int(size["Height"]), "ImageSize"))
+        area = settings.get("ImagingArea") or {}
+        if area.get("Width") and area.get("Height"):
+            w, h = int(area["Width"]), int(area["Height"])
+            candidates.append((w, h, "ImagingArea"))
+            binning = (settings.get("BinningSize") or {})
+            bw, bh = binning.get("Width"), binning.get("Height")
+            if bw and bh and (int(bw), int(bh)) != (1, 1):
+                candidates.append((w // int(bw), h // int(bh), "ImagingArea/BinningSize"))
+        if not candidates:
+            raise RuntimeError(
+                "neither OutputImageInformation.ImageSize nor ImagingArea in "
+                "get_detectorsetting(): %r. The frame cannot be reshaped from "
+                "the STEM imaging area -- that is a different detector."
+                % (settings,)
+            )
+        if isinstance(raw, (bytes, bytearray, memoryview)):
+            for width, height, source in candidates:
+                if width * height * 2 == len(raw):
+                    return width, height, source
+        # No exact match (or not bytes): hand back the primary geometry so the
+        # decoder raises its specific refusal.
+        return candidates[0]
+
+    #: ``ExposureTimeString`` units -> microseconds.
+    _EXPOSURE_UNITS_US = {"usec": 1.0, "us": 1.0, "µsec": 1.0, "msec": 1e3,
+                          "ms": 1e3, "sec": 1e6, "s": 1e6}
+
+    @classmethod
+    def _exposure_readback_us(cls, settings, name="camera"):
+        """The exposure the camera reports it used, in microseconds.
+
+        **``ExposureTimeValue`` has no fixed unit across JEOL cameras.**
+        TVCAM_B reports microseconds (103327.9 beside ``"103.328 msec"``); the
+        Screen Camera reports milliseconds (20.0 beside ``"20 msec"``, F200
+        2026-11-16). Read as microseconds, a 10 ms Screen Camera frame was
+        archived as 10 us -- 1000x short, present, typed and plausible.
+
+        ``ExposureTimeString`` carries its unit but is rounded, so it decides
+        the **unit** and the value keeps its **precision**: the value is
+        scaled by whichever of 1 (us) or 1000 (ms) agrees with the string.
+        If neither agrees, or there is no value, the string is archived. With
+        no parseable string the value is taken as microseconds, as before,
+        and that is said out loud.
+        """
+        import re
+
+        value = settings.get("ExposureTimeValue")
+        text = str(settings.get("ExposureTimeString") or "").strip()
+        match = re.match(r"^\s*([0-9]*\.?[0-9]+)\s*([A-Za-zµ]+)\s*$", text)
+        unit = cls._EXPOSURE_UNITS_US.get(match.group(2).lower()) if match else None
+        if unit is not None:
+            from_text = float(match.group(1)) * unit
+            if value is None:
+                return from_text
+            v = float(value)
+            # Tolerance: the string's own rounding (half its last digit) + 1%.
+            decimals = len(match.group(1).partition(".")[2])
+            slack = 0.5 * 10 ** -decimals * unit + 0.01 * from_text
+            for factor in (1.0, 1e3):
+                if abs(v * factor - from_text) <= slack:
+                    return v * factor
+            print(
+                "[WARN] %r: ExposureTimeValue %r matches ExposureTimeString %r "
+                "neither in us nor in ms; archiving the string" % (name, value, text)
+            )
+            return from_text
+        if value is None:
+            raise RuntimeError(
+                "ExposureTimeValue absent from get_detectorsetting(), and no "
+                "parseable ExposureTimeString: %r. Without the read-back the "
+                "archive could only claim the requested exposure, which this "
+                "camera does not honour." % (settings,)
+            )
+        print(
+            "[WARN] %r: ExposureTimeString %r unparseable; taking "
+            "ExposureTimeValue %r as microseconds (true for TVCAM_B, NOT for "
+            "the Screen Camera)" % (name, text, value)
+        )
+        return float(value)
+
+    def _diffraction_reply(self, name, image, settings, actual_us, output, calls=None,
+                           reads=None):
+        """What a diffraction pattern is archived with.
+
+        ``reads`` (from ``_reply_reads``) is passed by a hold that caches them;
+        None reads them now.
+        """
         # Sensor pixel pitch, real space on the detector. NOT a reciprocal
         # quantity, and recorded as an input to a calibration rather than as
         # one. PixelsPerMeter is the same field name that read as a specimen
@@ -1823,18 +2592,59 @@ class JEOLControl:
         # setter's reply was the index and only the read-back was the value.
         binning = self._binning_of(settings)
 
+        if reads is None:
+            reads = self._reply_reads(calls)
+        camera_length_m = reads["camera_length_m"]
+        high_tension_v = reads["high_tension_v"]
+        illumination = reads["illumination"]
         return {
             "image": image,
             "exposure_s": float(actual_us) / 1e6,
             "sensor_pitch_m": sensor_pitch_m,
             "binning": binning,
-            "camera_length_m": self._nominal_camera_length_m(),
-            "high_tension_v": self._read_or_none(self._ht.GetHtValue),
+            "camera_length_m": camera_length_m,
+            "high_tension_v": high_tension_v,
             "pixel_to_inv_nm": None,
             "calibration_source": None,
             "camera_name": name,
             "detector_settings": settings,
+            # The illumination the pattern was formed under, VERBATIM: the
+            # client turns it into the ED calibration key (2026-11-22). Read
+            # per pattern because an operator can change mode between them.
+            **illumination,
         }
+
+    def _reply_reads(self, calls=None):
+        """The reads a pattern's reply carries that are not about the frame."""
+        with _timed(calls, "reply.camera_length"):
+            camera_length_m = self._nominal_camera_length_m()
+        with _timed(calls, "reply.high_tension"):
+            high_tension_v = self._read_or_none(self._ht.GetHtValue)
+        with _timed(calls, "reply.illumination"):
+            illumination = self._illumination_reads()
+        return {"camera_length_m": camera_length_m, "high_tension_v": high_tension_v,
+                "illumination": illumination}
+
+    def _illumination_reads(self):
+        """``imaging_mode``, ``function_mode_raw``, ``probe_mode_raw`` or None each.
+
+        Same reads as the instrument state (GetTemStemMode identifies TEM vs
+        STEM; GetProbeMode is passed through uninterpreted because in STEM it
+        read [0, 'TEM'] on the F200). A failed read is None, never a guess.
+        """
+        out = {}
+        try:
+            out["imaging_mode"] = ("TEM", "STEM")[int(self._eos.GetTemStemMode())]
+        except Exception:
+            out["imaging_mode"] = None
+        for key, getter in (("function_mode_raw", "GetFunctionMode"),
+                            ("probe_mode_raw", "GetProbeMode")):
+            try:
+                raw = getattr(self._eos, getter)()
+                out[key] = [int(v) if i == 0 else str(v) for i, v in enumerate(raw[:2])]
+            except Exception:
+                out[key] = None
+        return out
 
     def _set_binning_or_refuse(self, det, name, wanted):
         """Set the camera binning, and verify it took.
@@ -1915,6 +2725,504 @@ class JEOLControl:
         if not width or not height:
             return None
         return (int(width), int(height))
+
+    # --- function mode ---------------------------------------------------
+    #
+    # The second optics setter in this server, admitted for the same reason as
+    # the first: a workflow that takes a survey image and then a diffraction
+    # pattern of the same place cannot ask an operator to turn a knob in
+    # between. ``EOS3.SelectFunctionMode`` is on neither ``EXCLUDED_CALLS``
+    # (``microscopes/jeol/models.py``) nor ``SAFETY.md``.
+    #
+    # **TEM/STEM is deliberately not exposed.** ``EOS3.SelectTemStem`` exists
+    # and is not excluded either, but crossing between TEM and STEM changes
+    # which lens system forms the image and which detectors mean anything, and
+    # nothing here has measured what that does to the stored camera-length
+    # table or to the pixel-size calibration. Switching *within* the imaging
+    # mode the column is already in is a narrower claim, and it is the one
+    # this makes.
+
+    #: Function-mode names by imaging mode, from the PyJEM 1.4.0 ``EOS3``
+    #: reference (``SelectFunctionMode`` / ``GetFunctionMode``).
+    #:
+    #: **The index means different things in TEM and STEM.** 0 is ``MAG`` in
+    #: TEM and ``Align`` in STEM -- not an imaging mode at all -- and 4 is
+    #: ``DIFF`` in TEM but ``uuDIFF`` in STEM. So no caller passes an index: it
+    #: passes a name, and the index is resolved here against
+    #: ``GetTemStemMode()`` read at the moment of the call. A table held in the
+    #: client would be right on one column and quietly wrong the moment
+    #: somebody left another one in STEM.
+    _FUNCTION_MODES = {
+        "TEM": ("MAG", "MAG2", "LowMAG", "SAMAG", "DIFF"),
+        "STEM": ("Align", "SM-LMAG", "SM-MAG", "AMAG", "uuDIFF", "Rocking"),
+    }
+
+    #: What the F200 itself calls some of those modes, measured 2026-11-09.
+    #: In STEM, ``GetFunctionMode()`` returned ``[0, 'Alignment']`` and
+    #: ``[2, 'MAG']`` -- not the reference's ``Align`` and ``SM-MAG``. Without
+    #: these, asking for a mode by the name the instrument displays was refused,
+    #: and every switch into ALIGN warned that the name did not match. Keyed by
+    #: imaging mode for the same reason as the table: ``MAG`` is index 0 in TEM
+    #: and index 2 in STEM.
+    _FUNCTION_MODE_ALIASES = {
+        "TEM": {},
+        "STEM": {"ALIGNMENT": 0, "MAG": 2},
+    }
+    _TEM_REAL_SPACE_MODES = frozenset(("MAG", "MAG2", "LOWMAG", "SAMAG"))
+
+    @staticmethod
+    def _normalise_mode_name(name):
+        """Fold a function-mode name to something comparable.
+
+        Case, spaces, hyphens and underscores all go, so ``"low mag"``,
+        ``"LowMAG"`` and ``"LOW_MAG"`` are one name. The vendor's own spelling
+        is inconsistent -- ``LowMAG``, ``SM-LMAG``, ``uuDIFF`` -- so a caller
+        cannot be expected to reproduce it exactly, and an exact-match API
+        would refuse a correct request over its capitalisation.
+        """
+        return "".join(ch for ch in str(name).upper() if ch not in " -_")
+
+    def get_function_mode(self):
+        """The function mode, with the imaging mode that interprets it.
+
+        Both, because **neither stands alone**: the index is mode-dependent and
+        the vendor's names are not unique across modes. Measured on the F200 --
+        ``GetFunctionMode()`` returned ``[0, 'MAG']`` in TEM and ``[2, 'MAG']``
+        in STEM (see ``metadata/fields.py``).
+
+        ``imaging_mode`` comes from ``GetTemStemMode``, never
+        ``GetProbeMode``: on the F200 in STEM the former returned 1 while the
+        latter returned 0, so only the former answers this question.
+        """
+        raw_imaging = self._eos_call("GetTemStemMode")
+        try:
+            imaging_mode = ("TEM", "STEM")[int(raw_imaging)]
+        except (TypeError, ValueError, IndexError):
+            imaging_mode = None
+        if imaging_mode is None:
+            raise RuntimeError(
+                "GetTemStemMode() returned %r, which is neither 0 (TEM) nor 1 "
+                "(STEM). A function-mode index cannot be interpreted without "
+                "it." % (raw_imaging,)
+            )
+
+        raw = self._eos_call("GetFunctionMode")
+        if not isinstance(raw, (list, tuple)) or not raw:
+            raise RuntimeError(
+                "GetFunctionMode() returned %r, which carries no index. The "
+                "function mode cannot be established." % (raw,)
+            )
+        return {
+            "imaging_mode": imaging_mode,
+            "index": int(raw[0]),
+            # Verbatim. The instrument's name is the evidence, so this does not
+            # substitute the table's spelling for what the column said.
+            "name": str(raw[1]) if len(raw) > 1 else None,
+        }
+
+    def acquire_tem_image(self, exposure_s, image_size=None, binning=None):
+        """Capture a real-space frame, refusing non-TEM imaging modes."""
+        mode = self.get_function_mode()
+        name = self._normalise_mode_name(mode.get("name") or "")
+        if (
+            mode["imaging_mode"] != "TEM"
+            or name not in self._TEM_REAL_SPACE_MODES
+        ):
+            raise RuntimeError(
+                "TEM camera imaging requires a TEM real-space function mode "
+                "(MAG, MAG2, LowMAG or SAMAG); the column reports %s %r."
+                % (mode["imaging_mode"], mode.get("name"))
+            )
+
+        # The camera transport and settings are shared with diffraction. Keep
+        # only real-space camera metadata here; camera length and reciprocal
+        # calibration have no meaning for this image.
+        data = self._capture_camera(
+            exposure_s, image_size=image_size, binning=binning
+        )
+        return {
+            key: data.get(key)
+            for key in (
+                "image",
+                "sensor_pitch_m",
+                "binning",
+                "exposure_s",
+                "camera_name",
+            )
+        }
+
+    def select_function_mode(self, name, settle_s=0.0):
+        """Switch function mode by name, confirm it took, and report what it is.
+
+        **The read-back is the verification, because there is nothing else.**
+        ``SelectFunctionMode`` returns ``None`` -- no status dict to inspect,
+        unlike the detector setters -- and PyJEM flattens every EOS fault into
+        the one string ``[EOS] An error was returned from the equipment.``, so
+        neither the return value nor the exception text can say whether the
+        optics moved. ``GetFunctionMode()`` afterwards can.
+
+        **A mismatch raises rather than warning.** ``set_camera_length_index``
+        prints a warning and returns, which is right for a sweep an operator is
+        watching step by step. This is not: a frame acquired in the wrong
+        function mode writes a file that archives exactly like a correct one,
+        and nothing downstream can tell.
+
+        Entering a diffraction mode with the HAADF in the beam path is refused
+        -- the camera cannot see past it and the pattern would be blank. It
+        refuses rather than retracting, because moving a detector is a workflow
+        decision and burying a physical motion inside a mode change is how it
+        stops being visible. ``retract_detector`` is exposed for the caller.
+        """
+        import time
+
+        current = self.get_function_mode()
+        imaging_mode = current["imaging_mode"]
+        index = self._function_mode_index(name, imaging_mode)
+        target_name = self._FUNCTION_MODES[imaging_mode][index]
+
+        # Checked on both paths below, including the one that moves nothing:
+        # the postcondition this call offers is "the column is in that mode and
+        # a pattern taken now would be of the specimen", and a column already
+        # in DIFF behind an inserted detector satisfies neither.
+        if "DIFF" in self._normalise_mode_name(target_name):
+            self._refuse_diffraction_through_the_haadf(target_name)
+
+        if index == current["index"]:
+            # Already there, so the command is not sent. A mode change is a
+            # lens excursion, and a workflow that asserts its mode before every
+            # acquisition should not cycle the optics in order to do it.
+            print(
+                "[INFO] already in %s function mode %d (%r)"
+                % (imaging_mode, index, current["name"])
+            )
+            return {
+                "imaging_mode": imaging_mode,
+                "index": current["index"],
+                "name": current["name"],
+                "requested": str(name),
+                "requested_index": index,
+                "previous": current,
+                "changed": False,
+                "settle_s": 0.0,
+            }
+
+        print(
+            "[INFO] function mode %s: %d (%r) -> %d (%s)"
+            % (imaging_mode, current["index"], current["name"], index, target_name)
+        )
+        self._eos.SelectFunctionMode(int(index))
+
+        # Waited before the read-back, so the mode reported is the one an
+        # acquisition will see. **It confirms the mode, not the optics**: EOS3
+        # has no readiness flag, ``GetFunctionMode`` answers as soon as the
+        # command is accepted, and how long a lens takes to settle is a
+        # property of the column rather than of this package -- a constant
+        # chosen on the F200 would be a guess elsewhere that read like a
+        # measurement. So it is the caller's to set, and it is recorded in the
+        # reply so a frame taken too soon is identifiable afterwards.
+        if settle_s:
+            time.sleep(float(settle_s))
+
+        reached = self.get_function_mode()
+        if reached["imaging_mode"] != imaging_mode:
+            raise RuntimeError(
+                "the column changed imaging mode during the switch: was %s, "
+                "now %s. The function-mode index means something different in "
+                "each, so %r cannot be confirmed."
+                % (imaging_mode, reached["imaging_mode"], name)
+            )
+        if reached["index"] != int(index):
+            raise RuntimeError(
+                "SelectFunctionMode(%d) did not take: asked for %r (%s index "
+                "%d), GetFunctionMode() reports index %d (%r). Refused rather "
+                "than returned, because a frame acquired in an unconfirmed mode "
+                "archives exactly like a correct one."
+                % (index, name, imaging_mode, index, reached["index"], reached["name"])
+            )
+        reached_name = self._normalise_mode_name(reached["name"] or "")
+        known_alias = (
+            self._FUNCTION_MODE_ALIASES.get(imaging_mode, {}).get(reached_name)
+            == int(index)
+        )
+        if not known_alias and reached_name != (
+            self._normalise_mode_name(target_name)
+        ):
+            # Warned, not raised. The index is what was sent and it matches, and
+            # the vendor's names are neither unique across modes nor spelled
+            # consistently, so a disagreement here is more likely a name this
+            # table does not know than a column in the wrong state. The
+            # instrument's own name goes into the reply either way.
+            print(
+                "[WARN] reached %s index %d but the instrument calls it %r, "
+                "not %r" % (imaging_mode, index, reached["name"], target_name)
+            )
+
+        return {
+            "imaging_mode": reached["imaging_mode"],
+            "index": reached["index"],
+            "name": reached["name"],
+            "requested": str(name),
+            "requested_index": int(index),
+            "previous": current,
+            "changed": True,
+            "settle_s": float(settle_s),
+        }
+
+    def _function_mode_index(self, name, imaging_mode):
+        """Resolve a function-mode name to its index in ``imaging_mode``.
+
+        A name belonging to the *other* imaging mode is refused by saying so,
+        because that is the mistake a caller actually makes: asking for
+        ``DIFF`` on a column somebody left in STEM, where index 4 is ``uuDIFF``
+        and index 0 is ``Align``.
+        """
+        wanted = self._normalise_mode_name(name)
+        if not wanted:
+            raise ValueError("%r names no function mode." % (name,))
+
+        here = self._FUNCTION_MODES[imaging_mode]
+        for index, candidate in enumerate(here):
+            if self._normalise_mode_name(candidate) == wanted:
+                return index
+        alias = self._FUNCTION_MODE_ALIASES.get(imaging_mode, {}).get(wanted)
+        if alias is not None:
+            return alias
+
+        other = "STEM" if imaging_mode == "TEM" else "TEM"
+        for candidate in self._FUNCTION_MODES[other]:
+            if self._normalise_mode_name(candidate) == wanted:
+                raise ValueError(
+                    "%r is a %s function mode and the column is in %s, where "
+                    "that index means something else entirely. %s offers: %s. "
+                    "Switching between TEM and STEM is deliberately not "
+                    "exposed."
+                    % (name, other, imaging_mode, imaging_mode, ", ".join(here))
+                )
+        raise ValueError(
+            "%r is not a function mode this instrument offers in %s. "
+            "Available: %s." % (name, imaging_mode, ", ".join(here))
+        )
+
+    def _refuse_diffraction_through_the_haadf(self, target_name):
+        """Refuse to enter diffraction with the HAADF in the beam path.
+
+        The detector sits below the specimen and the camera cannot see past it,
+        so the pattern would be blank -- and a blank pattern archives exactly
+        like a real one. An unreadable detector state is refused too: "it could
+        not be established" is not "it is out", and collapsing those two is how
+        the ``Select Detector is not Active!`` sessions happened.
+        """
+        try:
+            inserted = self.get_detector_inserted()
+        except Exception as exc:
+            raise RuntimeError(
+                "cannot enter %s: whether the HAADF is in the beam path could "
+                "not be established (%s: %s). The camera cannot see past an "
+                "inserted detector and a blank pattern archives like a real "
+                "one, so this is refused rather than attempted. Retract it "
+                "explicitly with retract_detector and try again."
+                % (target_name, type(exc).__name__, exc)
+            ) from exc
+        if inserted:
+            raise RuntimeError(
+                "cannot enter %s with the HAADF inserted: it is in the beam "
+                "path and the camera cannot record a pattern through it. "
+                "Retract it with retract_detector first -- this refuses rather "
+                "than moving a detector on its own, because when to move one is "
+                "a workflow decision." % (target_name,)
+            )
+
+    # --- condenser optics: lenses through FLC, and the alignment deflectors --
+    #
+    # The quasi-parallel (nanobeam) alignment is done with these, and every
+    # name below was identified on the F200 on 2026-11-09 by perturbation: one
+    # panel knob turned by one notch, the getter that moved, the move reversed
+    # on undo, and the value equal to the panel's hex. Nothing here is taken
+    # from a docstring alone.
+    #
+    # **Only what was identified that way is writable.** OLf is read but never
+    # written: in quasi-parallel mode the probe is focused with CL3, and chasing
+    # it with OLf on 2026-11-05 dragged the objective far from its reference.
+    # ``SetScan1/2`` and ``SetStemIS`` are never called: their getters read the
+    # same as CLA1/2 even with the scan running, so what writing them does is
+    # unknown. Probe size is not written at all, because it overwrites CL1 and
+    # CL2. ``SetFLCSwAllLens``, ``SetStdFocus`` and ``SetNtrl`` move many lenses
+    # at once and are not exposed.
+    #
+    # **Every setter here returns ``None`` on the F200** -- measured, all four
+    # calls of the first write test. There is no status to inspect, so the
+    # read-back is the only evidence a write landed, and a mismatch raises.
+    #
+    # Step limits are not enforced here; they are workflow policy and live in
+    # ``workflows/optics_session.py``. This layer refuses what is never right
+    # (an unknown name, a value outside the 16-bit DAC range) and proves what
+    # it did.
+
+    #: ``Lens3`` lens ids, from PyJEM's ``GetFLCInfo`` docstring.
+    _LENS_IDS = {
+        "CL1": 0, "CL2": 1, "CL3": 2, "CM": 3,
+        "OLc": 6, "OLf": 7, "OM1": 8, "OM2": 9,
+        "IL1": 10, "IL2": 11, "IL3": 12, "IL4": 13,
+        "PL1": 14, "PL2": 15, "PL3": 16,
+    }
+
+    #: Lenses a workflow may set through FLC. ``SetFLCAbs`` is the only setter
+    #: PyJEM offers for CL1, CL2 and CM, and it puts the lens under free control
+    #: exactly as typing a value into the FLC dialogue does (measured on CM).
+    #:
+    #: **OLf is here only to rock focus** (approved 2026-11-09): SOP 6.2 tells a
+    #: tilt error from an off-centre aperture by rocking OLf, which the operator
+    #: did through FLC on 2026-11-05. The window it may move in (a few hundred
+    #: counts around the session's starting value) is enforced by
+    #: ``OpticsSession``; releasing FLC returns it to its non-FLC value. The
+    #: direct ``SetOLf``/``SetOLc`` stay on ``EXCLUDED_CALLS``, and OLc is never
+    #: written.
+    _WRITABLE_LENSES = ("CL1", "CL2", "CL3", "CM", "OLf")
+
+    #: Deflectors by the operator's name: (getter, setter or None).
+    _DEFLECTORS = {
+        "BA1": ("GetCLA1", "SetCLA1"),        # Beam Align 1, shift
+        "BA2": ("GetCLA2", "SetCLA2"),        # Beam Align 2, tilt
+        "CL_STIG": ("GetCLs", "SetCLs"),      # condenser stigmator, per mode
+        "PLA": ("GetPLA", "SetPLA"),          # projector alignment, per mode
+        # Read only: its getter changed with spot size, but it was never
+        # perturbed, so a write would be the first test of what it does.
+        "SPOT_A": ("GetSpotA", None),
+    }
+
+    _DAC_MAX = 0xFFFF
+
+    def get_optics_state(self):
+        """Every lens with its FLC state, every alignment deflector, the mode.
+
+        Raw 16-bit DAC integers, never the panel's decimal display: that rounds
+        to 0.01 and hid a 0x0FF8 difference in OLf on 2026-11-05. Each field is
+        read on its own and a failure is recorded with its reason, as in
+        ``get_instrument_state``.
+
+        ``lenses[name]`` is ``{"value": int, "flc": bool}``. **The FLC state is
+        only visible here**: ``GetCL3`` and friends report the value whether or
+        not the lens is under free control, and the panel has no FLC switch.
+        """
+        state = {
+            "function_mode": None,
+            "spot_size_index": None,
+            "spot_size_index_base": None,
+            "lenses": {},
+            "deflectors": {},
+            "unavailable": {},
+        }
+
+        def read(key, getter):
+            try:
+                return getter()
+            except Exception as exc:
+                state["unavailable"][key] = "%s: %s" % (type(exc).__name__, exc)
+                return None
+
+        state["function_mode"] = read("function_mode", self.get_function_mode)
+        # 0-indexed: the panel's spot 10 reads 9 (2026-11-09). The base travels
+        # with the value, because a bare index is read as the panel number.
+        state["spot_size_index"] = read(
+            "spot_size_index", lambda: int(self._eos.GetSpotSize())
+        )
+        state["spot_size_index_base"] = 0
+        for name, lens_id in self._LENS_IDS.items():
+            info = read(
+                "lens:" + name, lambda i=lens_id: list(self._lens.GetFLCInfo(i))
+            )
+            if info is not None:
+                state["lenses"][name] = {
+                    "value": int(info[1]),
+                    "flc": bool(int(info[0])),
+                }
+        for name, (getter, _setter) in self._DEFLECTORS.items():
+            pair = read(
+                "deflector:" + name, lambda g=getter: list(getattr(self._def3, g)())
+            )
+            if pair is not None:
+                state["deflectors"][name] = [int(pair[0]), int(pair[1])]
+        return state
+
+    def _dac(self, value, what):
+        if isinstance(value, bool) or int(value) != value:
+            raise ValueError("%s must be an integer DAC value, got %r" % (what, value))
+        value = int(value)
+        if not 0 <= value <= self._DAC_MAX:
+            raise ValueError(
+                "%s=%d is outside the 16-bit DAC range 0..0xFFFF" % (what, value)
+            )
+        return value
+
+    def set_deflector(self, name, x, y):
+        """Write one alignment deflector and prove it by read-back."""
+        entry = self._DEFLECTORS.get(name)
+        if entry is None or entry[1] is None:
+            writable = sorted(k for k, v in self._DEFLECTORS.items() if v[1])
+            raise ValueError(
+                "%r is not a writable deflector. Writable: %s." % (name, ", ".join(writable))
+            )
+        getter, setter = entry
+        target = [self._dac(x, name + " x"), self._dac(y, name + " y")]
+        before = [int(v) for v in getattr(self._def3, getter)()]
+        getattr(self._def3, setter)(target[0], target[1])
+        after = [int(v) for v in getattr(self._def3, getter)()]
+        if after != target:
+            raise RuntimeError(
+                "%s(%#06x, %#06x) did not take: %s() reads %s. The setter "
+                "returns nothing, so the read-back is the only evidence."
+                % (setter, target[0], target[1], getter, [hex(v) for v in after])
+            )
+        return {"name": name, "before": before, "after": after}
+
+    def _lens_id(self, name, writable_only):
+        allowed = self._WRITABLE_LENSES if writable_only else tuple(self._LENS_IDS)
+        if name not in allowed:
+            raise ValueError(
+                "%r is not a lens this server %s. Allowed: %s."
+                % (name, "writes" if writable_only else "knows", ", ".join(allowed))
+            )
+        return self._LENS_IDS[name]
+
+    def _flc_info(self, lens_id):
+        info = list(self._lens.GetFLCInfo(lens_id))
+        return {"value": int(info[1]), "flc": bool(int(info[0]))}
+
+    def set_lens_flc(self, name, value):
+        """Set a condenser lens through FLC, like typing it into the dialogue.
+
+        The write puts the lens under free control; the read-back must show
+        both the value and the FLC state ON.
+        """
+        lens_id = self._lens_id(name, writable_only=True)
+        value = self._dac(value, name)
+        before = self._flc_info(lens_id)
+        self._lens.SetFLCAbs(lens_id, value)
+        after = self._flc_info(lens_id)
+        if after != {"value": value, "flc": True}:
+            raise RuntimeError(
+                "SetFLCAbs(%d, %#06x) for %s did not take: GetFLCInfo reads %s."
+                % (lens_id, value, name, after)
+            )
+        return {"name": name, "before": before, "after": after}
+
+    def release_lens_flc(self, name):
+        """Release a lens from free control: the FLC dialogue's Reset button.
+
+        The lens returns to its preset for the current mode and spot size, so
+        restoring it needs no remembered value. Measured on CM, 2026-11-09:
+        ``SetFLCSw(3, 0)`` took it from ``[1, 0x0010]`` to ``[0, 0x0000]``.
+        """
+        lens_id = self._lens_id(name, writable_only=True)
+        before = self._flc_info(lens_id)
+        self._lens.SetFLCSw(lens_id, 0)
+        after = self._flc_info(lens_id)
+        if after["flc"]:
+            raise RuntimeError(
+                "SetFLCSw(%d, 0) for %s did not release it: GetFLCInfo still "
+                "reports free control, %s." % (lens_id, name, after)
+            )
+        return {"name": name, "before": before, "after": after}
 
     @staticmethod
     def _read_or_none(getter):
@@ -2352,6 +3660,426 @@ class JEOLControl:
         )
         return [float(v) for v in means]
 
+    def acquire_ed_at(self, x, y, exposure_s, image_size=None, binning=None,
+                      camera_name=None, dwell_us=30.0, samples=8):
+        """One diffraction pattern with the beam held at ``(x, y)`` by the MDP.
+
+        The 4D-STEM primitive (user decision 2026-11-16: the beam is placed by
+        the MDP lookup table, not ``park_beam``, whose handle refuses every
+        setter once the HAADF is out). ``(x, y)`` is normalised ``[-1, 1]``,
+        the space an MDP survey's pixels map to through
+        ``pixel_to_normalised``.
+
+        **One call, one MDP session, the exposure inside it.** Closing the
+        session hands the scan back to TEM Center, so the camera frame is read
+        after the point table has run and *before* ``livestop`` -- the beam is
+        still held by the controller that put it there. The operator confirmed
+        on the F200 that the beam stays at the LUT position through a TVCAM_B
+        exposure (2026-11-18); the reply carries what this call can see of
+        that, so every pattern says where the beam was asked to be:
+
+        - ``signal``: the detector mean over the ``samples`` repeats at the
+          point, read just before the exposure (a baseline with the HAADF out);
+        - ``lut_position_before`` / ``lut_position_after``: the controller's
+          own ``Position`` read-back either side of the exposure. A change is
+          a beam that moved during the pattern.
+
+        Nothing is inserted or retracted; the client refuses while the HAADF
+        is in.
+        """
+        import time as _time
+
+        t_handler = _time.perf_counter()
+        calls = []
+        table = point_lut(float(x), float(y), int(samples))
+        ext = self._detectorext()
+        hold = getattr(self, "_mdp_hold", None)
+        cam, cam_name = self._held_camera_handle(hold, camera_name, calls)
+        timings = {}
+        if hold is not None:
+            # Inside an open hold: no enable/assign/release, only the point.
+            hold["deadline"] = _time.monotonic() + hold["lease_s"]
+            with _timed(calls, "blanker.read"):
+                self._reassert_unblanked("before the held-beam pattern")
+            point = self._lut_point(hold["det"], ext, cam, cam_name, table, exposure_s,
+                                    image_size, binning, dwell_us, timings, hold=hold,
+                                    calls=calls)
+            hold["points"] += 1
+            hold["deadline"] = _time.monotonic() + hold["lease_s"]
+        else:
+            t_open = _time.perf_counter()
+            with self._beam_unblanked(), self._mdp_session() as det:
+                timings["session_open_s"] = _time.perf_counter() - t_open
+                with _timed(calls, "blanker.read"):
+                    self._reassert_unblanked("before the held-beam pattern")
+                point = self._lut_point(det, ext, cam, cam_name, table, exposure_s,
+                                        image_size, binning, dwell_us, timings, calls=calls)
+                t_close = _time.perf_counter()
+            timings["session_close_s"] = _time.perf_counter() - t_close
+        raw, det, before, after, image, settings, actual_us, output = point
+        print("[INFO] pattern at LUT (%.4f, %.4f)%s: %s" % (
+            x, y, " [held]" if hold is not None else "",
+            ", ".join("%s %.2f" % (k[:-2], v) for k, v in timings.items())))
+
+        import numpy as np
+
+        with _timed(calls, "mdp.decode"):
+            values = self._decode_mdp_samples(raw, len(table), det)
+        reads, reads_cached = self._held_reply_reads(hold, calls)
+        extra = {} if reads is None else {"reads": reads}
+        reply = self._diffraction_reply(cam_name, image, settings, actual_us, output,
+                                        calls=calls, **extra)
+        reply["beam"] = {
+            "requested": [float(x), float(y)],
+            "signal": float(np.mean(np.asarray(values, dtype=float))),
+            "samples": int(samples),
+            "dwell_us": float(dwell_us),
+            "lut_position_before": before,
+            "lut_position_after": after,
+            "camera_call_s": float(timings.get("camera_s", float("nan"))),
+            "held_session": hold is not None,
+            "timings_s": {k: float(v) for k, v in timings.items()},
+            # Every PyJEM call of the point on its own, in order (2026-11-27),
+            # and the server's whole time for the point, up to the reply being
+            # built. What the client measures beyond that is serialising, the
+            # network and its own decode.
+            "calls_s": [[str(n), float(t)] for n, t in calls],
+            # The hold's 2026-11-29 options, as this point ran them.
+            "reads_cached": bool(reads_cached),
+            "camera_live": bool(hold is not None and hold.get("camera_live")),
+            "frames_discarded": int(hold.get("discard_frames", 0))
+            if hold is not None and hold.get("camera_live") else 0,
+            "handler_s": float(_time.perf_counter() - t_handler),
+        }
+        if hold is not None:
+            # What this point did, so a run's archive can say which way it ran.
+            reply["beam"]["point_setup"] = hold.get("last_setup")
+            reply["beam"]["point_settle_s"] = (
+                self._MDP_SCAN_SETTLE_S if hold.get("point_settle_s") is None
+                else hold["point_settle_s"])
+        return reply
+
+    def _lut_point(self, det, ext, cam, cam_name, table, exposure_s, image_size,
+                   binning, dwell_us, timings, hold=None, calls=None):
+        """One point inside an MDP session: LUT, run it, the frame, livestop.
+
+        Shared by the one-off and the held path, so they cannot differ in what
+        happens at the point -- only in who opens and closes the session.
+        Each phase is timed into ``timings`` (2026-11-20: 3.2 s per point
+        against a 0.8 s camera call, split unmeasured).
+
+        **Two options of a hold, both off unless the client asked**
+        (2026-11-26: a held point still took ~2.2 s, of which the 8-sample
+        table itself is ~0.24 ms):
+
+        - ``point_settle_s`` replaces the fixed 0.5 s settle after
+          ``livestart`` that full surveys need. The pass-length estimate and
+          its margin are kept, so a table that takes long still gets its time.
+        - ``setup_once`` sets the MDP dwell and scan mode 4 on the first point
+          of the hold only; every point still loads its own LUT. The dwell
+          read-back that the scan wait already fetches is compared each point,
+          and a mismatch puts the per-point setters back for the rest of the
+          hold. The scan mode has no read-back: the LUT ``Position`` read and
+          the run's hold correlation are what would show a raster.
+        """
+        import time as _time
+
+        from ..lutscan import lut_scan_settings
+
+        reuse = (hold is not None and bool(hold.get("setup_once"))
+                 and hold.get("setup_dwell_us") == float(dwell_us))
+        settle_s = None if hold is None else hold.get("point_settle_s")
+
+        t = _time.perf_counter()
+        if not reuse:
+            with _timed(calls, "mdp.set_dwell"):
+                self._require_ok(
+                    det.set_exposuretime_value(float(dwell_us)),
+                    "set_exposuretime_value(%r)" % (dwell_us,),
+                )
+        with _timed(calls, "mdp.set_lut"):
+            self._require_ok(
+                ext.set_LUTscansetting(lut_scan_settings(table)),
+                "set_LUTscansetting(%d points)" % (len(table),),
+            )
+        if not reuse:
+            with _timed(calls, "mdp.set_scanmode"):
+                self._require_ok(det.set_scanmode(4), "set_scanmode(4)")  # 4 = free/LUT
+            if hold is not None and hold.get("setup_once"):
+                hold["setup_dwell_us"] = float(dwell_us)
+        if hold is not None:
+            hold["last_setup"] = "reused" if reuse else "set"
+        timings["lut_s"] = _time.perf_counter() - t
+        t = _time.perf_counter()
+        with _timed(calls, "mdp.livestart"):
+            det.livestart()
+        try:
+            waited = self._wait_for_mdp_scan(det, len(table), dwell_us, settle_s=settle_s,
+                                             calls=calls)
+            if reuse:
+                self._check_held_dwell(hold, (waited or (None,))[0], dwell_us)
+            with _timed(calls, "mdp.get_selectdata"):
+                raw = det.get_selectdata(0, len(table) - 1)
+            timings["scan_s"] = _time.perf_counter() - t
+            with _timed(calls, "mdp.get_lut_position"):
+                before = self._lut_position(ext)
+            t = _time.perf_counter()
+            if hold is not None and hold.get("camera_live"):
+                image, settings, actual_us, output = self._read_live_camera_frame(
+                    hold, cam, cam_name, exposure_s, image_size=image_size,
+                    binning=binning, calls=calls)
+            else:
+                image, settings, actual_us, output = self._read_camera_frame(
+                    cam, cam_name, exposure_s, image_size=image_size, binning=binning,
+                    calls=calls)
+            timings["camera_s"] = _time.perf_counter() - t
+            with _timed(calls, "mdp.get_lut_position"):
+                after = self._lut_position(ext)
+        finally:
+            t = _time.perf_counter()
+            try:
+                with _timed(calls, "mdp.livestop"):
+                    det.livestop()
+            except Exception as exc:
+                print("[WARN] livestop after the held-beam pattern failed: "
+                      "%s: %s" % (type(exc).__name__, exc))
+            timings["livestop_s"] = _time.perf_counter() - t
+        return raw, det, before, after, image, settings, actual_us, output
+
+    #: With ``cache_reads``, the reply reads are taken again after this many
+    #: points, so a camera length or mode changed on the panel mid-scan shows
+    #: within this many patterns rather than never.
+    MDP_CACHE_REFRESH_POINTS = 25
+
+    #: The most frames a live-camera hold may discard per point.
+    MDP_DISCARD_FRAMES_MAX = 5
+
+    def _held_camera_handle(self, hold, camera_name, calls):
+        """The camera handle: opened per point, or once per hold when cached.
+
+        A live camera is one handle for the whole hold by necessity (it is the
+        handle that is live), so ``camera_live`` caches it too.
+        """
+        if hold is None or not (hold.get("cache_reads") or hold.get("camera_live")):
+            with _timed(calls, "camera.open_handle"):
+                return self._ed_camera(camera_name)
+        handles = hold.setdefault("camera_handles", {})
+        key = camera_name or getattr(self, "ed_camera_name", None) or ""
+        if key not in handles:
+            with _timed(calls, "camera.open_handle"):
+                handles[key] = self._ed_camera(camera_name)
+        return handles[key]
+
+    def _held_reply_reads(self, hold, calls):
+        """``(reads, cached)``: camera length, HT, illumination, maybe from the hold.
+
+        ``reads`` is None when the reply should read them itself.
+
+        Without ``cache_reads`` they are read for every pattern, as before. With
+        it, once per hold and again every ``MDP_CACHE_REFRESH_POINTS`` points.
+        """
+        if hold is None or not hold.get("cache_reads"):
+            return None, False  # the reply reads them, as for every pattern
+        cached = hold.get("reads")
+        if cached is not None and hold["points"] - cached["at_point"] < self.MDP_CACHE_REFRESH_POINTS:
+            return cached["reads"], True
+        reads = self._reply_reads(calls)
+        hold["reads"] = {"reads": reads, "at_point": hold["points"]}
+        return reads, False
+
+    def _read_live_camera_frame(self, hold, det, name, exposure_s, image_size=None,
+                                binning=None, calls=None):
+        """A frame from a camera kept live across the hold (2026-11-29, opt-in).
+
+        The camera is started and set up (binning, area, exposure) at the hold's
+        first point, or again when a point asks for other settings, and stopped
+        when the hold is released, on every path (the hold's exit stack). Each
+        point then throws away ``discard_frames`` snapshots before keeping one:
+        a live camera may hand back a frame exposed before the beam moved, and
+        whether one discard is enough is what the carry-over check measures.
+        Unverified on the column; the per-point start/stop stays the default.
+        """
+        key = (name, float(exposure_s), image_size, binning)
+        live = hold.get("live_camera")
+        if live is not None and live["name"] != name:
+            raise ValueError("a live-camera hold uses one camera: it runs %r, this point "
+                             "asks for %r. End the hold first." % (live["name"], name))
+        if live is None:
+            with _timed(calls, "camera.livestart"):
+                det.livestart()
+
+            def stop(det=det, name=name):
+                try:
+                    det.livestop()
+                except Exception as exc:
+                    print("[ERROR] livestop() failed for the live %r: %s: %s -- the camera "
+                          "may still be running" % (name, type(exc).__name__, exc))
+
+            hold["stack"].callback(stop)
+            live = hold["live_camera"] = {"name": name, "key": None}
+        if live["key"] != key:
+            if binning is not None:
+                with _timed(calls, "camera.binning"):
+                    self._set_binning_or_refuse(det, name, int(binning))
+            if image_size is not None:
+                with _timed(calls, "camera.set_imaging_area"):
+                    det.set_imaging_area(Width=int(image_size), Height=int(image_size))
+            requested_us = float(exposure_s) * 1e6
+            with _timed(calls, "camera.set_exposure"):
+                det.set_exposuretime_value(requested_us)
+            with _timed(calls, "camera.get_settings"):
+                settings = det.get_detectorsetting() or {}
+            actual_us = self._exposure_readback_us(settings, name)
+            live.update(key=key, settings=settings, actual_us=actual_us,
+                        output=settings.get("OutputImageInformation") or {})
+        for _ in range(int(hold.get("discard_frames", 0))):
+            with _timed(calls, "camera.discard"):
+                det.snapshot_rawdata()
+        with _timed(calls, "camera.snapshot"):
+            raw = det.snapshot_rawdata()
+        settings, output = live["settings"], live["output"]
+        width, height, source = self._camera_frame_geometry(raw, settings)
+        with _timed(calls, "camera.decode"):
+            image = self._decode_camera_frame(raw, width, height)
+        return image, settings, live["actual_us"], {**output, "frame_geometry_source": source}
+
+    def _check_held_dwell(self, hold, settings, dwell_us):
+        """With ``setup_once``: is the MDP dwell still the one set at the start?
+
+        A mismatch -- or a read-back in some other unit, which looks the same --
+        switches the per-point setters back on for the rest of the hold, said
+        once. Never raises: the dwell only sets how long the signal samples
+        are, not where the beam is.
+        """
+        value = (settings or {}).get("ExposureTimeValue")
+        if value is None:
+            return
+        try:
+            read_us = float(value)
+        except (TypeError, ValueError):
+            read_us = None
+        if read_us is not None and abs(read_us - float(dwell_us)) <= 0.01 * float(dwell_us):
+            return
+        hold["setup_once"] = False
+        hold["setup_dwell_us"] = None
+        print("[WARN] held MDP: dwell reads %r, %r us was set; dwell and scan mode are "
+              "set at every point for the rest of this hold" % (value, dwell_us))
+
+    # --- a held MDP session (one session across the points of a scan) -------
+
+    #: Release a hold nobody has used for this long. The client's lease is
+    #: renewed by every point; a client that died stops renewing it.
+    MDP_HOLD_LEASE_S = 30.0
+
+    #: The longest ``point_settle_s`` a hold accepts. The option exists to
+    #: shorten the 0.5 s settle; a value this long is a typo, not a choice.
+    MDP_POINT_SETTLE_MAX_S = 2.0
+
+    def mdp_hold_begin(self, lease_s=None, point_settle_s=None, setup_once=False,
+                       cache_reads=False, camera_live=False, discard_frames=1):
+        """Open ONE MDP session for the points that follow, with a lease.
+
+        ``point_settle_s`` and ``setup_once`` speed up each held point (see
+        ``_lut_point``); both default to the 2026-11-22 behaviour. The reply
+        echoes them, so a client can tell this server applied them -- an older
+        one ignores the message fields and its reply lacks them.
+
+        2026-11-20: a session opened and released per point cost ~2.4 s of a
+        3.2 s point. Held, each point does only the LUT, the scan and the
+        frame. **Released on every path**: ``mdp_hold_end``; the lease
+        expiring while the server is idle (checked by the serve loop, on this
+        thread -- no second thread touches PyJEM); any other instruction
+        arriving (``_dispatch`` ends the hold first, so a TEM-side
+        acquisition never meets an enabled MDP); lock release; shutdown.
+        """
+        import contextlib as _contextlib
+        import time as _time
+
+        self.mdp_hold_end(reason="a new hold replaces it")
+        lease = float(lease_s if lease_s is not None else self.MDP_HOLD_LEASE_S)
+        if lease <= 0:
+            raise ValueError("lease_s must be positive")
+        settle = None if point_settle_s is None else float(point_settle_s)
+        if settle is not None and not (0.0 <= settle <= self.MDP_POINT_SETTLE_MAX_S):
+            raise ValueError("point_settle_s must be between 0 and %g s, got %r"
+                             % (self.MDP_POINT_SETTLE_MAX_S, point_settle_s))
+        discard = int(discard_frames)
+        if camera_live and not (0 <= discard <= self.MDP_DISCARD_FRAMES_MAX):
+            raise ValueError("discard_frames must be between 0 and %d, got %r"
+                             % (self.MDP_DISCARD_FRAMES_MAX, discard_frames))
+        stack = _contextlib.ExitStack()
+        t = _time.perf_counter()
+        try:
+            stack.enter_context(self._beam_unblanked())
+            det = stack.enter_context(self._mdp_session())
+        except Exception:
+            stack.close()
+            raise
+        opened_s = _time.perf_counter() - t
+        self._mdp_hold = {"stack": stack, "det": det, "lease_s": lease,
+                          "deadline": _time.monotonic() + lease, "points": 0,
+                          "opened_at": _time.time(), "point_settle_s": settle,
+                          "setup_once": bool(setup_once), "setup_dwell_us": None,
+                          "last_setup": None, "cache_reads": bool(cache_reads),
+                          "camera_live": bool(camera_live),
+                          "discard_frames": discard if camera_live else 0}
+        applied_settle = self._MDP_SCAN_SETTLE_S if settle is None else settle
+        print("[INFO] MDP held (lease %.0f s; opened in %.2f s; point settle %.2f s; "
+              "dwell/scan mode %s)" % (lease, opened_s, applied_settle,
+                                       "set once" if setup_once else "set every point"))
+        if cache_reads or camera_live:
+            print("[INFO]   reads %s; camera %s" % (
+                "cached (refreshed every %d points)" % self.MDP_CACHE_REFRESH_POINTS
+                if cache_reads else "every point",
+                "live across the hold, %d frame(s) discarded per point" % discard
+                if camera_live else "started per point"))
+        return {"held": True, "lease_s": lease, "session_open_s": opened_s,
+                "point_settle_s": applied_settle, "setup_once": bool(setup_once),
+                "cache_reads": bool(cache_reads),
+                "cache_refresh_points": self.MDP_CACHE_REFRESH_POINTS,
+                "camera_live": bool(camera_live),
+                "discard_frames": discard if camera_live else 0}
+
+    def mdp_hold_end(self, reason="closed by the client"):
+        """Release the held MDP session, if there is one. Never raises."""
+        import time as _time
+
+        hold, self._mdp_hold = getattr(self, "_mdp_hold", None), None
+        if hold is None:
+            return {"held": False}
+        t = _time.perf_counter()
+        try:
+            hold["stack"].close()
+        except Exception as exc:
+            print("[ERROR] releasing the held MDP failed: %s: %s -- run release_mdp "
+                  "or restart the server" % (type(exc).__name__, exc))
+        closed_s = _time.perf_counter() - t
+        print("[INFO] MDP hold released (%s) after %d point(s)" % (reason, hold["points"]))
+        return {"held": False, "released": True, "points": hold["points"],
+                "reason": reason, "session_close_s": closed_s}
+
+    def expire_mdp_hold(self, now=None):
+        """Release a hold whose lease ran out. Called by the serve loop when idle."""
+        import time as _time
+
+        hold = getattr(self, "_mdp_hold", None)
+        if hold is not None and (now if now is not None else _time.monotonic()) > hold["deadline"]:
+            print("[WARN] the MDP hold's lease expired (client gone?); releasing")
+            return self.mdp_hold_end(reason="lease expired")
+        return None
+
+    def _lut_position(self, ext):
+        """The controller's ``Position`` read-back, or None if it cannot say."""
+        try:
+            setting = ext.get_LUTscansetting() or {}
+            inner = setting.get("LUTScanSetting", setting)
+            position = inner.get("Position")
+            return None if position is None else [[float(v) for v in p] for p in position]
+        except Exception as exc:
+            print("[WARN] could not read the LUT position: %s: %s"
+                  % (type(exc).__name__, exc))
+            return None
+
     def _mdp_lut_scan(self, det, table, dwell_us):
         """Run one pass of ``table`` and return a value per entry.
 
@@ -2485,8 +4213,13 @@ class JEOLControl:
             )
         return image, pixel_size
 
-    def _wait_for_mdp_scan(self, det, points, dwell_us):
+    def _wait_for_mdp_scan(self, det, points, dwell_us, settle_s=None, calls=None):
         """Wait one pass of the lookup table, then let the caller read.
+
+        Returns ``(settings, wait_s)``: the detector settings read for the
+        estimate (a held point compares its dwell against them, for free) and
+        the time slept. ``settle_s`` replaces ``_MDP_SCAN_SETTLE_S`` -- a held
+        point's option (2026-11-26); the pass estimate and margin still apply.
 
         **There is no completion signal, and LiveStatus is not one.**
         ``livestart()`` begins *continuous* live imaging — the table is rastered
@@ -2511,7 +4244,8 @@ class JEOLControl:
         """
         import time
 
-        settings = det.get_detectorsetting() or {}
+        with _timed(calls, "mdp.get_settings"):
+            settings = det.get_detectorsetting() or {}
         frame = settings.get("ScanFrameTime") or {}
         by_frame_time = float(frame.get("FrameTime50Hz") or 0.0) / 1000.0
         by_points = points * float(dwell_us) / 1e6
@@ -2525,13 +4259,16 @@ class JEOLControl:
                 "it were the whole of it." % (points, dwell_us, frame)
             )
 
-        wait_s = expected_s * self._MDP_SCAN_MARGIN + self._MDP_SCAN_SETTLE_S
+        settle = self._MDP_SCAN_SETTLE_S if settle_s is None else float(settle_s)
+        wait_s = expected_s * self._MDP_SCAN_MARGIN + settle
         print(
             "[INFO] MDP raster: %d points, expecting %.2fs "
             "(frame time %.2fs, points x dwell %.2fs); waiting %.2fs"
             % (points, expected_s, by_frame_time, by_points, wait_s)
         )
-        time.sleep(wait_s)
+        with _timed(calls, "mdp.wait_sleep"):
+            time.sleep(wait_s)
+        return settings, wait_s
 
     #: Fraction over the expected pass to allow before reading. The raster does
     #: not start the instant livestart returns.
@@ -2552,7 +4289,7 @@ class JEOLControl:
                 % (type(raw).__name__, raw)
             )
 
-        samples = np.frombuffer(raw, dtype="<i2")
+        samples = np.frombuffer(raw, dtype=JEOLControl._STEM_DTYPE)
         if samples.size != expected:
             settings = det.get_detectorsetting() or {}
             info = settings.get("OutputImageInformation") or {}
@@ -2591,7 +4328,7 @@ class JEOLControl:
                 % (type(raw).__name__, raw)
             )
 
-        samples = np.frombuffer(raw, dtype="<i2")
+        samples = np.frombuffer(raw, dtype=JEOLControl._STEM_DTYPE)
         expected = rows * cols
         if samples.size == expected:
             return samples.reshape((cols, rows))
@@ -3036,6 +4773,11 @@ class JEOLControl:
             min_credible_s = 0.6 * float(sweeps)
 
         while time.monotonic() - started_at < hard_limit:
+            if self._watch_stop_reason():
+                # Leave by the same door as the hard limit: the acquisition
+                # is stopped below and what it collected is kept.
+                print("[WARN] EDS: %s" % (self._watch_stop_reason(),))
+                break
             status = (femtus.acquisition.get_status() or {}).get("Status", {})
             last = status or last
 
@@ -3859,15 +5601,34 @@ _READ_ONLY = frozenset(
         "get_instrument_state",
         "get_screen_position",
         "get_beam_blanked",
+        "get_function_mode",
+        "get_optics_state",
+        "get_beam_camera_settings",
+        "get_aperture",
         "discover_currents",
+        "discover_vacuum",
         "lock_status",
     }
 )
 
 
+#: Instructions that leave an open MDP hold alone: reads, lock bookkeeping, the
+#: hold's own calls, and the held pattern itself. Anything else ends the hold
+#: FIRST -- a TEM-side acquisition must never meet an enabled MDP (2026-08-19:
+#: that hung snapshot_rawdata on an instrument that looked fine).
+_KEEPS_MDP_HOLD = _READ_ONLY | frozenset({
+    "acquire_ed_at", "mdp_hold_begin", "mdp_hold_end", "acquire_lock",
+    "get_detector_inserted",
+})
+
+
 def _dispatch(microscope, msg, lock=None):
     instruction = msg.get("type")
     client_id = msg.get("client_id")
+
+    if (instruction not in _KEEPS_MDP_HOLD
+            and getattr(microscope, "_mdp_hold", None) is not None):
+        microscope.mdp_hold_end(reason="%r arrived" % (instruction,))
 
     if lock is not None:
         if instruction == "acquire_lock":
@@ -3888,6 +5649,8 @@ def _dispatch(microscope, msg, lock=None):
         return {"reply_message": "ok", "reply_data": microscope.identify()}
     elif instruction == "discover_currents":
         return {"reply_message": "ok", "reply_data": microscope.discover_currents()}
+    elif instruction == "discover_vacuum":
+        return {"reply_message": "ok", "reply_data": microscope.discover_vacuum()}
     elif instruction == "acquire_eds_map":
         data = microscope.acquire_eds_map(
             msg["scan_shape"],
@@ -3912,6 +5675,28 @@ def _dispatch(microscope, msg, lock=None):
             msg.get("samples_per_point", 8),
         )
         return {"reply_message": "ok", "reply_data": data}
+    elif instruction == "acquire_ed_at":
+        data = microscope.acquire_ed_at(
+            msg["x"],
+            msg["y"],
+            msg["exposure_s"],
+            image_size=msg.get("image_size"),
+            binning=msg.get("binning"),
+            camera_name=msg.get("camera_name"),
+            dwell_us=msg.get("dwell_us", 30.0),
+            samples=msg.get("samples", 8),
+        )
+        return {"reply_message": "ok", "reply_data": data}
+    elif instruction == "mdp_hold_begin":
+        return {"reply_message": "ok",
+                "reply_data": microscope.mdp_hold_begin(
+                    msg.get("lease_s"), point_settle_s=msg.get("point_settle_s"),
+                    setup_once=bool(msg.get("setup_once", False)),
+                    cache_reads=bool(msg.get("cache_reads", False)),
+                    camera_live=bool(msg.get("camera_live", False)),
+                    discard_frames=int(msg.get("discard_frames", 1)))}
+    elif instruction == "mdp_hold_end":
+        return {"reply_message": "ok", "reply_data": microscope.mdp_hold_end()}
     elif instruction == "release_mdp":
         return {"reply_message": "ok", "reply_data": microscope.release_mdp()}
     elif instruction == "get_stage_pos":
@@ -3961,6 +5746,12 @@ def _dispatch(microscope, msg, lock=None):
             "reply_message": "ok",
             "reply_data": microscope.retract_detector(),
         }
+    elif instruction == "get_aperture":
+        return {"reply_message": "ok",
+                "reply_data": microscope.get_aperture(msg["aperture"])}
+    elif instruction == "set_aperture_hole":
+        return {"reply_message": "ok",
+                "reply_data": microscope.set_aperture_hole(msg["aperture"], msg["hole"])}
     elif instruction == "acquire_haadf":
         data = microscope.acquire_haadf(
             msg["dwell_us"],
@@ -3999,6 +5790,13 @@ def _dispatch(microscope, msg, lock=None):
             msg.get("camera_name"),
         )
         return {"reply_message": "ok", "reply_data": data}
+    elif instruction == "acquire_tem_image":
+        data = microscope.acquire_tem_image(
+            msg["exposure_s"],
+            msg.get("image_size"),
+            msg.get("binning"),
+        )
+        return {"reply_message": "ok", "reply_data": data}
     # Both drive the optics, so neither is in _READ_ONLY and both require the
     # run lock. discover_camera_lengths steps the lens through its whole range.
     elif instruction == "discover_camera_lengths":
@@ -4011,6 +5809,50 @@ def _dispatch(microscope, msg, lock=None):
             "reply_message": "ok",
             "reply_data": microscope.set_camera_length_index(
                 msg["index"], msg.get("settle_s", 0.0)
+            ),
+        }
+    elif instruction == "get_function_mode":
+        return {
+            "reply_message": "ok",
+            "reply_data": microscope.get_function_mode(),
+        }
+    # Drives the optics, so not in _READ_ONLY: it needs the run lock. The name
+    # is resolved server-side against the imaging mode, which is why this
+    # forwards a name and never an index.
+    elif instruction == "park_beam":
+        return {
+            "reply_message": "ok",
+            "reply_data": microscope.park_beam(tuple(msg["beam_m"])),
+        }
+    elif instruction == "get_beam_camera_settings":
+        return {"reply_message": "ok", "reply_data": microscope.get_beam_camera_settings()}
+    elif instruction == "acquire_beam_image":
+        return {
+            "reply_message": "ok",
+            "reply_data": microscope.acquire_beam_image(msg["exposure_s"]),
+        }
+    elif instruction == "get_optics_state":
+        return {"reply_message": "ok", "reply_data": microscope.get_optics_state()}
+    elif instruction == "set_deflector":
+        return {
+            "reply_message": "ok",
+            "reply_data": microscope.set_deflector(msg["name"], msg["x"], msg["y"]),
+        }
+    elif instruction == "set_lens_flc":
+        return {
+            "reply_message": "ok",
+            "reply_data": microscope.set_lens_flc(msg["name"], msg["value"]),
+        }
+    elif instruction == "release_lens_flc":
+        return {
+            "reply_message": "ok",
+            "reply_data": microscope.release_lens_flc(msg["name"]),
+        }
+    elif instruction == "select_function_mode":
+        return {
+            "reply_message": "ok",
+            "reply_data": microscope.select_function_mode(
+                msg["name"], msg.get("settle_s", 0.0)
             ),
         }
     elif instruction == "start_live_scan":
@@ -4028,7 +5870,67 @@ def _dispatch(microscope, msg, lock=None):
         }
 
 
-def main(model, port=7002, offline=False, bind="*", ed_camera=None):
+#: Seconds between the read-only samples the watch port reports, taken on the
+#: main thread when it is idle.
+WATCH_SAMPLE_S = 5.0
+
+
+def serve_one(microscope, message, lock, watch=None):
+    """Dispatch one request, under the watchdog's stop when one is in force.
+
+    A stop (from the watch port) is acted on once -- MDP hold ended, beam
+    blanked -- and then every instruction that is not a read, the lock, the
+    hold's release or the blanker is refused, naming the stop, until the
+    watchdog's ``clear_stop``. Reads stay open so the state can be inspected.
+    """
+    instruction = message.get("type") if isinstance(message, dict) else None
+    if watch is not None:
+        reason = watch.stop_reason()
+        if reason is not None:
+            if watch.take_action():
+                microscope.watch_safe_state(reason)
+            if instruction not in _READ_ONLY and instruction not in ALLOWED_WHILE_STOPPED:
+                return {"reply_message": "error: WatchdogStop: %r refused: stopped by the "
+                                         "%s. Clear it with `nimbus watchdog --clear-server-"
+                                         "stop` once the instrument is safe." % (instruction,
+                                                                                reason),
+                        "reply_data": None}
+        watch.begin(instruction, message.get("client_id"))
+    try:
+        return _dispatch(microscope, message, lock)
+    except Exception as exc:
+        return {
+            "reply_message": "error: %s: %s" % (type(exc).__name__, exc),
+            "reply_data": None,
+        }
+    finally:
+        if watch is not None:
+            watch.end()
+
+
+def idle_tick(microscope, watch, last_sample):
+    """Between requests, on the main thread: the lease, the stop, the sample."""
+    import time as _time
+
+    microscope.expire_mdp_hold()
+    if watch is None:
+        return last_sample
+    reason = watch.stop_reason()
+    if reason is not None and watch.take_action():
+        microscope.watch_safe_state(reason)
+    now = _time.monotonic()
+    if now - last_sample >= WATCH_SAMPLE_S:
+        try:
+            watch.record_sample(microscope.watch_sample())
+        except Exception as exc:
+            watch.record_sample({"error": "%s: %s" % (type(exc).__name__, exc)})
+        return now
+    return last_sample
+
+
+def main(model, port=7002, offline=False, bind="*", ed_camera=None,
+         beam_camera=None, beam_camera_package="detector", watch_port=None,
+         watch_reads=()):
     """Serve one instrument.
 
     ``bind`` is the interface to listen on. It defaults to ``*`` (every
@@ -4044,7 +5946,10 @@ def main(model, port=7002, offline=False, bind="*", ed_camera=None):
             "unknown --model %r; declared models: %s" % (model, ", ".join(_MODELS))
         )
 
-    microscope = JEOLControl(model, offline=offline, ed_camera=ed_camera)
+    microscope = JEOLControl(
+        model, offline=offline, ed_camera=ed_camera,
+        beam_camera=beam_camera, beam_camera_package=beam_camera_package,
+    )
 
     # Clear a stranded MDP before serving anything. If a previous run exited
     # without releasing it, the scan still belongs to the MDP and the first
@@ -4078,6 +5983,23 @@ def main(model, port=7002, offline=False, bind="*", ed_camera=None):
             sys.exit(1)
         raise
 
+    # The watchdog's port (H-5, 2026-12-01): a second thread in this process
+    # that answers status and takes a stop flag; it never calls PyJEM.
+    watch = None
+    if watch_port != 0:
+        watch = ServerWatch(build=server_build())
+        microscope._watch = watch
+        microscope._watch_reads = tuple(watch_reads or ())
+        watch_address = "tcp://%s:%d" % (bind, watch_port or port + 1)
+        try:
+            start_watch_thread(ctx, watch_address, watch)
+            print("[INFO] watchdog port at %s (status / stop; never touches PyJEM)"
+                  % (watch_address,))
+        except zmq.ZMQError as exc:
+            print("[WARN] watchdog port %s not opened (%s); serving without it"
+                  % (watch_address, exc))
+            watch = microscope._watch = None
+
     print("[INFO] JEOL server online at %s" % (address,))
     print("[INFO] declared model: %s%s" % (model, " (offline)" if offline else ""))
     print("[INFO] reported gun type: %r" % (info.get("gun_type"),))
@@ -4086,6 +6008,7 @@ def main(model, port=7002, offline=False, bind="*", ed_camera=None):
 
     def shutdown(_signum, _frame):
         print("\n[INFO] Shutting down JEOL server.")
+        microscope.mdp_hold_end(reason="server shutting down")
         socket.close(0)
         ctx.term()
         sys.exit(0)
@@ -4093,15 +6016,17 @@ def main(model, port=7002, offline=False, bind="*", ed_camera=None):
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
+    last_sample = float("-inf")
     while True:
+        # Poll rather than block, so a held MDP whose client vanished is
+        # released within a second of its lease expiring -- on this thread,
+        # between requests, never concurrently with a PyJEM call. The same
+        # tick acts on a watchdog stop and takes the watch port's sample.
+        if not socket.poll(1000):
+            last_sample = idle_tick(microscope, watch, last_sample)
+            continue
         message = pickle.loads(socket.recv())
-        try:
-            reply = _dispatch(microscope, message, lock)
-        except Exception as exc:
-            reply = {
-                "reply_message": "error: %s: %s" % (type(exc).__name__, exc),
-                "reply_data": None,
-            }
+        reply = serve_one(microscope, message, lock, watch)
         # Protocol 4 is the newest every supported Python can read; PyJEM
         # documents 3.5-3.12, and an unpinned default would emit protocol 5
         # from a modern client that an older server cannot load.
@@ -4117,6 +6042,18 @@ if __name__ == "__main__":
         help="which instrument this server is attached to",
     )
     parser.add_argument("--port", type=int, default=7002, help="ZMQ REP port")
+    parser.add_argument(
+        "--watch-port", type=int, default=None,
+        help="the watchdog's status/stop port (default: --port + 1; 0 turns it off)",
+    )
+    parser.add_argument(
+        "--watch-read", action="append", default=[],
+        help=(
+            "a read-only getter to sample for the watchdog, as Object.GetName "
+            "(e.g. a VACUUM3 reading confirmed with `nimbus probe-currents "
+            "--vacuum`). Repeatable. Only Get* names are accepted."
+        ),
+    )
     parser.add_argument(
         "--bind",
         default="*",
@@ -4143,6 +6080,27 @@ if __name__ == "__main__":
             "lists a camera."
         ),
     )
+    parser.add_argument(
+        "--beam-camera",
+        default=None,
+        help=(
+            "the camera that watches the fluorescent screen (TEM Center's "
+            "'Large Screen Camera'), by the name its package lists -- expected "
+            "'Screen Camera' in PyJEM.detector on the F200, not yet confirmed. "
+            "Used by the nanobeam alignment to see the probe; without it the "
+            "alignment falls back to the operator."
+        ),
+    )
+    parser.add_argument(
+        "--beam-camera-package",
+        default="detector",
+        choices=("detector", "detectorext", "sightx"),
+        help=(
+            "which PyJEM package opens --beam-camera. On the F200 the Large "
+            "Screen Camera is expected as 'Screen Camera' in 'detector' "
+            "(listed, never yet opened). Default: detector"
+        ),
+    )
     args = parser.parse_args()
     main(
         args.model,
@@ -4150,4 +6108,8 @@ if __name__ == "__main__":
         offline=args.offline,
         bind=args.bind,
         ed_camera=args.ed_camera,
+        beam_camera=args.beam_camera,
+        beam_camera_package=args.beam_camera_package,
+        watch_port=args.watch_port,
+        watch_reads=args.watch_read,
     )

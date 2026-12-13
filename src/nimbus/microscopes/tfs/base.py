@@ -52,7 +52,25 @@ class TFSMicroscopeBase:
     def __init__(self, transport: Transport):
         self._transport = transport
 
+    def check_server_build(self) -> list[str]:
+        """Ask the server which build it is; warn if it looks stale.
+
+        A server that answers ``Unknown instruction`` to ``identify`` predates
+        build reporting -- older than this client by definition.
+        """
+        from ..server_build import read_server_build, warn_if_stale
+
+        reply = self._transport.send({"type": "identify"})
+        message = str(reply.get("reply_message") or "")
+        info = reply.get("reply_data") if message == "ok" else None
+        self.server_build = read_server_build(info)
+        return warn_if_stale(self.server_build)
+
     def _call(self, msg_type: str, **kwargs: Any) -> Any:
+        # Refused before sending when the server does not handle it.
+        build = getattr(self, "server_build", None)
+        if build is not None:
+            build.require(msg_type)
         reply = self._transport.send({"type": msg_type, **kwargs})
         message = reply.get("reply_message", "")
         # The server wraps any handler exception as {"reply_message": "error: ...",

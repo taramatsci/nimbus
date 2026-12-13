@@ -48,7 +48,15 @@ def event_group_name(step_index: int) -> str:
 
 
 KNOWN_PAYLOAD_KEYS = frozenset(
-    {"haadf", "eds", "eds_map", "diffraction", "metadata", "_filename"}
+    {
+        "haadf",
+        "eds",
+        "eds_map",
+        "diffraction",
+        "tem_image",
+        "metadata",
+        "_filename",
+    }
 )
 
 
@@ -152,6 +160,34 @@ class ZarrSink:
         for key, value in record.items():
             group.attrs[key] = list(value) if isinstance(value, list) else value
 
+    def record_conditions(self, record: dict[str, Any]) -> None:
+        """The experiment's declared pre/postconditions and what was read (H-5).
+
+        Beside the discontinuity, for the same reason: the state the run
+        started and ended in is only reconstructable from the file.
+        """
+        if self._root is None:
+            raise RuntimeError("record_conditions() before open()")
+        group = self._root.require_group("entry/nimbus_conditions")
+        for key, value in record.items():
+            group.attrs[key] = value
+
+    def record_event(self, kind: str, record: dict[str, Any]) -> None:
+        """Append one run event (a stop, a watchdog alert) to ``entry/nimbus_events``.
+
+        Kept as a JSON list in an attribute, oldest first: NeXus has no class for
+        "what happened to the run", and these are few.
+        """
+        import json
+        import time
+
+        if self._root is None:
+            raise RuntimeError("record_event() before open()")
+        group = self._root.require_group("entry/nimbus_events")
+        events = json.loads(group.attrs.get("events", "[]"))
+        events.append({"kind": kind, "recorded_unix": time.time(), **record})
+        group.attrs["events"] = json.dumps(events, default=str)
+
     def append(self, step_index: int, payload: dict[str, Any]) -> None:
         if self.closed:
             raise RuntimeError("append() after close() — the run is finished")
@@ -205,6 +241,7 @@ class ZarrSink:
             eds_spectrum=payload.get("eds"),
             eds_cube=payload.get("eds_map"),
             diffraction=payload.get("diffraction"),
+            tem_image=payload.get("tem_image"),
         )
         event = step_tree.get("/entry/measurement/event")
         if not isinstance(event, Group):

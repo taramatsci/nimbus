@@ -42,7 +42,9 @@ the whole package:
 |---|---|
 | Deployed at | three institutions, four instruments, two manufacturers, one codebase |
 | Vendor interfaces | PyJEM + FEMTUS (JEOL), AutoScript and COM/TIA (Thermo Fisher) |
-| Hardware-validated | HAADF, point EDS, EDS mapping, selected-area diffraction, and an unattended particle loop |
+| Hardware-validated | HAADF, point EDS, EDS mapping, selected-area diffraction, an unattended particle loop, and 4D-STEM on the JEOL MDP lookup table (F200, from 2026-11-20) |
+| Run on a microscope, under supervision | the guided JEOL nanobeam session (`nimbus nbd-session`); the alignment itself has so far been done by hand |
+| Built, not yet run on a microscope | the per-CM nanobeam alignment loop and its camera-judged steps, the watchdog's server-side stop, and the client–server wire-schema checks — tested on a simulated column |
 | Archives | validated against the reference NeXus validator |
 
 Two of the three deployments run with no electronic lab notebook at all, and
@@ -66,6 +68,7 @@ that could not write NXem would fail on the first acquisition.
 ```bash
 pip install -e ".[dev,analysis]"   # + drift correction and particle finding
 pip install -e ".[dev,catalog]"    # + Kadi4Mat deposition
+pip install -e ".[dev,largetier]"  # + upload of large archives (>= 250 MB) to MinIO
 ```
 
 `analysis` is for deciding *where to look* — cross-correlating tilts, detecting
@@ -90,14 +93,22 @@ table at runtime, so even a new subcommand needs no reinstall.
 
 ```cmd
 :: JEOL — --model declares the instrument, since PyJEM cannot report it
-python -m nimbus.servers.jeol.server --model f200 --port 7002
+python -m nimbus.servers.jeol.server --model f200 --port 7002 --ed-camera TVCAM_B
+
+:: + the camera watching the fluorescent screen, for the nanobeam alignment
+::   (expected name on the F200; confirm with one frame before relying on it)
+python -m nimbus.servers.jeol.server --model f200 --port 7002 --ed-camera TVCAM_B ^
+    --beam-camera "Screen Camera" --beam-camera-package detector
 
 :: Thermo Fisher
 python -m nimbus.servers.tfs.themis_server --port 7001
 ```
 
-The server imports nothing from the package beyond one module, so it runs on
-the constrained Python that ships with a microscope PC. If the declared model
+The server is a staged copy of a few files with no install, so it runs on the
+constrained Python that ships with a microscope PC — back to Python 3.8, the
+last that Windows 7 runs, which CI checks. The JEOL server also answers a
+watchdog on its own thread, on the next port up (`--watch-port`; `0` turns it
+off). If the declared model
 and the probed gun disagree it refuses to start, naming both — a mislabelled
 session would otherwise write subtly wrong metadata into every archive.
 
@@ -107,8 +118,17 @@ session would otherwise write subtly wrong metadata into every archive.
 nimbus check-link --port 7002
 ```
 
-Walks the layers — NIC, firewall, server responding, capabilities declared — so
-a failure names one thing rather than "connection refused".
+Walks the layers — NIC, firewall, server responding, capabilities declared, and
+whether the server is the same build as this client — so a failure names one
+thing rather than "connection refused". A server staged from older code is
+reported with both revisions; the client also refuses, before sending, any
+instruction the server does not handle. Re-stage with `nimbus stage-server`.
+
+Both halves also share a versioned **wire schema** (`servers/wire_schema.json`):
+the JEOL client checks every request it sends and every reply it gets against
+it, and names the field when they disagree. Run the first session after a
+re-stage with `NIMBUS_WIRE_CHECK=warn`, which reports a mismatch instead of
+stopping on it.
 
 ### 3. Say who is at the microscope
 
@@ -137,6 +157,125 @@ finally:
 
 That writes a chunked Zarr working store during the run and packages it into a
 validated `.nxs` at the end, with a preview and a manifest beside it.
+
+For a real-space camera image, put the JEOL column in TEM mode and retract the
+HAADF detector first. The workflow switches the TEM function mode to `MAG`
+(and verifies it), but does not cross between TEM and STEM or move detectors:
+
+```python
+from nimbus.microscopes.jeol import F200Microscope
+from nimbus.experiments.tem_camera import run_tem_camera_image
+from nimbus.experiments.saed import run_saed
+
+m = F200Microscope.connect()
+try:
+    image = run_tem_camera_image(
+        m, sample_id="fkf-magical-20260925-01", exposure=0.1
+    )
+    print(image.archive)
+    diffraction = run_saed(
+        m, sample_id="fkf-magical-20260925-01", exposure=0.1
+    )
+    print(diffraction.archive)
+finally:
+    m.close()
+```
+
+The TEM camera workflow switches to `MAG`, and SAED switches to `DIFF`; both
+verify the read-back and leave the column in that mode. Neither crosses between
+TEM and STEM or moves detectors. Retract the HAADF first. Both acquisitions
+require supervision until camera-protector interactions have been verified.
+Sensor pixel pitch is recorded separately for real-space images; it is not
+treated as a calibrated specimen pixel size. Set `settle_s` when a mode
+transition needs time for the optics to settle: read-back confirms selection,
+not lens settling.
+Deploy the updated JEOL server bundle before using the new TEM-image route.
+The automatic function-mode transitions remain unverified on hardware (the mode
+read-back is verified; the F200's own names, `Alignment` and `MAG` in STEM, are
+accepted).
+
+### Nanobeam alignment and 4D-STEM (JEOL, supervised)
+
+The quasi-parallel STEM alignment runs as a per-CM loop (the operator's
+procedure of 2026-12-11): CM is raised in 0x2000 steps from the regular STEM
+alignment at CM 0 up to a final CM (default 0x8000), and at each CM the
+HAADF image is focused with CL3 in MAG, then in ALIGN — the beam in reciprocal
+space at a very high camera length, over vacuum, with the condenser aperture
+and HAADF out — the spot is condensed with OLf, the tilt (Beam Align 2) and
+centre (Beam Align 1) are set on it, OLf goes back, the small aperture goes in
+and is checked by rocking OLf, and PLA centres the beam. nimbus steps CM,
+switches modes, moves the aperture and the HAADF, returns OLf, and can judge
+BA2, BA1, the aperture check and PLA on the **screen camera**; the operator
+focuses with CL3, moves to vacuum and back, condenses with OLf and sets the
+CL stigmator. The tilt is judged the way the operator judges it: the bright
+spot centred in the faint halo around it, within a tenth of the halo's width.
+OLf has no fixed limit: the operator gives the maximum OLf value at the start
+of each run and nimbus writes nothing above it. Without a camera configured,
+the operator judges every step by eye. A completed alignment is kept; when a
+run stops, the operator chooses to restore the column or keep it as it is.
+**The per-CM loop is tested on the simulated column only**; the alignment
+used on the instrument so far is done by hand.
+The capture then parks the beam on a grid and records one
+diffraction pattern per point on the bottom camera (TVCAM_B):
+
+```python
+from nimbus.microscopes.jeol import F200Microscope
+from nimbus.workflows.nanobeam_capture import align_and_scan
+from nimbus.workflows.observers import CameraObserver
+
+m = F200Microscope.connect()
+result = align_and_scan(
+    m, ask=input,
+    camera=CameraObserver(m),          # or None: the operator judges by eye
+    scan=dict(sample_id="fkf-au-20261111-01", scan_shape=(32, 32), step_m=5e-9,
+              ed_exposure=0.05, survey_dwell=3e-6, ed_binning=2),
+)
+# On JEOL the scan is the MDP lookup-table route, which has no drift
+# correction yet: it refuses drift_every rather than ignoring it.
+```
+
+The scan checks the full datacube size before taking its second pattern,
+stops (keeping what it has) if a pattern saturates the camera, and can be
+resumed with `resume_from=<store>`. It moves the HAADF itself — in for the
+survey, out for the patterns, back where it was at the end — because the
+camera cannot see past it. Every alignment decision is written beside the
+archive as `alignment_decisions.jsonl`. **Read `SAFETY.md` first** — the
+optics setters and step caps are listed there.
+
+On the F200 the beam is placed by the MDP lookup table, held through each
+exposure, and the scan also runs on its own:
+
+```bash
+nimbus lut-4dstem --sample-id fkf-au-20261120-01 --scan-shape 10x10 \
+    --step-m 10e-9 --exposure 0.0172
+nimbus check-points <run directory>     # the stalled or stale points, against their neighbours
+```
+
+Before any pattern, a ladder of survey points is probed and fitted against the
+survey (offset- and gain-free), and the scan refuses if the beam does not land
+where the survey says. Ctrl-C stops after the pattern in hand and keeps the
+data.
+
+To scan particles found in a survey, one 4D-STEM run per particle, use the
+notebook [`examples/particle_4dstem.ipynb`](examples/particle_4dstem.ipynb).
+The program proposes particles and the operator confirms them. Each run is
+registered to the survey the particles were found on
+(`run_lut_4dstem(reference_survey=...)`), so drift between the survey and
+that scan is corrected. Drift *during* a scan is still not corrected. Tested
+on the simulated microscope only.
+
+### Long runs: the watchdog
+
+```bash
+nimbus watchdog                 # the archive disk and run progress, every 10 s
+nimbus watchdog --server        # + the JEOL server's own watch port
+```
+
+A separate process that watches and takes only declared actions: a full or
+read-only archive disk writes a stop request, and every long experiment ends
+at its next step, marked incomplete with the reason archived. A run that fails
+blanks the beam, and a server that stops answering times out
+(`NIMBUS_REPLY_TIMEOUT_S`) instead of hanging the client.
 
 ### 5. Check it before relying on it
 
@@ -167,10 +306,26 @@ nimbus materials add <token> --elements Si Ge
 The elements become `sample/atom_types`, which NXem requires — a material
 registered without them produces archives that fail validation.
 
-**Experiments are Python, not CLI.** A tilt series with drift correction, or a
-particle loop that finds its own targets, has parameters and branching that a
-flag cannot express. The CLI covers bring-up, single frames and the
-diagnostics; anything real imports from `nimbus.experiments`.
+**Building blocks in the package, workflows in notebooks.** The package holds
+building blocks: an *experiment* is one acquisition (a frame, a point
+spectrum, an EDS map, a 4D-STEM scan) with its own safety checks and
+archiving; a *procedure* is one closed-loop step (autofocus, eucentric
+height, stage alignment); `processing/` decides where to point the beam
+(particle finding, drift). A **workflow**, a whole session that puts those
+blocks in order with its loops and choices, is a notebook in
+[`examples/`](examples/), not a new module. Every user's needs differ
+slightly; a copied and edited notebook carries over to the next user, and a
+module per user would not. Copy a notebook out of `examples/` before
+editing it. A new module is added only when a workflow needs a general block
+that does not exist yet, and then it is tested on its own.
+
+The CLI covers bring-up, single frames, single scans and the diagnostics; a
+session with branching between steps is a notebook.
+
+This is being applied to code written before the rule (2026-12-13):
+`workflows/` will be renamed `procedures/`, the nanobeam alignment will move
+to an `alignments/` package, and the two recipe modules (`particle_loop`,
+`nanobeam_capture`) will become notebooks. Until then the old names work.
 
 **Tests need no hardware.**
 
@@ -181,12 +336,18 @@ pytest
 `MockMicroscope` is the contract. Anything requiring a microscope PC, PyJEM,
 COM or a live catalogue is skipped and says so.
 
+**On a machine configured to deposit, unset the catalogue first** —
+`NIMBUS_CATALOG_HOST` (and `NIMBUS_LARGE_TIER_ENDPOINT`, if set). Runs created
+by the tests deposit at teardown like any other run, so with a catalogue
+configured they reach the real one.
+
 ---
 
 ## Where to go next
 
 | | |
 |---|---|
+| [`examples/`](examples/) | **Notebooks for whole sessions** — copy one, run it on the mock (`MOCK = True`), then at the microscope |
 | [`llm.md`](llm.md) | **The package map** — one row per subpackage, so start here for where something lives. Also the architecture, the data path, the four abstractions, and the invariants that must not be "simplified". Written for an agent reading the repo cold, and equally useful to a person |
 | [`DEPLOYMENT.md`](DEPLOYMENT.md) | Site configuration, the two-machine install, server staging, on-scope discovery |
 | [`SAFETY.md`](SAFETY.md) | What needs a scientist present, and what is deliberately not exposed |

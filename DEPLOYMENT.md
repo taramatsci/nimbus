@@ -155,7 +155,21 @@ Sample identifiers are `<institute>-<material>-<yyyymmdd>-<nn>`, e.g.
 `fkf-tio2-20260808-01`, where the date is the sample's *preparation* date.
 Sub-samples append a suffix — `-l3` for a lamella, `-g2` for a grid.
 
-Each run lands at `<NIMBUS_DATA_ROOT>/<sample_id>/<run_id>/`:
+Each run lands at `<NIMBUS_DATA_ROOT>/[<operator>/][<session>/]<sample_id>/<run_id>/`.
+After `nimbus login username=<you> walltime=<h>`, `<operator>` is your username
+and `<session>` is `session-YYYYMMDDTHHMM`, the login's start time in UTC: one
+folder per booking, holding every run of it and the guided-session files
+(`nbd-session/`). Without a login there is no session level; with only
+`NIMBUS_OPERATOR_ID` set there is an operator folder and no session level.
+
+```
+<NIMBUS_DATA_ROOT>/tpm/session-20261120T0931/
+    nbd-session/                    session.json, decisions, frames
+    fkf-au-20261120-01/
+        run-20261120T101500-ab12cd/
+```
+
+Each run directory holds:
 
 ```
 store.zarr/         resumable working store

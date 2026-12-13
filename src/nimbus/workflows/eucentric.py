@@ -46,7 +46,13 @@ from pathlib import Path
 from typing import Optional, Sequence, Union
 
 import numpy as np
-from skimage.registration import phase_cross_correlation
+
+from .._optional import missing
+
+try:
+    from skimage.registration import phase_cross_correlation
+except ImportError as exc:  # pragma: no cover - covered by the core-only CI job
+    raise missing("Eucentric height", exc) from exc
 
 from ..microscopes.capabilities import STEMImager, Tiltable
 from ..microscopes.types import HAADFFrame

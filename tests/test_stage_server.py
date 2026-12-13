@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 import nimbus.tools.stage_server
 
 from nimbus.tools.stage_server import LAUNCHER_NAME, SERVER_FILES, stage
@@ -30,6 +32,8 @@ def test_the_bundle_has_exactly_the_files_the_server_needs(tmp_path):
         "lutscan.py",
         "runlock.py",
         "server.py",
+        # The watchdog's status/stop port, on its own thread (2026-12-01).
+        "watch.py",
     ]
     assert (bundle / LAUNCHER_NAME).exists()
     assert (bundle / "deps").is_dir()
@@ -395,3 +399,73 @@ def test_the_readme_is_written_for_every_vendor(tmp_path):
         readme = target / "nimbus" / "README.txt"
         assert readme.exists(), f"{vendor} bundle has no README"
         assert "{" not in readme.read_text(), "an unfilled placeholder survived"
+
+
+def test_staging_works_on_a_share_that_refuses_chmod(tmp_path, monkeypatch):
+    """The bundle goes to an SMB share the Windows microscope PC mounts, and
+    such a share refuses chmod (EOPNOTSUPP). Staging copies contents only."""
+    import errno
+    import os
+
+    def refuse(*args, **kwargs):
+        raise OSError(errno.EOPNOTSUPP, "Operation not supported")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+    stage(tmp_path)
+    assert (tmp_path / "nimbus" / "server").is_dir()
+
+
+def test_a_package_with_no_git_revision_is_refused(tmp_path, monkeypatch):
+    """2026-11-26: pcstem44 imported a site-packages snapshot with no revision;
+    the checkout was pulled, the bundle was copied from the stale snapshot."""
+    import nimbus.metadata.provenance as provenance
+
+    monkeypatch.setattr(provenance, "source_revision", lambda: None)
+    with pytest.raises(ValueError, match="no git revision"):
+        stage(tmp_path)
+    assert not (tmp_path / "nimbus").exists()
+    stage(tmp_path, allow_no_revision=True)
+    assert (tmp_path / "nimbus" / "server").is_dir()
+
+
+def test_the_cli_names_the_package_it_builds_from(tmp_path, monkeypatch, capsys):
+    import nimbus.metadata.provenance as provenance
+    from nimbus.tools.stage_server import main
+
+    monkeypatch.setattr(provenance, "source_revision", lambda: "abc1234")
+    assert main(["--dest", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "built from " in out and "at revision abc1234" in out
+
+    monkeypatch.setattr(provenance, "source_revision", lambda: None)
+    assert main(["--dest", str(tmp_path)]) == 2
+    assert "refused:" in capsys.readouterr().out
+    assert main(["--dest", str(tmp_path), "--allow-no-revision"]) == 0
+    assert "at revision NONE" in capsys.readouterr().out
+
+
+# --- legacy microscope PCs (2026-12-01) ---------------------------------------------------
+
+
+@pytest.mark.parametrize("vendor", ["jeol", "tfs"])
+def test_every_staged_file_parses_as_python_3_8(tmp_path, vendor):
+    """Windows 7 runs no Python past 3.8, and the Themis PC is 3.8.9.
+
+    The grammar only, as far as CPython's ``feature_version`` checks it:
+    ``match``, ``except*``, ``type X = ...`` and the like fail here in a
+    second, on every run, instead of on a microscope PC. It does not catch
+    everything (parenthesised context managers pass, checked 2026-12-01). The
+    CI ``server-bundle`` job runs both bundles under a real 3.8 for the rest:
+    that syntax, a newer stdlib call, ``list[int]`` evaluated at runtime.
+    """
+    import ast
+
+    stage(tmp_path, vendor=vendor)
+    files = sorted((tmp_path / "nimbus" / "server").rglob("*.py"))
+    assert files
+    for path in files:
+        source = path.read_text(encoding="utf-8")
+        try:
+            ast.parse(source, filename=str(path), feature_version=(3, 8))
+        except SyntaxError as exc:
+            pytest.fail(f"{path.name} is not Python 3.8: line {exc.lineno}: {exc.msg}")

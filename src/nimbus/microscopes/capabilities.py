@@ -7,8 +7,10 @@ from .types import (
     EDSMap,
     EDSSpectrum,
     HAADFFrame,
+    HeldBeamPattern,
     ScreenPosition,
     StagePosition,
+    TEMCameraFrame,
 )
 
 
@@ -117,6 +119,44 @@ class Diffractor(Protocol):
         binning: int = ...,
         spot_size: int = ...,
     ) -> DiffractionFrame: ...
+
+
+@runtime_checkable
+class LUTPositioner(Protocol):
+    """Beam placed by an external scan controller's lookup table (JEOL MDP).
+
+    Positions are normalised ``[-1, 1]`` in the field of the MDP survey, so a
+    survey pixel becomes a beam position through ``pixel_to_normalised`` with
+    no pixel calibration in between.
+    """
+
+    def acquire_haadf_mdp(self, dwell: float, shape: tuple[int, int] = ...) -> HAADFFrame: ...
+
+    def acquire_signal_at(
+        self, positions: list[tuple[float, float]], dwell: float = ...,
+        samples_per_point: int = ...,
+    ) -> list[float]: ...
+
+    def acquire_ed_at(
+        self, position: tuple[float, float], exposure: float, image_size: int | None = ...,
+        binning: int | None = ...,
+    ) -> HeldBeamPattern: ...
+
+
+@runtime_checkable
+class TEMCameraImager(Protocol):
+    def get_function_mode(self) -> dict: ...
+
+    def select_function_mode(
+        self, name: str, settle_s: float = ...
+    ) -> dict: ...
+
+    def acquire_tem_image(
+        self,
+        exposure: float,
+        image_size: int = ...,
+        binning: int = ...,
+    ) -> TEMCameraFrame: ...
 
 
 @runtime_checkable
@@ -303,3 +343,96 @@ class DetectorMechanics(Protocol):
     def insert_detector(self) -> bool: ...
 
     def retract_detector(self) -> bool: ...
+
+
+@runtime_checkable
+class ApertureControl(Protocol):
+    """Can read and move motorised apertures by hole (0 = open, out of the beam).
+
+    The hole only: centring an aperture is not part of it. Names are the
+    instrument's ("CLA", "OLA", "HCA", "SAA" on JEOL). Declared on the server
+    as the ``aperture_control`` capability.
+    """
+
+    def get_aperture(self, aperture: str) -> dict: ...
+
+    def set_aperture_hole(self, aperture: str, hole: int) -> dict: ...
+
+
+@runtime_checkable
+class FunctionModeControl(Protocol):
+    """Can read and change the column's imaging function mode.
+
+    Optional and vendor-specific: JEOL exposes it through ``EOS3``, TFS does
+    not, and the two vendors do not describe their optics with the same set of
+    modes — so this is deliberately *not* a mapping onto common names. The mode
+    names are the instrument's own, and ``get_function_mode`` reports which
+    vocabulary is in force.
+
+    **Reading is separate from changing in practice, not in this protocol.**
+    Every instrument that can switch can also read, so splitting them the way
+    ``ScreenReadable`` and ``ScreenControl`` are split would buy nothing;
+    ``imaging_mode`` is already reported by ``InstrumentState`` for a column
+    that can only be read.
+
+    Changing mode is a lens excursion that alters the dose condition on the
+    specimen, so a workflow that does it unattended is making a claim about the
+    specimen's tolerance. That is the workflow's decision — this protocol only
+    provides the means, exactly as ``DetectorMechanics`` does for the detector
+    the two modalities fight over.
+    """
+
+    def get_function_mode(self) -> dict[str, object]: ...
+
+    def select_function_mode(
+        self, name: str, settle_s: float = 0.0
+    ) -> dict[str, object]: ...
+
+
+@runtime_checkable
+class OpticsControl(Protocol):
+    """Reads and writes the condenser optics used to align a quasi-parallel probe.
+
+    JEOL-specific in practice: the lens and deflector names are the F200's,
+    each identified on the instrument by perturbation (2026-11-09). Values are
+    raw 16-bit DAC integers, and FLC (free lens control) is per lens.
+
+    Writes are primitives: a range check and a read-back, nothing else. Step
+    limits, per-mode baselines and restoring the column belong to
+    ``workflows.optics_session.OpticsSession``; call these through it.
+    """
+
+    def get_optics_state(self) -> dict[str, object]: ...
+
+    def set_deflector(self, name: str, x: int, y: int) -> dict[str, object]: ...
+
+    def set_lens_flc(self, name: str, value: int) -> dict[str, object]: ...
+
+    def release_lens_flc(self, name: str) -> dict[str, object]: ...
+
+
+@runtime_checkable
+class BeamImager(Protocol):
+    """Can show the beam on the screen camera: the probe in STEM ALIGN, the
+    transmitted disc in MAG. Every alignment observation comes from here; the
+    bottom camera (TVCAM_B) is for the final diffraction capture only.
+
+    On JEOL this is the camera watching the fluorescent screen ("Flu Cam" in
+    TEM Center), declared on the server with ``--beam-camera`` once its name
+    is known; until then the ``beam_camera`` capability is False. Returns at
+    least ``{"image": array, "exposure_s": float, "function_mode": dict}``,
+    the exposure being the camera's read-back.
+    """
+
+    def acquire_beam_image(self, exposure_s: float) -> dict[str, object]: ...
+
+
+
+@runtime_checkable
+class BeamParker(Protocol):
+    """Can move a parked STEM beam within the last survey's field, without
+    rastering again. What makes point-by-point 4D-STEM affordable: one survey,
+    then a park and a pattern per point. Refuses without a survey to refer to.
+    """
+
+    def park_beam(self, position_m: tuple[float, float]) -> dict[str, object]: ...

@@ -1,0 +1,10 @@
+# Tests that must not skip in CI's `full` job (node-id prefixes; set by
+# NIMBUS_MUST_RUN). Each one is skipped elsewhere when an extra is absent,
+# which is right locally and wrong in the job that installs that extra.
+
+# NXem validation against pynxtools (the `nxem` extra).
+tests/test_nxem.py::test_validates_apart_from_known_validator_artifacts
+tests/test_nxem.py::test_all_four_modalities_validate
+
+# The dependency guard itself.
+tests/test_declared_dependencies.py

@@ -199,7 +199,8 @@ class KadiCatalog:
         # for the relations themselves rather than only for the fields.
         record.link_record(linked.id, relation)
 
-    def attach(self, identifier: str, path: str, *, external: bool = False) -> None:
+    def attach(self, identifier: str, path: str, *, external: bool = False,
+               size_bytes: int | None = None, sha256: str | None = None) -> None:
         """Upload a payload, or record a reference to one held elsewhere.
 
         ``external=True`` writes URI, size and SHA-256 as a metadatum instead
@@ -227,7 +228,12 @@ class KadiCatalog:
         # so this checksum is the only integrity check in the system, and a
         # fabricated one would be worse than an absent one.
         fields = [{"type": "str", "key": "uri", "value": path}]
-        if os.path.isfile(path):
+        if size_bytes is not None and sha256 is not None:
+            # Computed by whoever moved the bytes (the large-tier uploader
+            # hashes while it uploads), so a multi-GB file is read once.
+            fields.append({"type": "int", "key": "size_bytes", "value": int(size_bytes)})
+            fields.append({"type": "str", "key": "sha256", "value": str(sha256)})
+        elif os.path.isfile(path):
             fields.append({"type": "int", "key": "size_bytes",
                            "value": self._size_of(path)})
             fields.append({"type": "str", "key": "sha256",

@@ -55,7 +55,8 @@ def _settings(exposure_us=103327.87586206899, index=6, width=2048, height=2048):
         "CanOffset": False,
         "ExposureTimeIndex": index,
         "ExposureTimeValue": exposure_us,
-        "ExposureTimeString": "103.328 msec",
+        # TVCAM_B: value in us, string in ms rounded to 3 decimals.
+        "ExposureTimeString": "%.3f msec" % (exposure_us / 1000.0),
         "GainIndexMaximum": 0,
         "OutputImageInformation": {
             "DataBits": 16,
@@ -134,6 +135,7 @@ def _control(
     mode=("DIFF", 4),
     mag=(1500, "mm", "1500 mm"),
     ed_camera=CAMERA,
+    imaging=0,
 ):
     control = JEOLControl.__new__(JEOLControl)
     ext = _FakeDetectorExt(camera, names)
@@ -141,6 +143,9 @@ def _control(
     control.ed_camera_name = ed_camera
 
     class _EOS:
+        def GetTemStemMode(self):  # noqa: N802
+            return imaging
+
         def GetFunctionMode(self):  # noqa: N802
             return [mode[1], mode[0]]
 
@@ -165,8 +170,8 @@ def _control(
 def test_the_frame_decodes_as_unsigned_16_bit():
     """``<u2``, not ``<i2``.
 
-    ``_decode_frame`` — the HAADF one — is int16 and shapes from the STEM
-    imaging area. Both are wrong for a camera, and a dark frame cannot tell
+    ``_decode_frame`` — the HAADF one — shapes from the STEM imaging area,
+    which is wrong for a camera, and a dark frame cannot tell
     the dtypes apart: the beam-off measurement maxed at 598. Only a value
     above 32767 distinguishes them, which is why one is put here.
     """
@@ -310,6 +315,40 @@ def test_the_probe_accepts_a_camera_shaped_reply():
     assert _control(_FakeCamera())._probe_ed_camera() is True
 
 
+def test_tem_camera_acquisition_requires_a_tem_real_space_mode():
+    camera = _FakeCamera(raw=np.zeros((2048, 2048), dtype="<u2").tobytes())
+    with pytest.raises(RuntimeError, match="TEM real-space function mode"):
+        _control(camera, mode=("DIFF", 4)).acquire_tem_image(0.1)
+    with pytest.raises(RuntimeError, match="TEM real-space function mode"):
+        _control(camera, mode=("SM-MAG", 2), imaging=1).acquire_tem_image(0.1)
+    assert camera.events == []
+
+
+def test_tem_camera_acquisition_reuses_the_camera_but_returns_real_space_data():
+    camera = _FakeCamera(raw=np.zeros((2048, 2048), dtype="<u2").tobytes())
+    data = _control(camera, mode=("MAG", 0)).acquire_tem_image(0.1)
+
+    assert data["image"].shape == (2048, 2048)
+    assert data["sensor_pitch_m"] == pytest.approx(1 / 216663.0)
+    assert data["camera_name"] == CAMERA
+    assert "camera_length_m" not in data
+    assert camera.events == ["livestart", "snapshot", "livestop"]
+
+
+def test_tem_camera_acquisition_is_registered_as_a_server_route():
+    from nimbus.servers.jeol.server import _dispatch
+
+    camera = _FakeCamera(raw=np.zeros((2048, 2048), dtype="<u2").tobytes())
+    reply = _dispatch(
+        _control(camera, mode=("MAG", 0)),
+        {"type": "acquire_tem_image", "exposure_s": 0.1},
+    )
+
+    assert reply["reply_message"] == "ok"
+    assert reply["reply_data"]["image"].shape == (2048, 2048)
+    assert "camera_length_m" not in reply["reply_data"]
+
+
 def test_the_server_declares_the_camera_name_so_the_client_holds_none():
     """The name is per-installation. A constant in the client would be right on
     one microscope and quietly wrong on the next, which is the same mistake as
@@ -374,19 +413,59 @@ def test_a_missing_readback_is_refused_rather_than_falling_back():
     does not honour."""
     settings = _settings()
     del settings["ExposureTimeValue"]
+    del settings["ExposureTimeString"]
     camera = _FakeCamera(raw=b"", settings=settings)
 
     with pytest.raises(RuntimeError, match="ExposureTimeValue absent"):
         _control(camera).acquire_ed(0.1)
 
 
-def test_a_missing_image_size_is_refused():
-    """The STEM imaging area describes a different detector."""
+# --- the exposure unit differs per camera (F200, 2026-11-16) ----------------
+
+
+def test_tvcam_b_exposure_value_is_microseconds_and_keeps_its_precision():
+    settings = {"ExposureTimeValue": 103327.87586206899, "ExposureTimeString": "103.328 msec"}
+    assert JEOLControl._exposure_readback_us(settings) == pytest.approx(103327.87586206899)
+
+
+def test_the_screen_camera_exposure_value_is_milliseconds():
+    """Archived as 10 us for a 10 ms frame until the unit came from the string."""
+    for value, text, us in ((10, "10 msec", 10_000.0), (20.0, "20 msec", 20_000.0)):
+        settings = {"ExposureTimeValue": value, "ExposureTimeString": text}
+        assert JEOLControl._exposure_readback_us(settings) == pytest.approx(us)
+
+
+def test_a_value_that_matches_its_string_in_no_unit_archives_the_string(capsys):
+    settings = {"ExposureTimeValue": 7.0, "ExposureTimeString": "20 msec"}
+    assert JEOLControl._exposure_readback_us(settings) == pytest.approx(20_000.0)
+    assert "neither in us nor in ms" in capsys.readouterr().out
+
+
+def test_without_a_parseable_string_the_value_is_microseconds_and_says_so(capsys):
+    settings = {"ExposureTimeValue": 5000.0, "ExposureTimeString": ""}
+    assert JEOLControl._exposure_readback_us(settings) == pytest.approx(5000.0)
+    assert "NOT for the Screen Camera" in capsys.readouterr().out
+
+
+def test_a_camera_reporting_no_geometry_is_refused():
+    """Neither of the camera's own geometry fields: nothing to shape from.
+    The STEM imaging area describes a different detector and is never used."""
+    settings = _settings()
+    del settings["OutputImageInformation"]["ImageSize"]
+    del settings["ImagingArea"]
+    camera = _FakeCamera(raw=b"", settings=settings)
+
+    with pytest.raises(RuntimeError, match="neither OutputImageInformation.ImageSize nor ImagingArea"):
+        _control(camera).acquire_ed(0.1)
+
+
+def test_a_missing_image_size_with_a_mismatched_frame_is_refused():
+    """ImagingArea is a fallback only on an exact byte match."""
     settings = _settings()
     del settings["OutputImageInformation"]["ImageSize"]
     camera = _FakeCamera(raw=b"", settings=settings)
 
-    with pytest.raises(RuntimeError, match="ImageSize absent"):
+    with pytest.raises(RuntimeError, match="Refusing to reshape"):
         _control(camera).acquire_ed(0.1)
 
 
@@ -474,6 +553,30 @@ def test_the_client_returns_a_frame_with_an_absent_calibration():
     assert frame.camera_name == CAMERA
 
 
+def test_the_client_returns_a_real_space_camera_frame():
+    image = np.zeros((8, 8), dtype="<u2")
+    mic = _f200_with_ed(
+        acquire_tem_image=lambda msg: {
+            "image": image,
+            "exposure_s": 0.10332787586206899,
+            "sensor_pitch_m": 4.6155e-6,
+            "binning": (2, 2),
+            "camera_name": CAMERA,
+        }
+    )
+
+    frame = mic.acquire_tem_image(0.1, binning=2)
+
+    from nimbus.microscopes.types import TEMCameraFrame
+
+    assert isinstance(frame, TEMCameraFrame)
+    assert frame.image is image
+    assert frame.sensor_pixel_size_m == pytest.approx(4.6155e-6)
+    assert frame.binning == (2, 2)
+    assert frame.exposure_s == pytest.approx(0.10332787586206899)
+    assert frame.camera_name == CAMERA
+
+
 def test_a_spot_size_the_server_cannot_set_is_refused():
     """Accepted-and-dropped means the archive claims a spot size the
     acquisition did not use. Same rule as EDS."""
@@ -507,3 +610,95 @@ def test_an_inserted_haadf_refuses_rather_than_retracting():
 
     with pytest.raises(RuntimeError, match="HAADF is inserted"):
         mic.acquire_ed(0.1)
+
+
+# --- which field is the read-out -------------------------------------------
+
+
+def _screen_camera_settings(**binning):
+    """The Screen Camera as it reported itself on the F200, 2026-11-16."""
+    settings = {
+        "OutputImageInformation": {"ImageSize": {"Width": 1072, "Height": 1072}},
+        "ImagingArea": {"X": 280, "Y": 280, "Width": 512, "Height": 512},
+        "BinningSize": {"Width": 1, "Height": 1},
+    }
+    if binning:
+        settings["BinningSize"] = binning
+    return settings
+
+
+def test_the_screen_camera_frame_is_shaped_from_its_imaging_area():
+    """ImageSize read the 1072 sensor; the frame was 512x512 = 524,288 bytes."""
+    raw = np.zeros((512, 512), dtype="<u2").tobytes()
+    assert len(raw) == 524288
+    geometry = JEOLControl._camera_frame_geometry(raw, _screen_camera_settings())
+    assert geometry == (512, 512, "ImagingArea")
+
+
+def test_a_binned_imaging_area_is_divided_by_the_binning():
+    raw = np.zeros((256, 256), dtype="<u2").tobytes()
+    geometry = JEOLControl._camera_frame_geometry(
+        raw, _screen_camera_settings(Width=2, Height=2))
+    assert geometry == (256, 256, "ImagingArea/BinningSize")
+
+
+def test_image_size_still_wins_when_it_matches():
+    """TVCAM_B: its read-out is ImageSize, and that must not change."""
+    settings = {
+        "OutputImageInformation": {"ImageSize": {"Width": 2048, "Height": 2048}},
+        "ImagingArea": {"X": 1820, "Y": 644, "Width": 2048, "Height": 2048},
+    }
+    raw = np.zeros((2048, 2048), dtype="<u2").tobytes()
+    assert JEOLControl._camera_frame_geometry(raw, settings)[2] == "ImageSize"
+
+
+def test_a_frame_matching_neither_geometry_is_still_refused():
+    """Nothing is guessed: no exact match, and the decoder refuses."""
+    raw = np.zeros(1000, dtype="<u2").tobytes()
+    width, height, _ = JEOLControl._camera_frame_geometry(raw, _screen_camera_settings())
+    with pytest.raises(RuntimeError, match="Refusing to reshape"):
+        JEOLControl._decode_camera_frame(raw, width, height)
+
+
+def test_the_reply_carries_the_illumination_verbatim():
+    """The client keys the ED calibration on it (2026-11-22)."""
+    image = np.zeros((2048, 2048), dtype="<u2")
+    control = _control(_FakeCamera(raw=image.tobytes()), mode=("MAG", 2), imaging=1)
+    control._eos.GetProbeMode = lambda: [0, "TEM"]
+    out = control.acquire_ed(0.1)
+    assert out["imaging_mode"] == "STEM"
+    assert out["function_mode_raw"] == [2, "MAG"]
+    assert out["probe_mode_raw"] == [0, "TEM"]
+
+
+def test_a_failed_illumination_read_is_none_not_a_guess():
+    image = np.zeros((2048, 2048), dtype="<u2")
+    control = _control(_FakeCamera(raw=image.tobytes()))
+    out = control.acquire_ed(0.1)          # the fake EOS has no GetProbeMode
+    assert out["probe_mode_raw"] is None and out["imaging_mode"] == "TEM"
+
+
+# --- per-call timing (2026-11-27) ------------------------------------------
+
+
+def test_the_camera_frame_and_its_reply_time_each_call():
+    """The real ``_read_camera_frame`` and ``_diffraction_reply``: every camera
+    call and every per-pattern read is timed on its own, in order."""
+    camera = _FakeCamera(raw=np.zeros((2048, 2048), dtype="<u2").tobytes())
+    control = _control(camera)
+    calls = []
+    image, settings, actual_us, output = control._read_camera_frame(
+        camera, CAMERA, 0.05, calls=calls)
+    control._diffraction_reply(CAMERA, image, settings, actual_us, output, calls=calls)
+    names = [n for n, _ in calls]
+    assert names == ["camera.livestart", "camera.set_exposure", "camera.get_settings",
+                     "camera.snapshot", "camera.livestop", "camera.decode",
+                     "reply.camera_length", "reply.high_tension", "reply.illumination"]
+    assert all(t >= 0 for _, t in calls)
+
+
+def test_without_a_call_list_nothing_changes():
+    camera = _FakeCamera(raw=np.zeros((2048, 2048), dtype="<u2").tobytes())
+    control = _control(camera)
+    control.acquire_ed(0.1)
+    assert camera.events == ["livestart", "snapshot", "livestop"]

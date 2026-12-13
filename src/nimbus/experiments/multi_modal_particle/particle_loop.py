@@ -16,7 +16,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 from tqdm.auto import tqdm
@@ -78,6 +78,8 @@ class ParticleLoopResult:
     survey: HAADFFrame
     particles_pixel: list[tuple[int, int, int]]  # (y, x, radius)
     acquisitions: list[ParticleAcquisition] = field(default_factory=list)
+    #: Why the loop stopped between particles, or None when it visited them all.
+    stopped: Optional[str] = None
 
 
 def survey_for_particles(
@@ -256,6 +258,10 @@ def run_particle_loop(
     save_basename: str = "particle",
     sink: Optional[Sink] = None,
     run_id: Optional[str] = None,
+    #: Asked between steps; truthy ends the run after the step in hand, the
+    #: ordinary way, marked incomplete (2026-12-01). The watchdog's stop file
+    #: is honoured too, whether or not this is given.
+    stop_requested: Optional[Callable[[], bool]] = None,
 ) -> ParticleLoopResult:
     """Survey HAADF → particle finding → per-particle multi-modal acquisition.
 
@@ -399,12 +405,17 @@ def run_particle_loop(
 
         with run_context(
             "particle_loop",
+            microscope=microscope,
             sink=sink,
             run_id=run_files.run_id,
             sample_id=sample_id,
             particles=len(blobs),
         ) as run:
+            run.add_stop(stop_requested)
             for i, (y, x, _r) in enumerate(tqdm(blobs, desc="particles")):
+                if run.should_stop():
+                    result.stopped = run.stop_reason
+                    break
                 beam_x_m, beam_y_m = _pixel_to_beam_position_m(
                     (y, x), shape, survey.survey.pixel_size_m, rot90_k=rot90_k
                 )

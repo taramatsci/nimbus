@@ -19,12 +19,19 @@ recorded rather than controlled.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Optional
 
 from ...metadata.sample import SampleSource
 from ...metadata.snapshot import acquisition_metadata
-from ...microscopes.capabilities import Diffractor
+from ...microscopes.capabilities import (
+    CapabilityUnavailableError,
+    DetectorMechanics,
+    Diffractor,
+    has_capability,
+    require_capability,
+)
 from ...microscopes.types import DiffractionFrame
 from ...runs import Sink, run_context
 from ...runs.storage import archived_run
@@ -49,6 +56,7 @@ def run_saed(
     note: Optional[str] = None,
     sample_source: Optional[SampleSource] = None,
     binning: int = 1,
+    settle_s: float = 0.0,
     aperture_um: Optional[float] = None,
     data_root: Optional[str] = None,
     sink: Optional[Sink] = None,
@@ -56,11 +64,12 @@ def run_saed(
 ) -> SAEDResult:
     """Acquire one selected-area diffraction pattern and archive it.
 
-    The instrument must already be in a diffraction mode and the selected-area
-    aperture already chosen. nimbus reads the function mode and **refuses**
-    rather than switching it: a pattern acquired in an imaging mode is an image,
-    and an archive that called it diffraction would not be detectably wrong
-    afterwards.
+    On JEOL, the column must already be in TEM mode; nimbus switches its
+    function mode to ``DIFF`` when needed, verifies the change, and leaves it
+    there. It never switches between TEM and STEM. ``settle_s`` is the
+    caller-supplied wait after changing function mode. On instruments without
+    JEOL function-mode control, an available mode read-back must already report
+    diffraction. The selected-area aperture must already be chosen.
 
     ``aperture_um`` is the selected-area aperture size in micrometres, supplied
     by the operator. The instrument reports which aperture *position* is
@@ -78,7 +87,12 @@ def run_saed(
             "the diffraction routes."
         )
 
-    _refuse_outside_diffraction(microscope)
+    settle_requested = float(settle_s)
+    if not math.isfinite(settle_requested) or settle_requested < 0:
+        raise ValueError("settle_s must be a finite, non-negative number.")
+
+    require_capability(microscope, "ed_camera", "SAED")
+    switched_mode = _prepare_saed_mode(microscope, settle_requested)
 
     parameters: dict[str, Any] = {
         "modality": "saed",
@@ -89,6 +103,9 @@ def run_saed(
         # position" reads as a missing field rather than as an inapplicable one.
         "region_selected_by": "selected-area aperture and stage, set by operator",
     }
+    if switched_mode is not None:
+        parameters["function_mode"] = "DIFF"
+        parameters["function_mode_settle_s"] = switched_mode
     if aperture_um is not None:
         parameters["sa_aperture_um"] = float(aperture_um)
         parameters["sa_aperture_um_provenance"] = "operator"
@@ -112,6 +129,7 @@ def run_saed(
 
         with run_context(
             "saed",
+            microscope=microscope,
             sink=run_files.sink,
             snapshot=metadata,
             run_id=run_files.run_id,
@@ -142,14 +160,63 @@ def run_saed(
     )
 
 
-def _refuse_outside_diffraction(microscope: Any) -> None:
-    """Refuse unless the column is in a diffraction mode.
+def _prepare_saed_mode(microscope: Any, settle_s: float) -> float | None:
+    """Select and verify JEOL TEM DIFF, or guard other instruments by state."""
+    read_mode = getattr(microscope, "get_function_mode", None)
+    select_mode = getattr(microscope, "select_function_mode", None)
+    if callable(read_mode) and callable(select_mode):
+        mode = read_mode() or {}
+        if mode.get("imaging_mode") != "TEM":
+            raise RuntimeError(
+                "SAED cannot switch between TEM and STEM; the column reports "
+                "%s." % (mode.get("imaging_mode") or "unknown imaging mode")
+            )
 
-    The same guard ``set_camera_length_mm`` applies, and for the same reason:
-    the mode decides what the camera is looking at, and nimbus does not change
-    it. Skipped only when the instrument cannot report a mode at all, which is
-    an honest unknown rather than a licence to proceed silently.
-    """
+        if isinstance(microscope, DetectorMechanics) and has_capability(
+            microscope, "detector_mechanics"
+        ):
+            try:
+                inserted = microscope.get_detector_inserted()
+            except CapabilityUnavailableError:
+                inserted = None
+            if inserted:
+                raise RuntimeError(
+                    "the HAADF is inserted and the camera cannot see past it. "
+                    "Retract it before switching to TEM DIFF and acquiring."
+                )
+
+        name = str(mode.get("name") or "")
+        normalised = "".join(ch for ch in name.upper() if ch not in " -_")
+        settle_applied = 0.0
+        if normalised != "DIFF":
+            select_mode("DIFF", settle_s=settle_s)
+            settle_applied = settle_s
+            reached = read_mode() or {}
+            reached_name = "".join(
+                ch
+                for ch in str(reached.get("name") or "").upper()
+                if ch not in " -_"
+            )
+            if (
+                reached.get("imaging_mode") != "TEM"
+                or reached_name != "DIFF"
+            ):
+                raise RuntimeError(
+                    "the SAED workflow requested TEM DIFF, but mode read-back "
+                    "reports %s %r."
+                    % (
+                        reached.get("imaging_mode") or "unknown imaging mode",
+                        reached.get("name"),
+                    )
+                )
+        return settle_applied
+
+    _refuse_outside_diffraction(microscope)
+    return None
+
+
+def _refuse_outside_diffraction(microscope: Any) -> None:
+    """Refuse a non-JEOL instrument unless its reported mode is diffraction."""
     read = getattr(microscope, "get_instrument_state", None)
     if read is None:
         return
@@ -164,8 +231,7 @@ def _refuse_outside_diffraction(microscope: Any) -> None:
     if "DIFF" not in str(mode).upper():
         raise RuntimeError(
             f"the instrument reports function mode {mode!r}, which is not a "
-            "diffraction mode. SAED needs the column in DIFF; nimbus reads the "
-            "mode and does not change it, because a pattern acquired in an "
-            "imaging mode is an image and the archive would call it "
-            "diffraction. Switch the mode on the instrument and re-run."
+            "diffraction mode. SAED needs the column in DIFF; nimbus cannot "
+            "switch this instrument's mode, because a pattern acquired in an "
+            "imaging mode is an image and the archive would call it diffraction."
         )

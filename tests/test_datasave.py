@@ -1,7 +1,7 @@
 """Round-trip tests for the datasave save/load helpers.
 
-The loaders (``load_quantem`` / ``load_hyperspy``) are symmetric with the
-savers. Each backend is skipped if its optional dependency isn't installed.
+The loader (``load_quantem``) is symmetric with the saver. Skipped if
+quantem isn't installed.
 """
 
 from __future__ import annotations
@@ -39,20 +39,52 @@ def test_quantem_round_trip(tmp_path):
     assert np.allclose(np.asarray(acq.eds.array), eds)
 
 
-def test_hyperspy_round_trip(tmp_path):
-    pytest.importorskip("hyperspy")
-    haadf, eds = _synthetic()
-    base = tmp_path / "acq"
+# --- a failed write leaves nothing under the archive's name (H-5, 2026-11-30) -----------
 
-    ds.save_hyperspy(
-        str(base),
-        haadf_image=haadf,
-        pixel_to_m=1e-9,
-        eds_spectrum=eds,
-        dispersion_ev=10.0,
-    )
 
-    signals = ds.load_hyperspy(str(base))
-    assert set(signals) == {"haadf", "eds"}
-    assert np.allclose(np.asarray(signals["haadf"].data), haadf)
-    assert np.allclose(np.asarray(signals["eds"].data), eds)
+class _Acq:
+    """Stands in for quantem's container: writes a file, or fails partway."""
+
+    fail = False
+
+    def save(self, path, mode, store, compression_level):
+        with open(path, "wb") as f:
+            f.write(b"partial")
+            if self.fail:
+                raise OSError(28, "No space left on device")
+            f.write(b" and complete")
+
+
+def _save(monkeypatch, path, fail=False, mode="o"):
+    monkeypatch.setattr(ds, "ThemisAcquisition", type("A", (_Acq,), {"fail": fail}))
+    ds.save_quantem(str(path), metadata={}, mode=mode)
+
+
+def test_a_complete_save_lands_under_its_name_and_leaves_no_temporary(tmp_path, monkeypatch):
+    path = tmp_path / "acq.zip"
+    _save(monkeypatch, path)
+    assert path.read_bytes() == b"partial and complete"
+    assert [p.name for p in tmp_path.iterdir()] == ["acq.zip"]
+
+
+def test_a_failed_save_leaves_no_truncated_archive(tmp_path, monkeypatch):
+    path = tmp_path / "acq.zip"
+    with pytest.raises(OSError, match="No space"):
+        _save(monkeypatch, path, fail=True)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_failed_overwrite_keeps_the_previous_archive(tmp_path, monkeypatch):
+    path = tmp_path / "acq.zip"
+    _save(monkeypatch, path)
+    with pytest.raises(OSError):
+        _save(monkeypatch, path, fail=True)
+    assert path.read_bytes() == b"partial and complete"
+    assert [p.name for p in tmp_path.iterdir()] == ["acq.zip"]
+
+
+def test_mode_w_refuses_an_existing_archive(tmp_path, monkeypatch):
+    path = tmp_path / "acq.zip"
+    _save(monkeypatch, path)
+    with pytest.raises(FileExistsError):
+        _save(monkeypatch, path, mode="w")
