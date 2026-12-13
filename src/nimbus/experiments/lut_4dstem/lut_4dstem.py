@@ -76,6 +76,62 @@ class TargetingError(RuntimeError):
     """The MDP did not land where the survey says: bright and dark read alike."""
 
 
+class RegistrationError(RuntimeError):
+    """The run's survey could not be matched to the caller's reference survey."""
+
+
+def register_to_reference(reference: Any, survey: Any, min_confidence: float
+                          ) -> dict[str, Any]:
+    """How far the field moved since ``reference``, judged before it is used.
+
+    ``reference`` is an earlier MDP survey of the same field (a ``HAADFFrame``,
+    or its image): the one a region was picked on, e.g. by particle finding.
+    The shift is in survey pixels, ``(d_row, d_col)``: a feature at (r, c) in
+    the reference is at (r + d_row, c + d_col) in ``survey``. Refused when the
+    two are not comparable (shape, pixel size, rotation) or the match is not
+    confident -- a guess would put the scan beside the particle, unrecorded.
+    """
+    ref_image = np.asarray(getattr(reference, "image", reference), dtype=float)
+    image = np.asarray(survey.image, dtype=float)
+    if ref_image.shape != image.shape:
+        raise RegistrationError(
+            f"the reference survey is {ref_image.shape} and this run's is {image.shape}: "
+            "take both with the same survey_shape")
+    ref_pixel = getattr(reference, "pixel_size_m", None)
+    pixel = getattr(survey, "pixel_size_m", None)
+    if ref_pixel and pixel and not np.isclose(float(ref_pixel), float(pixel), rtol=1e-3):
+        raise RegistrationError(
+            f"the reference survey's pixel is {float(ref_pixel):.4g} m and this run's "
+            f"{float(pixel):.4g} m: the magnification or camera length changed between them")
+    ref_k = getattr(reference, "rot90_k", None)
+    k = getattr(survey, "rot90_k", None)
+    if ref_k is not None and k is not None and int(ref_k) != int(k):
+        raise RegistrationError(
+            f"the reference survey is displayed with rot90_k={ref_k} and this run's with "
+            f"{k}: they are not the same view")
+    drift = measure_drift(ref_image, image)
+    if drift.confidence < min_confidence:
+        raise RegistrationError(
+            f"cannot register this run's survey to the reference (confidence "
+            f"{drift.confidence:.2f} < {min_confidence}; {'; '.join(drift.reasons) or 'no reason given'}). "
+            "Nothing was acquired: re-survey and pick the region again.")
+    return {"shift_px": [float(drift.d_row), float(drift.d_col)],
+            "confidence": float(drift.confidence), "reasons": list(drift.reasons),
+            "min_confidence": float(min_confidence)}
+
+
+def _shift_grid(rows_px: np.ndarray, cols_px: np.ndarray, shift: list[float],
+                shape: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
+    """The grid moved with the specimen; refused if any point leaves the field."""
+    rows, cols = rows_px + shift[0], cols_px + shift[1]
+    if (rows.min() < -0.5 or cols.min() < -0.5
+            or rows.max() > shape[0] - 0.5 or cols.max() > shape[1] - 0.5):
+        raise RegistrationError(
+            f"the field moved ({shift[0]:+.1f}, {shift[1]:+.1f}) px since the reference: "
+            "part of the region is now outside the survey. Nothing was acquired.")
+    return rows, cols
+
+
 # --- grid ---------------------------------------------------------------------
 
 
@@ -548,6 +604,9 @@ class LUT4DResult:
     #: Always empty: no drift is measured on this route yet. Kept so callers
     #: written for ``Pointwise4DResult`` read it unchanged.
     drift_log: list[tuple[int, float, float, float, bool]] = field(default_factory=list)
+    #: With ``reference_survey``: the shift applied to the grid before any
+    #: pattern (``register_to_reference``); None without one.
+    registration: dict[str, Any] | None = None
 
 
 @dataclass
@@ -780,6 +839,7 @@ def run_lut_4dstem(
     min_hold_correlation: float = 0.5,
     drift_every: int | None = None,
     drift_min_confidence: float = 0.5,
+    reference_survey: Any = None,
     max_saturated_fraction: float = 1e-4,
     max_bytes: float = 4e9,
     run_id: str | None = None,
@@ -826,9 +886,22 @@ def run_lut_4dstem(
     the ordinary way out -- hold released, HAADF back, after-check, cube
     described -- and the run is marked incomplete. ``deposit_incomplete`` goes
     to ``archived_run``: whether such a run is deposited, or who is asked.
+
+    ``reference_survey`` (2026-12-13): an earlier MDP survey of the same field,
+    the one ``region_px`` was picked on (by eye, or by particle finding). The
+    run's own survey is registered to it with ``processing.drift`` and the
+    grid shifted by the measured drift before the targeting check, so the
+    scan lands on the particle even if the specimen moved since. Below
+    ``drift_min_confidence``, or with the region pushed off the field, the run
+    refuses before any pattern (``RegistrationError``). The shift, confidence
+    and the reference image are archived. This corrects drift up to the start
+    of the scan, not during it.
     """
     if region_px is not None and step_m is not None:
         raise ValueError("give region_px or step_m, not both")
+    if reference_survey is not None and resume_from is not None:
+        raise ValueError("a resume registers to the interrupted scan's own survey: "
+                         "give reference_survey or resume_from, not both")
     if not isinstance(microscope, LUTPositioner):
         raise TypeError("LUT 4D-STEM needs a microscope with an MDP lookup table "
                         "(acquire_haadf_mdp, acquire_signal_at, acquire_ed_at).")
@@ -859,6 +932,7 @@ def run_lut_4dstem(
         "hold_mdp": hold_mdp, "point_settle_s": point_settle_s, "setup_once": setup_once,
         "cache_reads": cache_reads, "camera_live": camera_live,
         "discard_frames": discard_frames,
+        "reference_survey_given": reference_survey is not None,
     }
     ed_kwargs: dict[str, Any] = {"exposure": ed_exposure, "dwell": beam_dwell,
                                  "samples": beam_samples}
@@ -885,6 +959,7 @@ def run_lut_4dstem(
                     allow_failed_targeting=allow_failed_targeting,
                     min_hold_correlation=min_hold_correlation,
                     drift_min_confidence=drift_min_confidence,
+                    reference_survey=reference_survey,
                     max_saturated_fraction=max_saturated_fraction, max_bytes=max_bytes,
                     resume_from=resume_from, allow_unregistered_resume=allow_unregistered_resume,
                     sample_id=sample_id, note=note, sample_source=sample_source,
@@ -909,6 +984,17 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
         rows_px, cols_px = grid_px(a["scan_shape"], a["region_px"], shape)
     points = scan_order(a["scan_shape"], a["order"])
     notes: list[str] = []
+    registration = None
+    if a.get("reference_survey") is not None:
+        registration = register_to_reference(a["reference_survey"], survey,
+                                             a["drift_min_confidence"])
+        rows_px, cols_px = _shift_grid(rows_px, cols_px, registration["shift_px"], shape)
+        a["registration"] = registration
+        a["parameters"]["reference_registration"] = registration
+        d_row, d_col = registration["shift_px"]
+        notes.append(f"registered to the reference survey: the field moved "
+                     f"({d_row:+.1f}, {d_col:+.1f}) px (confidence "
+                     f"{registration['confidence']:.2f}); the grid was shifted with it.")
 
     if a["resume_from"] is not None:
         cube, todo = _reopen(run_files.sink, rows_px, cols_px, points, survey,
@@ -1012,6 +1098,7 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
         carry_over=carry_over, run_id=run_files.run_id, points_taken=taken,
         resumed=a["resume_from"] is not None,
         directory=getattr(run_files, "directory", None), notes=notes, stopped=stopped,
+        registration=registration,
     )
 
 
@@ -1418,6 +1505,19 @@ def _start(microscope, run_files, run, rows_px, cols_px, points, survey, a) -> _
     # length its patterns were taken at, or it cannot be calibrated later
     # (2026-11-20: the first Au scan archived none of this).
     writer.add_metadata(pattern_geometry=json.dumps(pattern_geometry(held.frame)))
+    registration = a.get("registration")
+    if registration is not None:
+        # Also now: a resume compares the requested grid with the stored one,
+        # which carries this shift, and the reference is the decision's input.
+        writer.add_metadata(
+            registration_shift_px=list(registration["shift_px"]),
+            registration=json.dumps(registration),
+            registration_reference_survey=np.asarray(
+                getattr(a["reference_survey"], "image", a["reference_survey"]),
+                dtype=np.float32),
+            registration_note=("the run's survey registered to the reference survey the "
+                               "region was picked on; grid_rows_px / grid_cols_px already "
+                               "include registration_shift_px."))
     run.step_done()
     return cube
 
@@ -1449,6 +1549,12 @@ def _reopen(sink, rows_px, cols_px, points, survey, min_confidence, allow_unregi
         raise ResumeError("the store holds no 4D-STEM datacube to resume") from exc
     meta = writer.read_metadata
     stored_r, stored_c = meta("grid_rows_px"), meta("grid_cols_px")
+    pre_shift = meta("registration_shift_px")
+    if pre_shift is not None:
+        # Registered to a reference before the first pattern: the stored grid
+        # carries that shift, the requested one (the same region) does not.
+        rows_px = np.asarray(rows_px, dtype=float) + float(pre_shift[0])
+        cols_px = np.asarray(cols_px, dtype=float) + float(pre_shift[1])
     if (stored_r is None or np.shape(stored_r) != rows_px.shape
             or np.shape(stored_c) != cols_px.shape
             or not np.allclose(stored_r, rows_px) or not np.allclose(stored_c, cols_px)):

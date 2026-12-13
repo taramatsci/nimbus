@@ -2,6 +2,7 @@
 
 from .lut_4dstem import (
     LUT4DResult,
+    RegistrationError,
     TargetingError,
     describe_targeting,
     grid_px,
@@ -9,12 +10,14 @@ from .lut_4dstem import (
     hold_correlation,
     lut_position,
     pick_targets,
+    register_to_reference,
     run_lut_4dstem,
     targeting_check,
 )
 
 __all__ = [
     "LUT4DResult",
+    "RegistrationError",
     "TargetingError",
     "describe_targeting",
     "grid_px",
@@ -22,6 +25,7 @@ __all__ = [
     "hold_correlation",
     "lut_position",
     "pick_targets",
+    "register_to_reference",
     "run_lut_4dstem",
     "targeting_check",
 ]
