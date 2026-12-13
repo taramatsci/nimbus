@@ -7,7 +7,7 @@ abstract: >-
   is made, rather than converting vendor files afterwards.
 type: software
 license: GPL-3.0-only
-version: 2.1.0
+version: 2.2.0
 date-released: "2026-12-13"
 repository-code: "https://github.com/taramatsci/nimbus"
 
