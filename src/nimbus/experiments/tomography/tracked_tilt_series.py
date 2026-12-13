@@ -12,7 +12,7 @@ experiment splits the labour the way the SSTEM-tomography field converged on:
     **coarse feed-forward** the stage toward the taught position (best-effort;
     the stage is unreliable but this gets us close), then measure the residual by
     adjacent-frame cross-correlation and null it with **beam shift** — the
-    backlash-free fine corrector (calibrated 2x2, see :mod:`nimbus.workflows.beam_shift`).
+    backlash-free fine corrector (calibrated 2x2, see :mod:`nimbus.procedures.beam_shift`).
     A two-stage variance **autofocus** runs every tilt.
 
 Beam shift is logged per frame so reconstruction can account for it. When the
@@ -46,10 +46,10 @@ from ...microscopes.capabilities import (
 from ...microscopes.types import HAADFFrame, StagePosition
 from ...runs import Sink, run_context, with_retries
 from ...runs.storage import archived_run
-from ...workflows.autofocus import AutofocusResult, autofocus_variance
-from ...workflows.beam_shift import BeamShiftCalibration, null_residual
-from ...workflows.live_view import LiveView
-from ...workflows.stage_alignment import measure_actual_displacement
+from ...procedures.autofocus import AutofocusResult, autofocus_variance
+from ...procedures.beam_shift import BeamShiftCalibration, null_residual
+from ...procedures.live_view import LiveView
+from ...procedures.stage_alignment import measure_actual_displacement
 
 
 @dataclass(slots=True)

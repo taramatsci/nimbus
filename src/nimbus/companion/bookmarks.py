@@ -1,7 +1,7 @@
 """The ROI library: named poses the operator can drive back to.
 
 A bookmark is the answer to "put it back". The kernel already has
-:mod:`nimbus.workflows.stage_bookmark` for that in a notebook; this module is
+:mod:`nimbus.procedures.stage_bookmark` for that in a notebook; this module is
 the *browser's* half — a small persisted list the companion owns, so a saved
 region survives a kernel restart, a page reload and the companion itself being
 restarted between sessions.

@@ -28,8 +28,8 @@ from typing import Any, Callable, Protocol
 
 import numpy as np
 
-from ..microscopes.capabilities import BeamImager, STEMImager, require_capability
-from ..processing.probe_metrics import locate_spot, measure_core_in_halo, measure_disc, sharpness
+from ...microscopes.capabilities import BeamImager, STEMImager, require_capability
+from ...processing.probe_metrics import locate_spot, measure_core_in_halo, measure_disc, sharpness
 
 #: Below this, an observation is not acted on (see ``processing.probe_metrics``:
 #: pure noise reaches at most 0.03 for a spot or disc and 0.28 for sharpness).

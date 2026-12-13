@@ -67,24 +67,31 @@ def particle_box(row: float, col: float, radius_px: float, shape: tuple[int, int
 
 
 def targets_from_blobs(blobs: list[tuple[float, float, float]], shape: tuple[int, int],
-                       scan_shape: tuple[int, int], *, box_scale: float = 1.5,
+                       scan_shape: Optional[tuple[int, int]], *, box_scale: float = 1.5,
                        margin_px: int = 4) -> list[ParticleTarget]:
-    """``(row, col, sigma)`` blobs -> numbered targets with boxes."""
+    """``(row, col, sigma)`` blobs -> numbered targets with boxes.
+
+    ``scan_shape=None``: points only (a spectrum or a pattern per particle), no boxes.
+    """
     targets = []
     for i, (row, col, sigma) in enumerate(blobs):
         radius = float(sigma) * SIGMA_TO_RADIUS
-        box, note = particle_box(row, col, radius, shape, scan_shape,
-                                 box_scale=box_scale, margin_px=margin_px)
+        box, note = (None, None) if scan_shape is None else particle_box(
+            row, col, radius, shape, scan_shape, box_scale=box_scale, margin_px=margin_px)
         targets.append(ParticleTarget(index=i, row=float(row), col=float(col),
                                       sigma_px=float(sigma), radius_px=radius, box=box,
                                       note=note))
     return targets
 
 
-def find_particle_targets(image: np.ndarray, scan_shape: tuple[int, int], *,
+def find_particle_targets(image: np.ndarray, scan_shape: Optional[tuple[int, int]], *,
                           box_scale: float = 1.5, margin_px: int = 4,
                           detection: Optional[dict[str, Any]] = None) -> list[ParticleTarget]:
-    """LoG particles in ``image`` (``ParticleFinding``), each with its scan box."""
+    """LoG particles in ``image`` (``ParticleFinding``), each with its scan box.
+
+    ``scan_shape=None`` finds the particles without boxes, for a workflow that
+    takes one acquisition at each particle's centre (``row``, ``col``).
+    """
     from .particle_finding import ParticleFinding
 
     image = np.asarray(image, dtype=float)
@@ -113,7 +120,7 @@ def plot_targets(image: np.ndarray, targets: list[ParticleTarget], *,
     """The survey with each target numbered, its circle and its box.
 
     Green: chosen (every scannable one when ``chosen`` is None); orange:
-    scannable, not chosen; grey: no box.
+    scannable, not chosen; grey: neither (no box, not chosen).
     """
     import matplotlib.pyplot as plt
     from matplotlib.patches import Circle, Rectangle
@@ -123,8 +130,8 @@ def plot_targets(image: np.ndarray, targets: list[ParticleTarget], *,
     ax.imshow(np.asarray(image), cmap="gray")
     picked = set(scannable(targets) if chosen is None else chosen)
     for t in targets:
-        colour = ("tab:gray" if t.box is None
-                  else "tab:green" if t.index in picked else "tab:orange")
+        colour = ("tab:green" if t.index in picked
+                  else "tab:gray" if t.box is None else "tab:orange")
         ax.add_patch(Circle((t.col, t.row), t.radius_px, fill=False, color=colour, lw=1))
         if t.box is not None:
             top, left, h, w = t.box

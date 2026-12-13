@@ -819,7 +819,7 @@ def vendor_for(microscope: object) -> str:
 #: it is per-instrument state recorded at acquisition time, because a
 #: recalibration must be visible in the archive without bumping
 #: CONVENTIONS_VERSION. ``pixel_size_m`` converts pixels to metres in
-#: geometry.py, in workflows/stage_alignment.py and in every saved archive, so
+#: geometry.py, in procedures/stage_alignment.py and in every saved archive, so
 #: every spatial quantity inherits it; an archive meant for reuse years later
 #: cannot leave it unattributed.
 PIXEL_CALIBRATION_SOURCES: Final[frozenset[str]] = frozenset(

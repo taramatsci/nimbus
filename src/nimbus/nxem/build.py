@@ -17,6 +17,8 @@ from the schema alone:
 
 from __future__ import annotations
 
+import json
+
 from typing import Any
 
 import numpy as np
@@ -557,6 +559,13 @@ def build_nxem_tree(
         # the archive said what was missing and never why.
         unavailable_reasons=[unavailable_reason(snapshot, path) for path in nulls],
         unverified_conventions=sorted(snapshot.get("unverified_conventions", [])),
+        # What the run was asked to do -- dwell, settle, beam position, and a
+        # workflow's own decisions under ``caller`` -- as JSON text. Until
+        # 2026-12-13 the snapshot's ``parameters`` reached no field outside the
+        # 4D-STEM datacube, so a point or particle run could not be replayed
+        # from its archive. Written once per run, from the run's first snapshot.
+        run_parameters=(None if snapshot.get("parameters") is None
+                        else json.dumps(snapshot["parameters"], default=str)),
     )
     return root
 

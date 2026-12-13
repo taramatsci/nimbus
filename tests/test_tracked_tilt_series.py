@@ -20,7 +20,7 @@ from nimbus.microscopes.capabilities import (
     Tiltable,
 )
 from nimbus.microscopes.types import HAADFFrame, StagePosition
-from nimbus.workflows.beam_shift import calibrate_beam_shift
+from nimbus.procedures.beam_shift import calibrate_beam_shift
 
 SAMPLE = "fkf-test-20260808-01"
 PX = 1e-9
@@ -116,7 +116,7 @@ def test_tracked_loop_keeps_residual_and_focus_small():
 def test_tracked_loop_streams_to_live_view():
     """The optional live= display gets one update per tilt and doesn't perturb
     the loop (headless LiveView under pytest -> counts updates via a spy)."""
-    from nimbus.workflows.live_view import LiveView
+    from nimbus.procedures.live_view import LiveView
 
     class _SpyView(LiveView):
         def __init__(self):

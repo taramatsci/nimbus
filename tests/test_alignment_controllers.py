@@ -5,10 +5,10 @@ from __future__ import annotations
 import pytest
 
 from nimbus.microscopes.mock import MockMicroscope
-from nimbus.workflows import alignment_controllers as C
-from nimbus.workflows.decision_records import DecisionLog
-from nimbus.workflows.observers import CameraObserver, OperatorObserver
-from nimbus.workflows.optics_session import OpticsSession
+from nimbus.alignments.nanobeam import controllers as C
+from nimbus.alignments.decision_records import DecisionLog
+from nimbus.alignments.nanobeam.observers import CameraObserver, OperatorObserver
+from nimbus.alignments.optics_session import OpticsSession
 
 
 def _scope(mode="Alignment"):
@@ -92,7 +92,7 @@ class _SidedCamera:
 
     def observe(self, quantity):
         from nimbus.processing.probe_metrics import measure_core_in_halo
-        from nimbus.workflows.observers import Observation
+        from nimbus.alignments.nanobeam.observers import Observation
 
         olf = self.scope.get_optics_state()["lenses"]["OLf"]["value"] - 0x8017
         m = measure_core_in_halo(self.frames[(olf > 0) - (olf < 0)])

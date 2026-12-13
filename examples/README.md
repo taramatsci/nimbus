@@ -18,7 +18,9 @@ anything that fires a camera.
 
 | Notebook | What it does | Instrument |
 |---|---|---|
-| [`particle_4dstem.ipynb`](particle_4dstem.ipynb) | MDP survey → particles found → you confirm → one 4D-STEM scan per particle, each registered to the survey so drift since is corrected | JEOL F200 (MDP lookup table) |
+| [`particle_4dstem.ipynb`](particle_4dstem.ipynb) | MDP survey → particles found → you confirm → one 4D-STEM scan per particle, each registered to the survey so drift since is corrected; the alignment used (`ALIGNMENT_SESSION`, or `ALIGN = True`) is archived with every scan | JEOL F200 (MDP lookup table) |
+| [`particle_eds.ipynb`](particle_eds.ipynb) | HAADF survey → particles found → you confirm → an EDS spectrum (optionally with a diffraction pattern from the same parking) at each, one run per particle; the drift since the survey is measured and reported | JEOL F200, TFS |
+| [`nanobeam_alignment.ipynb`](nanobeam_alignment.ipynb) | The nanobeam alignment alone: `align_nanobeam` (the per-CM loop; you and, optionally, the screen camera judge each step) into a session folder, what it did, and the way back to normal STEM. Give the folder to the 4D-STEM notebook | JEOL F200 |
 
 The examples are run on the mock by the test suite (`tests/test_examples.py`),
 so one that no longer matches the package fails there first.

@@ -54,9 +54,9 @@ from typing import Any
 
 import numpy as np
 
-from .decision_records import DecisionLog, DecisionRecord, optics_digest
+from ..decision_records import DecisionLog, DecisionRecord, optics_digest
 from .observers import Observation
-from .optics_session import OpticsSession
+from ..optics_session import OpticsSession
 
 
 @dataclass

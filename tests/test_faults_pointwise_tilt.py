@@ -181,7 +181,7 @@ def _optics_scope():
 def test_a_fault_mid_alignment_puts_the_column_back(name, method):
     """A lens or deflector write, or a mode change, fails partway: every write so
     far is undone, verified by read-back, and the workflow's own error is raised."""
-    from nimbus.workflows.optics_session import OpticsSession
+    from nimbus.alignments.optics_session import OpticsSession
 
     scope = _optics_scope()
     start = scope.get_optics_state()
@@ -208,7 +208,7 @@ def test_a_fault_mid_alignment_puts_the_column_back(name, method):
 
 
 def test_a_restore_that_cannot_finish_warns_and_keeps_the_workflows_error():
-    from nimbus.workflows.optics_session import OpticsSession
+    from nimbus.alignments.optics_session import OpticsSession
 
     scope = _optics_scope()
     with pytest.warns(RuntimeWarning, match="NOT fully restored"):
@@ -223,7 +223,7 @@ def test_a_restore_that_cannot_finish_warns_and_keeps_the_workflows_error():
 
 def test_a_restore_stops_at_a_lost_link_instead_of_waiting_on_every_write():
     """Against a dead server each write would wait out the reply deadline."""
-    from nimbus.workflows.optics_session import OpticsSession
+    from nimbus.alignments.optics_session import OpticsSession
 
     scope = _optics_scope()
     with warnings.catch_warnings():

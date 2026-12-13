@@ -399,7 +399,7 @@ class OpticsControl(Protocol):
 
     Writes are primitives: a range check and a read-back, nothing else. Step
     limits, per-mode baselines and restoring the column belong to
-    ``workflows.optics_session.OpticsSession``; call these through it.
+    ``alignments.optics_session.OpticsSession``; call these through it.
     """
 
     def get_optics_state(self) -> dict[str, object]: ...

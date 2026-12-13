@@ -59,7 +59,7 @@ from ...microscopes.types import HAADFFrame, StagePosition
 from ...runs import Sink, run_context, with_retries
 from ...runs.storage import archived_run, warn_save_dir_deprecated
 from ...runs.resume import discontinuity_record, read_resume_state
-from ...workflows.stage_alignment import AlignmentResult, align_to_reference
+from ...procedures.stage_alignment import AlignmentResult, align_to_reference
 
 
 @dataclass(slots=True)

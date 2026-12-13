@@ -86,10 +86,10 @@ from typing import Any, Callable, Collection
 
 import numpy as np
 
-from . import alignment_controllers as controllers
-from .alignment_controllers import RECAP
-from .decision_records import DecisionLog, DecisionRecord, optics_digest
-from .optics_session import STEP_CAPS, OpticsSession, RestoreReport
+from . import controllers
+from .controllers import RECAP
+from ..decision_records import DecisionLog, DecisionRecord, optics_digest
+from ..optics_session import STEP_CAPS, OpticsSession, RestoreReport
 
 #: Step kinds that rock OLf, so take ``rock <counts>``.
 ROCK_KINDS = ("tilt", "aperture")
@@ -948,7 +948,7 @@ class AlignmentEngine:
         image = getattr(obs, "image", None)
         if self.frames_dir is None or image is None:
             return None
-        from .check_frames import write_check_frame
+        from ..check_frames import write_check_frame
 
         rows, cols = np.asarray(image).shape[:2]
         target = getattr(self.camera, "target", None) or ((cols - 1) / 2.0, (rows - 1) / 2.0)
@@ -1023,7 +1023,7 @@ class AlignmentEngine:
 
     def _set_aperture(self, optics: OpticsSession, spec: StepSpec) -> tuple[str, str]:
         """Move a motorised aperture to the step's hole, or hand the step to the operator."""
-        from ..microscopes.capabilities import has_capability
+        from ...microscopes.capabilities import has_capability
 
         aperture = spec.params["aperture"]
         hole = spec.params["hole"]
@@ -1060,7 +1060,7 @@ class AlignmentEngine:
         yet known (2026-12-07), so the operator step after this one still asks
         them to check it.
         """
-        from ..microscopes.capabilities import has_capability
+        from ...microscopes.capabilities import has_capability
 
         retract = getattr(self.microscope, "retract_detector", None)
         why = None
@@ -1083,7 +1083,7 @@ class AlignmentEngine:
 
     def _insert_detector(self, optics: OpticsSession, spec: StepSpec) -> tuple[str, str]:
         """3.14: the HAADF back in, by the server where it can, else the operator; read back."""
-        from ..microscopes.capabilities import has_capability
+        from ...microscopes.capabilities import has_capability
 
         insert = getattr(self.microscope, "insert_detector", None)
         why = None
@@ -1111,7 +1111,7 @@ class AlignmentEngine:
         2026-12-07: a hole put in by hand was recorded only as "done". A read
         that fails is noted and never stops the run.
         """
-        from ..microscopes.capabilities import has_capability
+        from ...microscopes.capabilities import has_capability
 
         reader = getattr(self.microscope, "get_aperture", None)
         if not callable(reader) or has_capability(self.microscope, "aperture_control") is False:

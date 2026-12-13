@@ -56,3 +56,10 @@ def test_the_phantoms_particles_are_found_on_a_reference_survey():
     assert scope.haadf_inserted                       # put in for the survey, left in
     targets = find_particle_targets(survey.image, (4, 4))
     assert len(targets) >= 6 and len(scannable(targets)) >= 6
+
+
+def test_without_a_scan_shape_the_targets_are_points():
+    targets = targets_from_blobs([(100, 100, 10), (3, 3, 2)], SHAPE, None)
+    assert [t.box for t in targets] == [None, None]
+    assert all(t.note is None for t in targets)
+    assert scannable(targets) == []          # a points workflow proposes them itself

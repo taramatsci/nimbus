@@ -215,23 +215,28 @@ the operator judges every step by eye. A completed alignment is kept; when a
 run stops, the operator chooses to restore the column or keep it as it is.
 **The per-CM loop is tested on the simulated column only**; the alignment
 used on the instrument so far is done by hand.
-The capture then parks the beam on a grid and records one
-diffraction pattern per point on the bottom camera (TVCAM_B):
+The alignment is one call, `align_nanobeam`, and has its own notebook,
+[`examples/nanobeam_alignment.ipynb`](examples/nanobeam_alignment.ipynb),
+which ends with the way back to normal STEM. It writes a session folder; the
+4D-STEM session ([`examples/particle_4dstem.ipynb`](examples/particle_4dstem.ipynb),
+`ALIGNMENT_SESSION`) names that folder so every scan records which alignment
+it used. The two blocks, alignment then scan, one diffraction pattern per
+point on the bottom camera (TVCAM_B):
 
 ```python
 from nimbus.microscopes.jeol import F200Microscope
-from nimbus.workflows.nanobeam_capture import align_and_scan
-from nimbus.workflows.observers import CameraObserver
+from nimbus.alignments.nanobeam.align import align_nanobeam
+from nimbus.experiments.lut_4dstem import run_lut_4dstem
 
 m = F200Microscope.connect()
-result = align_and_scan(
-    m, ask=input,
-    camera=CameraObserver(m),          # or None: the operator judges by eye
-    scan=dict(sample_id="fkf-au-20261111-01", scan_shape=(32, 32), step_m=5e-9,
-              ed_exposure=0.05, survey_dwell=3e-6, ed_binning=2),
-)
-# On JEOL the scan is the MDP lookup-table route, which has no drift
-# correction yet: it refuses drift_every rather than ignoring it.
+aligned = align_nanobeam(m, ask=input, olf_max=0x9800,   # your maximum OLf
+                         final_cm=0x8000, session_dir="nanobeam-session")
+assert aligned.completed, aligned.reason
+m.select_function_mode("MAG")
+scan = run_lut_4dstem(m, sample_id="fkf-au-20261111-01", scan_shape=(32, 32),
+                      step_m=5e-9, ed_exposure=0.0517, survey_dwell=3e-6, ed_binning=2,
+                      extra_parameters={"alignment": aligned.summary()})
+aligned.write_decisions(scan.directory)
 ```
 
 The scan checks the full datacube size before taking its second pattern,
@@ -322,10 +327,14 @@ that does not exist yet, and then it is tested on its own.
 The CLI covers bring-up, single frames, single scans and the diagnostics; a
 session with branching between steps is a notebook.
 
-This is being applied to code written before the rule (2026-12-13):
-`workflows/` will be renamed `procedures/`, the nanobeam alignment will move
-to an `alignments/` package, and the two recipe modules (`particle_loop`,
-`nanobeam_capture`) will become notebooks. Until then the old names work.
+Code written before the rule is being brought in line (2026-12-13): the old
+`workflows/` package is split into `procedures/` (closed-loop steps) and
+`alignments/` (the nanobeam alignment and what it needs), and `nimbus.workflows`
+still imports, with a deprecation warning. `alignments.nanobeam.capture` is now
+the block `align_nanobeam` plus `examples/nanobeam_alignment.ipynb` and
+`examples/particle_4dstem.ipynb`; `particle_loop` is
+`examples/particle_eds.ipynb`, and the module goes once that notebook has run
+on the column.
 
 **Tests need no hardware.**
 

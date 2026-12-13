@@ -43,7 +43,7 @@ Two consequences shape the codebase:
    (yours to modify)                        (vendor's, often no route off-site)
    ┌───────────────────────────┐            ┌──────────────────────────┐
    │ experiments/              │            │ servers/jeol/server.py   │
-   │ workflows/                │            │ servers/tfs/themis_...   │
+   │ procedures/ alignments/   │            │ servers/tfs/themis_...   │
    │ microscopes/<vendor>/     │──ZMQ──────▶│ servers/runlock.py       │
    │ nxem/  metadata/  runs/   │  pickle    │                          │
    │ catalog/  tools/          │            │ + vendor SDK (PyJEM,     │
@@ -106,8 +106,9 @@ there ends any MDP hold, blanks the beam and refuses exposures until cleared.
 | `microscopes/` | Client side of the instrument. `capabilities.py` (the Protocols), `types.py` (frame/spectrum dataclasses), `jeol/`, `tfs/`, `mock.py`, `faults.py` (the faults the mock can inject: EOS errors, timeouts, a stale server, a full disk), `geometry.py` (pixel ↔ beam), `transport.py`; and two simulators the mock drives, `probe_sim.py` (the probe on the screen, as the condenser optics move it) and `specimen_sim.py` (a phantom specimen: HAADF survey, diffraction pattern under any beam position, drift) |
 | `servers/` | What runs on the instrument PC. `jeol/server.py`, `tfs/themis_server.py`, `runlock.py`, `lutscan.py`, `watch.py` (the JEOL watchdog thread), `wire_schema.json`. Copied, never installed |
 | `wire/` | The client half of the wire contract: load the schema, validate, `WireContract` (§2) |
-| `experiments/` | **Building blocks** (§6, invariant 14): one acquisition each, with its own safety checks and archiving — not a user's session. `single_frame`, `point_eds`, `eds_map`, `saed`, `tem_camera` (real-space TEM camera image), `tomography`, `multi_modal_particle` (the particle loop), `pointwise_4dstem` (one survey, then a parked beam and a pattern per point), `lut_4dstem` (the same with the beam placed and held by the JEOL MDP lookup table; on JEOL `pointwise_4dstem` hands over to it; `take_mdp_survey` and `reference_survey=` register a scan to an earlier survey). `multi_modal_particle` is a pre-rule recipe, to be broken into blocks and an `examples/` notebook |
-| `workflows/` | **To be renamed `procedures/`** (decided 2026-12-13; the nanobeam alignment modules will move to `alignments/`, and `nanobeam_capture` becomes a notebook). Reusable procedures composed by experiments: autofocus, beam shift, eucentric height, grid scan, stage alignment, live view. The nanobeam alignment (§5a): `optics_session.py`, `observers.py`, `alignment_controllers.py`, `nanobeam_procedure.py`, `decision_records.py`, and `nanobeam_capture.py` (align, then scan) |
+| `experiments/` | **Building blocks** (§6, invariant 14): one acquisition each, with its own safety checks and archiving — not a user's session. `single_frame`, `point_eds`, `eds_map`, `saed`, `tem_camera` (real-space TEM camera image), `tomography`, `multi_modal_particle` (the particle loop), `pointwise_4dstem` (one survey, then a parked beam and a pattern per point), `lut_4dstem` (the same with the beam placed and held by the JEOL MDP lookup table; on JEOL `pointwise_4dstem` hands over to it; `take_mdp_survey` and `reference_survey=` register a scan to an earlier survey). `multi_modal_particle` is a pre-rule recipe: its notebook is `examples/particle_eds.ipynb`, and the module is removed once that has run on the column. `point_eds` takes `settle_s` and `extra_parameters` |
+| `procedures/` | Closed-loop steps that experiments and notebooks compose: autofocus, beam shift, eucentric height, grid scan, stage alignment, live view, EDS map scan, stage bookmark. Was `workflows/` until 2026-12-13; `nimbus.workflows` still imports, with a deprecation warning |
+| `alignments/` | Column alignments (§5a): `optics_session.py` (the only way optics are changed: caps, record, restore), `decision_records.py`, `check_frames.py`; `nanobeam/` holds the nanobeam alignment: `procedure.py` (the per-CM loop as data, `AlignmentEngine`), `controllers.py`, `observers.py`, `normal_stem.py`, and `align.py` (`align_nanobeam`: baseline + per-CM loop + decision log in one call; the block a session calls before a nanobeam acquisition). `simulated.py` (a mock column and operator for it). The alignment alone is `examples/nanobeam_alignment.ipynb`; `particle_4dstem.ipynb` names it by its session folder |
 | `nxem/` | The record. `tree.py` (backend-neutral IR), `build.py`, `zarr_store.py`, `hdf5.py`, `sink.py` (Zarr working store), `datacube.py` (a 4D-STEM cube filled pattern by pattern, with a done map), `package.py` (Zarr → `.nxs`), `preview.py` |
 | `metadata/` | `snapshot.py` (instrument state per event), `conventions.py` (sample ids, materials), `sample.py`, `operator.py`, `provenance.py`, `fields.py`, `camera_lengths.py`, `ed_calibration.py` |
 | `runs/` | Run lifecycle. `teardown.py` (`run_context`), `storage.py` (`archived_run`, `deposit_run`), `sink.py` (the `Sink` protocol), `resume.py`, `errors.py`, `logging.py`, `large_tier.py` (multipart upload of large archives to S3/MinIO), `conditions.py` (each experiment's declared pre- and postconditions), `safe_state.py` (blank the beam when a run fails), `watchdog.py` (`nimbus watchdog`: the stop file, disk and progress checks) |
@@ -267,13 +268,13 @@ column; not yet run on the microscope.**
   restore on exit that visits every function mode the run entered (CL stig,
   PLA and FLC values are per mode; BA1/BA2 are shared). `keep()` leaves a
   finished alignment on the column; an exception always restores.
-- **Observers** (`observers.py`) all answer with one `Observation` (values,
+- **Observers** (`alignments/nanobeam/observers.py`) all answer with one `Observation` (values,
   confidence, reasons): `CameraObserver` (the **screen camera** — TEM Center's
   Large Screen Camera, `--beam-camera`; probe in ALIGN, disc in MAG),
   `HaadfObserver` (sharpness, SOP 6.7 only), `OperatorObserver` (y/n). Nothing
   acts below confidence 0.5. TVCAM_B is for the final capture, never the
   alignment.
-- **Controllers** (`alignment_controllers.py`): centre (BA1 / PLA), tilt (BA2:
+- **Controllers** (`alignments/nanobeam/controllers.py`): centre (BA1 / PLA), tilt (BA2:
   the bright spot centred in its faint halo, within a tenth of the halo's width,
   on whichever of OLf 0 / ±rock shows the halo most lopsided — or, with `rock=0`, on the
   spot as the operator condensed it with OLf, which is what the per-CM loop does; a ring (the
@@ -287,11 +288,11 @@ column; not yet run on the microscope.**
   the caps (BA2 0x200 since 2026-12-07), fixed tries, then a handover. A
   correction whose frame shows no effect is looked at once more, then flagged
   to the operator as a possibly stale frame.
-- **The SOP as data** (`nanobeam_procedure.py`): `StepSpec`s run by
+- **The SOP as data** (`alignments/nanobeam/procedure.py`): `StepSpec`s run by
   `AlignmentEngine`, with handovers, `on_fail` edges and a loop guard.
   `per_cm_procedure(final_cm=0x8000)` is the procedure (SOP 3.1–3.14 once per CM,
   0x2000 steps from CM 2000; CM 0 is the regular STEM alignment); `nimbus nbd-session`
-  s12 and `align_and_scan` run it. By hand: CL3 focus on the HAADF image (MAG), the moves
+  s12 and `align_nanobeam` (`alignments/nanobeam/align.py`, run alone in `examples/nanobeam_alignment.ipynb`) run it. By hand: CL3 focus on the HAADF image (MAG), the moves
   to vacuum and back, the OLf condense, the CL stigmator. **OLf back:** nimbus undoes its
   own OLf writes; if the operator moved the knob it asks them to turn it back (or writes
   the reference under FLC on `write`, and frees the knob before the next by-hand OLf step),
@@ -304,7 +305,7 @@ column; not yet run on the microscope.**
   still checks the DF detector); a hand-set aperture is read back; a run that
   stops asks `restore` or `keep`; every judged tilt side and check frame is
   saved as PNG plus raw `.npy`.
-- **Decision records** (`decision_records.py`): one per decision — controller,
+- **Decision records** (`alignments/decision_records.py`): one per decision — controller,
   operator or engine — with the optics before and after; JSON lines.
 - **Capture**: `experiments/pointwise_4dstem` (survey → `park_beam` + pattern
   per point; size checked before the scan; saturation stops it keeping the
@@ -312,8 +313,10 @@ column; not yet run on the microscope.**
   first; **the HAADF is moved by nimbus** — in for every survey, out for the
   patterns, restored at the end — because the F200 camera cannot see past it.
   Test with `DetectorMockMicroscope`, which enforces that; the plain mock has
-  no detector mechanics and let the conflict through) and `nanobeam_capture.align_and_scan` (scan only after a completed
-  alignment and the operator's "scan"; decisions written beside the archive).
+  no detector mechanics and let the conflict through). A scan records its
+  alignment by the session folder `align_nanobeam` wrote
+  (`load_alignment_summary` into `extra_parameters`, `copy_decisions` beside
+  the archive), as `examples/particle_4dstem.ipynb` does.
 - **On the F200 the capture is `experiments/lut_4dstem`** (`nimbus lut-4dstem`,
   run on the column from 2026-11-20): one MDP survey, then each pattern with
   the beam placed by the MDP lookup table and held through the exposure, in one
@@ -453,8 +456,9 @@ session to learn.
     edited notebook transfers, a module per user does not. Add to the package
     only a *general* block a workflow lacks. A notebook passes its decisions
     into each run (`extra_parameters`) so the session can be replayed from the
-    archive. `particle_loop` and `nanobeam_capture` predate this rule; do not
-    copy them.
+    archive. `particle_loop` predates this rule (`examples/particle_eds.ipynb`
+    replaces it after a run on the column); do not copy it. Every archive keeps
+    the run's parameters, `caller` included, in `entry/nimbus/run_parameters`.
 
 ---
 
@@ -591,7 +595,7 @@ mode (a mock run once tried to deposit into the real catalogue).
 | Change what a run writes | `runs/storage.py` (`archived_run`, `_finish_run`) and `nxem/sink.py` |
 | Understand a failure mid-run | `runs/errors.py` for classification and retry, `runs/teardown.py` for what is guaranteed |
 | Diagnose an instrument link | `nimbus check-link`, then the server console. The client stack only ever says "no reply yet" — **instrument the server** |
-| Change the nanobeam alignment | `workflows/nanobeam_procedure.py` (the steps), `alignment_controllers.py` (how a step converges), `optics_session.py` (caps, restore). Test on `MockMicroscope`, whose `beam_model` reproduces the logged F200 behaviour |
+| Change the nanobeam alignment | `alignments/nanobeam/procedure.py` (the steps), `alignments/nanobeam/controllers.py` (how a step converges), `alignments/optics_session.py` (caps, restore). Test on `MockMicroscope`, whose `beam_model` reproduces the logged F200 behaviour |
 | Change the 4D-STEM capture | `experiments/lut_4dstem` (the F200 route) or `experiments/pointwise_4dstem`, and `nxem/datacube.py`; the mock's `specimen` (a `SpecimenPhantom`) gives position-dependent patterns and drift |
 | Add or change a server route | the server's `_dispatch`, the client call, **and** the route in `servers/wire_schema.json` (bump `wire_version`, record the hash in `tests/wire_schema.sha256`); `tests/test_wire_schema.py` fails on a served route that is not described |
 

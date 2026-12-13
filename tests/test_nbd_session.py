@@ -182,7 +182,7 @@ def test_the_cli_knows_the_command():
 
 def test_the_next_plan_rehearses_from_a_kept_alignment(tmp_path):
     from nimbus.tools.nbd_session import NEXT_STEPS
-    from nimbus.workflows.normal_stem import capture_baseline, save_baseline
+    from nimbus.alignments.nanobeam.normal_stem import capture_baseline, save_baseline
 
     baseline = save_baseline(capture_baseline(_scope()), tmp_path / "normal_stem_baseline.json")
     scope = _scope()

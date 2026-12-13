@@ -101,7 +101,7 @@ class SharpnessMeasurement:
     #: the squared mean. Maximise it. Only comparable between frames taken
     #: with the same dwell, size and detector settings.
     gradient_energy: float
-    #: var / mean**2, the metric ``workflows.autofocus`` already uses.
+    #: var / mean**2, the metric ``procedures.autofocus`` already uses.
     normalised_variance: float
     #: Fraction of the gradient energy that is not explained by noise.
     confidence: float
