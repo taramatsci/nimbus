@@ -1,6 +1,10 @@
 # Changelog
 
-## 2.1.0 — Unreleased
+## 2.1.0 — 2026-12-13
+
+Entries marked **mock only** have run on the simulated microscope only.
+Re-stage the JEOL server: the wire schema, the watchdog thread, the unsigned
+HAADF read and the per-call timing are server changes.
 
 ### Added
 
@@ -85,6 +89,83 @@
   sent (`StaleServerError`). `nimbus check-link` reports both revisions.
 - Simulators for the mock: `microscopes.probe_sim` (the probe as the optics move
   it) and `microscopes.specimen_sim` (a phantom specimen).
+- **Building blocks in the package, workflows in notebooks.** A session (the
+  order of steps, the loop, which targets, skip or stop on a failure) is a
+  notebook in the new `examples/` folder, copied and edited per user, never a
+  new module; README and `llm.md` (invariant 14) state the rule.
+  `tests/test_examples.py` runs every example on the mock and refuses one saved
+  with outputs, not defaulting to `MOCK = True`, or leaving catalogue deposit
+  on. The older recipe modules (`multi_modal_particle`,
+  `workflows.nanobeam_capture`) predate the rule and will be broken up.
+- **Particle-targeted 4D-STEM** (**mock only**):
+  `examples/particle_4dstem.ipynb` takes one MDP survey, finds particles, lets
+  the operator confirm them, and runs one LUT 4D-STEM scan per particle. New
+  blocks: `lut_4dstem.take_mdp_survey` (HAADF in, read back, then one MDP
+  survey); `processing.particle_targets` (particles with scan boxes sized from
+  each particle, the proposal, a table and an overlay plot).
+- **A LUT 4D-STEM run can be registered to an earlier survey**
+  (`run_lut_4dstem(reference_survey=...)`, **mock only**). The run's own survey
+  is matched to the one its region was picked on, the grid shifted by the
+  measured drift, and the run refused before any pattern
+  (`RegistrationError`) below `drift_min_confidence`, when the two surveys are
+  not comparable, or when the region would leave the field. The shift, its
+  confidence and the reference image are archived; a resumed scan keeps the
+  shift. Drift *during* a scan is still not corrected (`drift_every` refused).
+  `extra_parameters=` archives what the caller decided under
+  `run_parameters.caller`.
+- **`--max-gb`** sets a 4D-STEM scan's size limit (default 4 GB; was fixed).
+  The free space on the archive disk is checked against the cube's size after
+  the first pattern, and a scan the disk cannot hold stops there, keeping that
+  pattern.
+- **The nanobeam alignment runs the operator's per-CM loop**
+  (`per_cm_procedure`, revised by the operator 2026-12-11; **mock only**, the
+  alignment on the column is still done by hand). CM is raised in 0x2000 steps
+  from the regular STEM alignment at CM 0 to a final CM (default 0x8000); at
+  each CM, CL3 focus on the HAADF image in MAG, then in ALIGN (the beam in
+  reciprocal space at a very high camera length, in vacuum) OLf condense, BA2
+  and BA1 on the condensed spot, the aperture check and PLA. nimbus steps CM,
+  switches modes, moves the condenser aperture and the HAADF and returns OLf;
+  the camera may judge BA2, BA1, the aperture check and PLA. This replaces the
+  ALIGN-only CM ramp with CL3 focus in a hole, which was wrong.
+- **The alignment's tilt is judged the way the operator judges it**: the
+  saturated spot centred in the faint halo, within a tenth of the halo's
+  width, on the side where the halo is largest; a defocused disc's rim is not
+  taken for a spot. The operator sets the move limits (BA2 default 0x200) and
+  checks each correction on a saved frame (PNG and raw `.npy`); a correction
+  with no visible effect is flagged as a possibly stale frame. A hand-set
+  aperture is read back, the HAADF and condenser aperture are taken out by
+  nimbus, a failed camera frame hands that step to the operator instead of
+  restoring the column, and a stopped run asks whether to restore or keep the
+  column. The JEOL server retries a refused screen-camera frame once.
+- **A watchdog** (`nimbus watchdog`, `runs.watchdog`): in its own process,
+  it writes a stop file when the archive disk drops under 5 GB free or stops
+  being writable, or a scan stops progressing. A long experiment honours it
+  like a Ctrl-C between steps; the run is marked incomplete with the reason
+  archived. The JEOL server answers a watchdog on a second thread
+  (`--watch-port`, never calling PyJEM); a server stop ends the MDP hold,
+  blanks the beam and refuses exposures until cleared.
+- **A versioned wire schema** (`servers/wire_schema.json`) describes every
+  JEOL route. Both servers report its version and hash in `identify()`; the
+  JEOL client checks every request and reply against it, refuses a server a
+  major version apart and names the field on a mismatch
+  (`NIMBUS_WIRE_CHECK=warn` reports without refusing).
+- **Experiments declare their conditions** (`runs.conditions`): a
+  reversibility class, the state required before (STEM, TEM, screen up) and
+  after. An experiment whose preconditions do not hold is refused.
+- **A failed run leaves the beam blanked** (`runs.safe_state`), each cleanup
+  reply bounded so a dead server cannot hang it. Every JEOL reply is bounded
+  (600 s plus the durations asked for; `NIMBUS_REPLY_TIMEOUT_S`), and saved
+  archives are written to a temporary name and renamed, never left half-written.
+- **Fault injection on the mock** (`MockMicroscope.inject`,
+  `microscopes.faults`): EOS errors, PyJEM timeouts, a stale server, a
+  disconnect, a full or read-only disk, raised in the real client's own form.
+  The LUT scan, the EDS map and the particle loop are tested to end safe and
+  report the real fault; a failed EDS map keeps the spectra it took.
+- **Camera stalls and stale frames are recorded per LUT 4D point**: the
+  server's camera time, a stall flag (the ~30 s `snapshot` stalls of
+  2026-11-30) and whether a pattern is byte-identical to the previous one.
+  `nimbus check-points` judges stalled points against their neighbours
+  (beyond 5 robust sigma) and says what each one holds.
 
 ### Changed
 
@@ -113,9 +194,11 @@
   everything was uploaded). Such an archive goes to the large tier when one is
   configured, and is otherwise referenced by local path, size and SHA-256 with
   a warning. The record and the preview are deposited either way.
-- **OLf may be rocked** through FLC, within `OLF_ROCK_WINDOW` (0x300) of its value
-  at the start of an `OpticsSession`, for the tilt check; it is never used to
-  focus, and the direct `SetOLf`/`SetOLc` stay excluded.
+- **OLf is changed through FLC up to the operator's maximum.** The operator
+  gives the maximum OLf value at the start of each alignment run and nimbus
+  writes nothing above it (2026-12-12). This replaces the fixed
+  `OLF_ROCK_WINDOW` (0x300) and `MAX_OLF_ROCK`, which were removed. The direct
+  `SetOLf`/`SetOLc` stay excluded.
 - **The nanobeam procedure follows the operator's SOP corrections.** Probe size
   1 and the condenser aperture out come first, before the centring and tilt.
   The CM ramp always ends at the chosen target CM, including one that is not
@@ -199,6 +282,21 @@
   taken after the size check, disc measurement, metadata read and datacube
   creation, which put ~0.4 s into `seconds_per_point[0]`. It is now taken at
   the call, like every other point. Earlier archives keep the inflated value.
+- **The LUT targeting check fits a ladder of survey levels** (measured = gain
+  × survey + offset, passing on a positive slope with r ≥ 0.9), so a HAADF
+  pedestal no longer fails a well-targeted scan; on 2026-11-26 a 12 000–20 000
+  offset made bright/dark ≤ 1.03 on a field with clear contrast. The old ratio
+  is archived beside the fit (`--targeting-test ratio` restores it). A failed
+  check prints every rung and saves the readings and survey beside the run.
+- **The 4D-STEM hold check follows the beam.** The bright-field circle follows
+  each pattern's brightest disc (the direct beam moved ~33 px across a 20×20
+  scan, 2026-12-10), and the check passes when either the dark field follows
+  the survey or the bright field mirrors it. The circle centres and r(BF) are
+  archived.
+- **The camera's own exposure is archived** (`exposure_s`, with the request as
+  `exposure_requested_s`) and used for peak counts per second: TVCAM_B exposed
+  51.7 ms for a 0.01 s request. The difference is warned. A failed run says
+  why.
 - `SAFETY.md` documents the condenser setters; `EXCLUDED_CALLS` now also
   covers `Def3.SetScan1/2`, `Def3.SetStemIS`, `Lens3.SetOLc/SetOLf` and the
   bulk calls `SetFLCSwAllLens`, `SetStdFocus` and `SetNtrl`.
@@ -213,6 +311,17 @@
   can record its own `name=` argument.
 - The mock `acquire_tem_image` accepts `image_size=None` / `binning=None`, as
   the JEOL client does.
+- **The JEOL server reads HAADF and MDP samples as unsigned**, so a pixel past
+  32767 no longer wraps negative. Server change: re-stage.
+
+### Known limitations
+
+- `workflows.nanobeam_capture.align_and_scan` captures with
+  `pointwise_4dstem`, which places the beam with `park_beam`; the F200 refuses
+  that with the HAADF out. On the F200 use `lut-4dstem` (or the
+  `particle_4dstem` example) after aligning.
+- The per-CM alignment loop, the survey registration and the particle example
+  have run on the simulated microscope only.
 
 ## 2.0.0 — 2026-10-27
 
