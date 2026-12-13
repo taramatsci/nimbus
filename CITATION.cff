@@ -18,9 +18,7 @@ repository-code: "https://github.com/taramatsci/nimbus"
 # CFF 1.2.0 has no `contributors` key, so the project's wider collaborators
 # are recorded in .zenodo.json instead, under `contributors`.
 #
-# TO FILL AT RELEASE:
-#   - Cedric Lim's ORCID and affiliation (absent rather than guessed)
-#   - date-released, when the tag is cut
+
 authors:
   - given-names: Tara
     family-names: Mishra
@@ -29,6 +27,7 @@ authors:
     orcid: "https://orcid.org/0000-0002-3000-2555"
   - given-names: Cedric
     family-names: Lim
+    affiliation: "Stanford University"
 
 keywords:
   - electron microscopy

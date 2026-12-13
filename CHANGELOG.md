@@ -323,6 +323,21 @@ HAADF read and the per-call timing are server changes.
 - The per-CM alignment loop, the survey registration and the particle example
   have run on the simulated microscope only.
 
+## 2.0.1 — not released on its own; included in 2.1.0
+
+### Fixed
+
+- **A refused run is not a run.** A run refused because another client holds
+  the run lock (`InstrumentBusyError`), before any step was written, is no
+  longer packaged, previewed, deposited or described. Its working store stays,
+  marked incomplete; the refusal is reported to whoever asked. A lock lost
+  after steps were written is still archived as an interrupted run.
+- **The test suite no longer deposits into a real catalogue.** Tests clear
+  `NIMBUS_CATALOG_*`, so a shell configured for a live instance cannot receive
+  a record per test.
+- A failed deposit's warning no longer says the run "completed": it also fires
+  for interrupted runs.
+
 ## 2.0.0 — 2026-10-27
 
 The package was renamed from `fourdstem_eds` to `nimbus`, and the thing it
