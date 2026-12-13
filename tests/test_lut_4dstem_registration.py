@@ -146,3 +146,12 @@ def test_a_registered_scan_resumes_on_its_shifted_grid(tmp_path):
     result = _run(scope, tmp_path, resume_from=store)
     assert result.resumed and result.done.all()
     assert result.hold_correlation > 0.6
+
+
+def test_what_the_caller_decided_is_archived_with_the_run(tmp_path):
+    scope = _scope()
+    _run(scope, tmp_path, reference_survey=_reference(scope),
+         extra_parameters={"particle": {"index": 3, "box": (60, 60, 80, 80)}})
+    _, acq = _acquisition(tmp_path)
+    params = json.loads(acq.attrs["_field_run_parameters"])
+    assert params["caller"]["particle"] == {"index": 3, "box": [60, 60, 80, 80]}

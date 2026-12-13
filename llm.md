@@ -106,8 +106,8 @@ there ends any MDP hold, blanks the beam and refuses exposures until cleared.
 | `microscopes/` | Client side of the instrument. `capabilities.py` (the Protocols), `types.py` (frame/spectrum dataclasses), `jeol/`, `tfs/`, `mock.py`, `faults.py` (the faults the mock can inject: EOS errors, timeouts, a stale server, a full disk), `geometry.py` (pixel ↔ beam), `transport.py`; and two simulators the mock drives, `probe_sim.py` (the probe on the screen, as the condenser optics move it) and `specimen_sim.py` (a phantom specimen: HAADF survey, diffraction pattern under any beam position, drift) |
 | `servers/` | What runs on the instrument PC. `jeol/server.py`, `tfs/themis_server.py`, `runlock.py`, `lutscan.py`, `watch.py` (the JEOL watchdog thread), `wire_schema.json`. Copied, never installed |
 | `wire/` | The client half of the wire contract: load the schema, validate, `WireContract` (§2) |
-| `experiments/` | One acquisition pattern each: `single_frame`, `point_eds`, `eds_map`, `saed`, `tem_camera` (real-space TEM camera image), `tomography`, `multi_modal_particle` (the particle loop), `pointwise_4dstem` (one survey, then a parked beam and a pattern per point), `lut_4dstem` (the same with the beam placed and held by the JEOL MDP lookup table; on JEOL `pointwise_4dstem` hands over to it) |
-| `workflows/` | Reusable procedures composed by experiments: autofocus, beam shift, eucentric height, grid scan, stage alignment, live view. The nanobeam alignment (§5a): `optics_session.py`, `observers.py`, `alignment_controllers.py`, `nanobeam_procedure.py`, `decision_records.py`, and `nanobeam_capture.py` (align, then scan) |
+| `experiments/` | **Building blocks** (§6, invariant 14): one acquisition each, with its own safety checks and archiving — not a user's session. `single_frame`, `point_eds`, `eds_map`, `saed`, `tem_camera` (real-space TEM camera image), `tomography`, `multi_modal_particle` (the particle loop), `pointwise_4dstem` (one survey, then a parked beam and a pattern per point), `lut_4dstem` (the same with the beam placed and held by the JEOL MDP lookup table; on JEOL `pointwise_4dstem` hands over to it; `take_mdp_survey` and `reference_survey=` register a scan to an earlier survey). `multi_modal_particle` is a pre-rule recipe, to be broken into blocks and an `examples/` notebook |
+| `workflows/` | **To be renamed `procedures/`** (decided 2026-12-13; the nanobeam alignment modules will move to `alignments/`, and `nanobeam_capture` becomes a notebook). Reusable procedures composed by experiments: autofocus, beam shift, eucentric height, grid scan, stage alignment, live view. The nanobeam alignment (§5a): `optics_session.py`, `observers.py`, `alignment_controllers.py`, `nanobeam_procedure.py`, `decision_records.py`, and `nanobeam_capture.py` (align, then scan) |
 | `nxem/` | The record. `tree.py` (backend-neutral IR), `build.py`, `zarr_store.py`, `hdf5.py`, `sink.py` (Zarr working store), `datacube.py` (a 4D-STEM cube filled pattern by pattern, with a done map), `package.py` (Zarr → `.nxs`), `preview.py` |
 | `metadata/` | `snapshot.py` (instrument state per event), `conventions.py` (sample ids, materials), `sample.py`, `operator.py`, `provenance.py`, `fields.py`, `camera_lengths.py`, `ed_calibration.py` |
 | `runs/` | Run lifecycle. `teardown.py` (`run_context`), `storage.py` (`archived_run`, `deposit_run`), `sink.py` (the `Sink` protocol), `resume.py`, `errors.py`, `logging.py`, `large_tier.py` (multipart upload of large archives to S3/MinIO), `conditions.py` (each experiment's declared pre- and postconditions), `safe_state.py` (blank the beam when a run fails), `watchdog.py` (`nimbus watchdog`: the stop file, disk and progress checks) |
@@ -115,7 +115,8 @@ there ends any MDP hold, blanks the beam and refuses exposures until cleared.
 | `catalog/` | ELN/repository deposition. `record.py`, `backends/base.py` (protocol), `backends/kadi.py`, `backends/memory.py`, `config.py` |
 | `tools/` | The `nimbus` CLI. One subcommand per module; see §8 |
 | `companion/` | Optional browser live view over ZMQ for remote operation |
-| `processing/` | Image analysis used to *decide where to point the beam* — particle finding, tilt stacks, `probe_metrics.py` (probe, disc, sharpness, convergence angle; numpy only, each with a confidence) and `drift.py` (survey-to-survey shift, judged by overlap correlation). Never used to acquire |
+| `processing/` | Image analysis used to *decide where to point the beam* — particle finding, tilt stacks, `probe_metrics.py` (probe, disc, sharpness, convergence angle; numpy only, each with a confidence), `drift.py` (survey-to-survey shift, judged by overlap correlation) and `particle_targets.py` (found particles with scan boxes, and their overlay plot). Never used to acquire |
+| `examples/` (repo root, not in the wheel) | **Workflows**: notebooks that put the building blocks in order for a whole session — the loop and the choices visible in cells. Each defaults to `MOCK = True`; `tests/test_examples.py` runs every one on the mock |
 
 ---
 
@@ -323,7 +324,12 @@ column; not yet run on the microscope.**
   virtual dark field correlated with the survey. Per point it archives the
   timings, camera stalls, byte-identical (stale) frames and peak counts per
   second; `nimbus check-points` judges the stalled points against their
-  neighbours. No drift correction yet: `drift_every` is refused.
+  neighbours. No drift correction *during* a scan: `drift_every` is refused.
+  Before it, `reference_survey=` registers the run's own survey to an earlier
+  one (the one a region was picked on), shifts the grid by the measured drift
+  and refuses below `drift_min_confidence`; the shift and the reference image
+  are archived. `extra_parameters=` archives what the caller decided (e.g. a
+  particle and its box) under `run_parameters.caller`.
 
 ### `Sink` — `runs/sink.py`
 
@@ -437,6 +443,18 @@ session to learn.
     ordinary way; the run is marked incomplete and the reason written to
     `entry/nimbus_events`. Never retake or "fix" a point silently: the
     ~30 s camera stalls are flagged per point, not repeated.
+14. **Building blocks in the package, workflows in notebooks** (user,
+    2026-12-13). An experiment, procedure or processing function is a
+    building block: one acquisition, closed-loop step or analysis, with its
+    own safety checks and archiving, tested on its own. A **workflow** — the
+    order of blocks for a session, its loop, and the choices (which targets,
+    skip or stop when one fails, when to ask the operator) — is a notebook in
+    `examples/`, never a new module. Every user's needs differ slightly; an
+    edited notebook transfers, a module per user does not. Add to the package
+    only a *general* block a workflow lacks. A notebook passes its decisions
+    into each run (`extra_parameters`) so the session can be replayed from the
+    archive. `particle_loop` and `nanobeam_capture` predate this rule; do not
+    copy them.
 
 ---
 
@@ -514,11 +532,10 @@ module in `tools/` imported lazily.
 `companion`.
 
 **The command line is not the main interface and should not become one.** A
-tilt series with drift correction, or a particle loop that finds targets and
-points the beam, has parameters, branching and analysis between steps — none of
-which a flag expresses well. Those are Python scripts importing from
-`nimbus.experiments`. The CLI covers bring-up, single frames, and the
-diagnostics.
+session that finds targets and points the beam has parameters, branching and
+analysis between steps — none of which a flag expresses well. Those are
+notebooks in `examples/` (invariant 14). The CLI covers bring-up, single
+frames, single scans, and the diagnostics.
 
 ---
 
@@ -555,12 +572,18 @@ data kept, the real fault reported rather than a cleanup error. When a stub cann
 the client declines to record it rather than archiving the stub's canned
 answer.
 
+**Examples are tested like code.** `tests/test_examples.py` runs every notebook
+in `examples/` top to bottom on the mock, and fails one saved with outputs, one
+not defaulting to `MOCK = True`, or one leaving catalogue deposit on in mock
+mode (a mock run once tried to deposit into the real catalogue).
+
 ---
 
 ## 10. Where to start, by task
 
 | Task | Start here |
 |---|---|
+| Build a session for a user | Copy the nearest notebook in `examples/` and edit it; add to the package only a general block it lacks (invariant 14). Never a new `experiments/` module per workflow |
 | Add a modality | `microscopes/capabilities.py` for the Protocol, then a client method per vendor, then the server route, then an experiment |
 | Support another instrument | A client subclass in `microscopes/<vendor>/` and a server module. Nothing above them changes |
 | Add a metadata field | `nxem/tree.py` / `build.py`, and `metadata/snapshot.py` if it comes from the instrument. Never in a writer |

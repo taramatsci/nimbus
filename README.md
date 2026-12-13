@@ -256,6 +256,14 @@ survey (offset- and gain-free), and the scan refuses if the beam does not land
 where the survey says. Ctrl-C stops after the pattern in hand and keeps the
 data.
 
+To scan particles found in a survey, one 4D-STEM run per particle, use the
+notebook [`examples/particle_4dstem.ipynb`](examples/particle_4dstem.ipynb).
+The program proposes particles and the operator confirms them. Each run is
+registered to the survey the particles were found on
+(`run_lut_4dstem(reference_survey=...)`), so drift between the survey and
+that scan is corrected. Drift *during* a scan is still not corrected. Tested
+on the simulated microscope only.
+
 ### Long runs: the watchdog
 
 ```bash
@@ -298,10 +306,26 @@ nimbus materials add <token> --elements Si Ge
 The elements become `sample/atom_types`, which NXem requires — a material
 registered without them produces archives that fail validation.
 
-**Experiments are Python, not CLI.** A tilt series with drift correction, or a
-particle loop that finds its own targets, has parameters and branching that a
-flag cannot express. The CLI covers bring-up, single frames and the
-diagnostics; anything real imports from `nimbus.experiments`.
+**Building blocks in the package, workflows in notebooks.** The package holds
+building blocks: an *experiment* is one acquisition (a frame, a point
+spectrum, an EDS map, a 4D-STEM scan) with its own safety checks and
+archiving; a *procedure* is one closed-loop step (autofocus, eucentric
+height, stage alignment); `processing/` decides where to point the beam
+(particle finding, drift). A **workflow**, a whole session that puts those
+blocks in order with its loops and choices, is a notebook in
+[`examples/`](examples/), not a new module. Every user's needs differ
+slightly; a copied and edited notebook carries over to the next user, and a
+module per user would not. Copy a notebook out of `examples/` before
+editing it. A new module is added only when a workflow needs a general block
+that does not exist yet, and then it is tested on its own.
+
+The CLI covers bring-up, single frames, single scans and the diagnostics; a
+session with branching between steps is a notebook.
+
+This is being applied to code written before the rule (2026-12-13):
+`workflows/` will be renamed `procedures/`, the nanobeam alignment will move
+to an `alignments/` package, and the two recipe modules (`particle_loop`,
+`nanobeam_capture`) will become notebooks. Until then the old names work.
 
 **Tests need no hardware.**
 
@@ -323,6 +347,7 @@ configured they reach the real one.
 
 | | |
 |---|---|
+| [`examples/`](examples/) | **Notebooks for whole sessions** — copy one, run it on the mock (`MOCK = True`), then at the microscope |
 | [`llm.md`](llm.md) | **The package map** — one row per subpackage, so start here for where something lives. Also the architecture, the data path, the four abstractions, and the invariants that must not be "simplified". Written for an agent reading the repo cold, and equally useful to a person |
 | [`DEPLOYMENT.md`](DEPLOYMENT.md) | Site configuration, the two-machine install, server staging, on-scope discovery |
 | [`SAFETY.md`](SAFETY.md) | What needs a scientist present, and what is deliberately not exposed |

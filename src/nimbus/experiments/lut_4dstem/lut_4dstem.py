@@ -76,6 +76,19 @@ class TargetingError(RuntimeError):
     """The MDP did not land where the survey says: bright and dark read alike."""
 
 
+def take_mdp_survey(microscope: Any, *, dwell: float, shape: tuple[int, int] = (256, 256),
+                    settle_s: float = HAADF_SETTLE_S) -> HAADFFrame:
+    """The HAADF put in (checked by read-back), then one MDP survey.
+
+    The survey a region is picked on and later passed to ``run_lut_4dstem``
+    as ``reference_survey``. The HAADF is left in: each run takes its own
+    survey and moves it out for the patterns itself. The same survey the run
+    takes (``acquire_haadf_mdp``), so its pixels are LUT positions.
+    """
+    _HaadfPath(microscope, enabled=True, settle_s=settle_s).put(True, "a reference survey")
+    return microscope.acquire_haadf_mdp(dwell=dwell, shape=tuple(shape))
+
+
 class RegistrationError(RuntimeError):
     """The run's survey could not be matched to the caller's reference survey."""
 
@@ -840,6 +853,7 @@ def run_lut_4dstem(
     drift_every: int | None = None,
     drift_min_confidence: float = 0.5,
     reference_survey: Any = None,
+    extra_parameters: dict[str, Any] | None = None,
     max_saturated_fraction: float = 1e-4,
     max_bytes: float = 4e9,
     run_id: str | None = None,
@@ -896,6 +910,10 @@ def run_lut_4dstem(
     refuses before any pattern (``RegistrationError``). The shift, confidence
     and the reference image are archived. This corrects drift up to the start
     of the scan, not during it.
+
+    ``extra_parameters``: what the caller decided before the run (a particle's
+    position and box, the detection settings), archived with the run's own
+    parameters under ``caller``. JSON-serialisable values only.
     """
     if region_px is not None and step_m is not None:
         raise ValueError("give region_px or step_m, not both")
@@ -934,6 +952,8 @@ def run_lut_4dstem(
         "discard_frames": discard_frames,
         "reference_survey_given": reference_survey is not None,
     }
+    if extra_parameters:
+        parameters["caller"] = json.loads(json.dumps(extra_parameters))
     ed_kwargs: dict[str, Any] = {"exposure": ed_exposure, "dwell": beam_dwell,
                                  "samples": beam_samples}
     if ed_image_size is not None:

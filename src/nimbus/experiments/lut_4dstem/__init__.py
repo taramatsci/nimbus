@@ -12,6 +12,7 @@ from .lut_4dstem import (
     pick_targets,
     register_to_reference,
     run_lut_4dstem,
+    take_mdp_survey,
     targeting_check,
 )
 
@@ -27,5 +28,6 @@ __all__ = [
     "pick_targets",
     "register_to_reference",
     "run_lut_4dstem",
+    "take_mdp_survey",
     "targeting_check",
 ]
