@@ -220,8 +220,8 @@ diffraction pattern per point on the bottom camera (TVCAM_B):
 
 ```python
 from nimbus.microscopes.jeol import F200Microscope
-from nimbus.workflows.nanobeam_capture import align_and_scan
-from nimbus.workflows.observers import CameraObserver
+from nimbus.alignments.nanobeam.capture import align_and_scan
+from nimbus.alignments.nanobeam.observers import CameraObserver
 
 m = F200Microscope.connect()
 result = align_and_scan(
@@ -322,10 +322,11 @@ that does not exist yet, and then it is tested on its own.
 The CLI covers bring-up, single frames, single scans and the diagnostics; a
 session with branching between steps is a notebook.
 
-This is being applied to code written before the rule (2026-12-13):
-`workflows/` will be renamed `procedures/`, the nanobeam alignment will move
-to an `alignments/` package, and the two recipe modules (`particle_loop`,
-`nanobeam_capture`) will become notebooks. Until then the old names work.
+Code written before the rule is being brought in line (2026-12-13): the old
+`workflows/` package is split into `procedures/` (closed-loop steps) and
+`alignments/` (the nanobeam alignment and what it needs), and `nimbus.workflows`
+still imports, with a deprecation warning. The two recipe modules
+(`particle_loop`, `alignments.nanobeam.capture`) will become notebooks.
 
 **Tests need no hardware.**
 

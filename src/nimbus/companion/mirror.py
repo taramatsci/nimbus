@@ -1,6 +1,6 @@
 """Blocking acquire-and-publish loop: the companion's answer to ``live_view``.
 
-Same shape as :func:`nimbus.workflows.live_view.live_view` — one thread, one
+Same shape as :func:`nimbus.procedures.live_view.live_view` — one thread, one
 frame at a time, stop with the kernel interrupt button — but the pixels go to
 the browser instead of an inline figure. Use it when you want a full-screen
 live view on a second monitor while the notebook stays free for commands (well,

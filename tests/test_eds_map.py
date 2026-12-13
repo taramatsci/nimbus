@@ -21,7 +21,7 @@ from nimbus.microscopes.mock import MockMicroscope
 from nimbus.microscopes.tfs.base import TFSMicroscopeBase
 from nimbus.microscopes.transport import InProcessTransport
 from nimbus.microscopes.types import EDSMap
-from nimbus.workflows import eds_map_scan
+from nimbus.procedures import eds_map_scan
 
 
 # --- Mechanism A: software-rastered loop ---------------------------------

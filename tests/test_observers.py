@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from nimbus.microscopes.mock import MockMicroscope
-from nimbus.workflows.observers import (
+from nimbus.alignments.nanobeam.observers import (
     ACT_THRESHOLD,
     CameraObserver,
     HaadfObserver,
@@ -176,7 +176,7 @@ def test_every_alignment_frame_comes_from_the_screen_camera():
 def test_a_frame_the_server_had_to_retry_says_so_on_the_observation():
     """F200 2026-12-04: the server retries a refused screen-camera frame once."""
     from nimbus.microscopes.mock import MockMicroscope
-    from nimbus.workflows.observers import CameraObserver
+    from nimbus.alignments.nanobeam.observers import CameraObserver
 
     scope = MockMicroscope()
     scope.select_function_mode("Alignment")

@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .optics_session import (
+from ..optics_session import (
     PER_MODE_DEFLECTORS,
     SHARED_DEFLECTORS,
     WRITABLE_LENSES,

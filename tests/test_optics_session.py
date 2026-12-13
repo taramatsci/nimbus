@@ -14,7 +14,7 @@ import pytest
 
 from nimbus.microscopes.capabilities import OpticsControl
 from nimbus.microscopes.mock import MockMicroscope
-from nimbus.workflows.optics_session import (
+from nimbus.alignments.optics_session import (
     DEFAULT_OLF_ROCK,
     STEP_CAPS,
     OpticsSession,
@@ -247,7 +247,7 @@ def test_olf_is_put_back_even_when_the_observation_fails():
 
 def test_the_tilt_check_sees_a_tilt_error_through_the_session():
     """SOP 6.2 end to end on the simulator: rock OLf, watch the probe move."""
-    from nimbus.workflows.observers import CameraObserver
+    from nimbus.alignments.nanobeam.observers import CameraObserver
 
     def rock_shift(scope):
         camera = CameraObserver(scope)

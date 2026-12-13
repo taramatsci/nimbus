@@ -2,7 +2,7 @@
 
 Sibling to ``microscopes/tfs/base.py`` and deliberately the same shape — a
 transport-based client whose subclasses override class constants only. Nothing
-above this package learns that JEOL exists; the workflows and experiments keep
+above this package learns that JEOL exists; procedures and experiments keep
 binding to the protocols in ``capabilities.py``.
 
 **Units are converted here and nowhere else.** JEOL reports stage position in
@@ -1437,7 +1437,7 @@ class JEOLMicroscopeBase:
     #
     # Primitives for the quasi-parallel alignment. The server range-checks and
     # proves each write by read-back; step limits and restoring the column are
-    # ``workflows.optics_session.OpticsSession``'s job, so workflows go through
+    # ``alignments.optics_session.OpticsSession``'s job, so alignments go through
     # that rather than calling these directly.
 
     def get_beam_camera_settings(self) -> dict:

@@ -86,7 +86,7 @@ NUMERIC_PARAMS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 
 # The pose ``restore_bookmark`` carries once the companion has resolved the id.
 # Bare axis names, in the microscope's own units (metres and radians) — the
-# same shape :class:`nimbus.workflows.stage_bookmark.StageBookmark` takes, and
+# same shape :class:`nimbus.procedures.stage_bookmark.StageBookmark` takes, and
 # the shape the browser's audit formatting already knows.
 RESTORE_POSE_PARAMS = ("x", "y", "z", "alpha", "beta")
 

@@ -1,4 +1,4 @@
-"""Tests for the workflows layer: grid_scan, stage_alignment."""
+"""Tests for the procedures layer: grid_scan, stage_alignment."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ import pytest
 
 from nimbus.microscopes.mock import MockMicroscope
 from nimbus.microscopes.types import HAADFFrame
-from nimbus.workflows.grid_scan import GridScanResult, haadf_grid_scan
-from nimbus.workflows.stage_alignment import (
+from nimbus.procedures.grid_scan import GridScanResult, haadf_grid_scan
+from nimbus.procedures.stage_alignment import (
     align_to_reference,
     measure_actual_displacement,
 )

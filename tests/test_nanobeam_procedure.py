@@ -9,13 +9,13 @@ import pytest
 
 from nimbus.microscopes.mock import MockMicroscope
 from nimbus.processing.probe_metrics import locate_spot
-from nimbus.workflows.decision_records import DecisionLog
-from nimbus.workflows.nanobeam_procedure import (
+from nimbus.alignments.decision_records import DecisionLog
+from nimbus.alignments.nanobeam.procedure import (
     AlignmentEngine,
     StepSpec,
     nanobeam_procedure,
 )
-from nimbus.workflows.observers import CameraObserver
+from nimbus.alignments.nanobeam.observers import CameraObserver
 
 
 def _misaligned():
@@ -791,7 +791,7 @@ def _tilt_free():
 
 
 def test_the_engine_rocks_olf_by_the_rock_it_is_given():
-    from nimbus.workflows.optics_session import DEFAULT_OLF_ROCK
+    from nimbus.alignments.optics_session import DEFAULT_OLF_ROCK
 
     scope = _misaligned()
     offsets = _olf_offsets(scope)
@@ -806,7 +806,7 @@ def test_the_engine_rocks_olf_by_the_rock_it_is_given():
 
 def test_the_operators_maximum_olf_bounds_the_rock_not_a_fixed_ceiling():
     """2026-12-11: no fixed OLf limit; the operator gives the maximum OLf value."""
-    from nimbus.workflows.optics_session import OpticsSession, OpticsStepError
+    from nimbus.alignments.optics_session import OpticsSession, OpticsStepError
 
     scope = _misaligned()
     reference = scope.get_optics_state()["lenses"]["OLf"]["value"]
@@ -988,7 +988,7 @@ def test_a_haadf_nimbus_cannot_retract_goes_to_the_operator():
 # --- the per-CM loop (operator procedure, 2026-12-11) --------------------------------------
 
 from nimbus.microscopes.mock import DetectorMockMicroscope  # noqa: E402
-from nimbus.workflows.nanobeam_procedure import per_cm_procedure  # noqa: E402
+from nimbus.alignments.nanobeam.procedure import per_cm_procedure  # noqa: E402
 
 
 def test_the_per_cm_loop_runs_at_cm_2000_to_8000_in_the_sop_order():

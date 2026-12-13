@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from nimbus.microscopes.types import HAADFFrame, StagePosition
-from nimbus.workflows.eucentric import (
+from nimbus.procedures.eucentric import (
     EucentricOutOfFrame,
     find_eucentric_height,
     measure_tilt_displacement,

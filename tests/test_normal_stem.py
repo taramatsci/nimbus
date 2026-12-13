@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 
 from nimbus.microscopes.mock import MockMicroscope
-from nimbus.workflows.normal_stem import (
+from nimbus.alignments.nanobeam.normal_stem import (
     baseline_from_snapshot,
     capture_baseline,
     load_baseline,

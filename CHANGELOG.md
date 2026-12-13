@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.2.0 — Unreleased
+
+### Changed
+
+- **`nimbus.workflows` is split** into `nimbus.procedures` (autofocus, beam
+  shift, eucentric height, grid scan, stage alignment, live view, EDS map
+  scan, stage bookmark) and `nimbus.alignments` (`optics_session`,
+  `decision_records`, `check_frames`, and `nanobeam/`: `procedure` (was
+  `nanobeam_procedure`), `controllers` (was `alignment_controllers`),
+  `observers`, `normal_stem`, `capture` (was `nanobeam_capture`)). "Workflow"
+  now means a session in an `examples/` notebook. `nimbus.workflows` still
+  imports, with a `DeprecationWarning`: every old submodule path resolves to the
+  same module object at its new path, so private names and `mock.patch`
+  targets keep working. It will be removed in a later release. The JEOL
+  server's comments changed; its behaviour did not.
+
 ## 2.1.0 — 2026-12-13
 
 Entries marked **mock only** have run on the simulated microscope only.

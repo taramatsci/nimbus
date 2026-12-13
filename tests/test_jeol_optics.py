@@ -372,7 +372,7 @@ def test_the_capability_is_false_with_a_reason_until_the_camera_is_named():
 def test_the_camera_observer_refuses_an_unconfigured_server_before_any_frame():
     from nimbus.microscopes.mock import MockMicroscope
     from nimbus.microscopes.capabilities import CapabilityUnavailableError
-    from nimbus.workflows.observers import CameraObserver
+    from nimbus.alignments.nanobeam.observers import CameraObserver
 
     scope = MockMicroscope()
     scope.select_function_mode("Alignment")

@@ -35,7 +35,7 @@ aborts cleanly, restoring Z. Total Z travel is capped. Z and alpha moves approac
 from a consistent side to take up backlash, matching the tilt-series discipline.
 
 Requires ``STEMImager & Tiltable``. Pass ``live=LiveView(...)`` to watch every
-frame stream into the notebook while it runs — see :mod:`nimbus.workflows.live_view`.
+frame stream into the notebook while it runs — see :mod:`nimbus.procedures.live_view`.
 """
 
 from __future__ import annotations

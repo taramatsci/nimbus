@@ -7,7 +7,7 @@ import pytest
 
 from nimbus.microscopes.capabilities import CapabilityUnavailableError
 from nimbus.microscopes.types import HAADFFrame
-from nimbus.workflows.autofocus import AutofocusResult, autofocus_variance
+from nimbus.procedures.autofocus import AutofocusResult, autofocus_variance
 
 
 class _SynthFocusable:

@@ -25,7 +25,7 @@ from ...microscopes.capabilities import EDSMapper, STEMImager
 from ...microscopes.types import EDSMap
 from ...runs import Sink, run_context
 from ...runs.storage import archived_run, warn_save_dir_deprecated
-from ...workflows.eds_map_scan import eds_map_scan
+from ...procedures.eds_map_scan import eds_map_scan
 
 
 def run_eds_map(

@@ -144,7 +144,7 @@ def _hex_lens(state: dict, name: str) -> dict:
 
 
 def _session(m: Any):
-    from ..workflows.optics_session import OpticsSession
+    from ..alignments.optics_session import OpticsSession
 
     return OpticsSession(m)
 
@@ -434,8 +434,8 @@ def _move_limits(s: Session, kinds: frozenset[str]) -> dict[str, int]:
     default is the first-run value and the ceiling ten times that.
     ``limit <counts>`` at any proposal changes it again mid-run.
     """
-    from ..workflows.nanobeam_procedure import MAX_STEP_CAPS, _parse_counts
-    from ..workflows.optics_session import STEP_CAPS
+    from ..alignments.nanobeam.procedure import MAX_STEP_CAPS, _parse_counts
+    from ..alignments.optics_session import STEP_CAPS
 
     caps = dict(STEP_CAPS)
     knobs = [_S12_LIMIT_KNOBS[k] for k in ("centre", "tilt", "stigmation") if k in kinds]
@@ -461,8 +461,8 @@ def _olf_rock(s: Session, kinds: frozenset[str]) -> int | None:
     0x1000 steps" (2026-12-11); there is no fixed ceiling, the maximum OLf
     bounds it. ``rock <counts>`` at the step changes it again mid-run.
     """
-    from ..workflows.nanobeam_procedure import _parse_counts
-    from ..workflows.optics_session import OPERATOR_OLF_ROCK
+    from ..alignments.nanobeam.procedure import _parse_counts
+    from ..alignments.optics_session import OPERATOR_OLF_ROCK
 
     if "aperture" not in kinds:
         return None
@@ -482,7 +482,7 @@ def _olf_max(s: Session) -> int:
     Asked every run, with OLf as it reads now; it must be above that reading,
     or nothing could be rocked or condensed upwards.
     """
-    from ..workflows.nanobeam_procedure import _parse_counts
+    from ..alignments.nanobeam.procedure import _parse_counts
 
     olf = int(s.microscope.get_optics_state()["lenses"]["OLf"]["value"])
     while True:
@@ -524,8 +524,8 @@ def _small_cla_hole(s: Session) -> int | None:
 def _camera_for(s: Session) -> tuple[Any, frozenset[str]]:
     """The Screen Camera observer and the step kinds it judges, or (None, {})."""
     from ..microscopes.capabilities import has_capability
-    from ..workflows.nanobeam_procedure import CONTROLLER_KINDS
-    from ..workflows.observers import CameraObserver
+    from ..alignments.nanobeam.procedure import CONTROLLER_KINDS
+    from ..alignments.nanobeam.observers import CameraObserver
 
     m = s.microscope
     if not hasattr(m, "acquire_beam_image") or has_capability(m, "beam_camera") is False:
@@ -559,8 +559,8 @@ def s12_manual_alignment(s: Session) -> dict:
     if not s.yes("Run the nanobeam alignment now (nimbus writes and records; you choose "
                  "which steps the camera judges)?"):
         return {"status": "skipped by operator"}
-    from ..workflows.decision_records import DecisionLog
-    from ..workflows.nanobeam_procedure import (PER_CM_FINAL, PER_CM_STEP, SUPERVISION,
+    from ..alignments.decision_records import DecisionLog
+    from ..alignments.nanobeam.procedure import (PER_CM_FINAL, PER_CM_STEP, SUPERVISION,
                                                 AlignmentEngine, per_cm_procedure)
 
     s.say("The per-CM loop (operator, 2026-12-11): start in MAG on the specimen after the "
@@ -760,9 +760,9 @@ def n03_camera_centre(s: Session) -> dict:
     """One camera-driven step: centre the probe with BA1 (SOP 6.2 / 6.4)."""
     if not s.yes("Centre the probe with BA1 from the camera (nimbus measures and writes)?"):
         return {"status": "skipped by operator"}
-    from ..workflows.alignment_controllers import centre
-    from ..workflows.decision_records import DecisionLog
-    from ..workflows.observers import CameraObserver
+    from ..alignments.nanobeam.controllers import centre
+    from ..alignments.decision_records import DecisionLog
+    from ..alignments.nanobeam.observers import CameraObserver
 
     m = s.microscope
     exposure = float(s.text("Probe exposure in s?", "0.05"))
@@ -834,7 +834,7 @@ def n04_probe_size_follow_up(s: Session) -> dict:
 
 def n05_return_to_normal(s: Session) -> dict:
     """SOP 6.11: release FLC, deflectors to the normal-STEM baseline."""
-    from ..workflows.normal_stem import load_baseline, return_to_normal_stem
+    from ..alignments.nanobeam.normal_stem import load_baseline, return_to_normal_stem
 
     path = _options(s).get("baseline")
     if not path and (s.out / "normal_stem_baseline_start.json").exists():
@@ -877,7 +877,7 @@ def _record_baseline(s: Session, filename: str, source: str) -> tuple[dict, Path
     and BA2 at the aligned value, and a baseline of the aligned column was
     written under the normal-STEM name. A lens under FLC now refuses the save.
     """
-    from ..workflows.normal_stem import capture_baseline, save_baseline
+    from ..alignments.nanobeam.normal_stem import capture_baseline, save_baseline
 
     baseline = capture_baseline(s.microscope, source=source)
     if baseline.get("warnings"):

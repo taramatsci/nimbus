@@ -12,7 +12,7 @@ Adding a vendor does not create an exception to anything here.
 The following are not to be run unsupervised — operate them only with a
 scientist nearby who can confirm hardware state and intervene if needed.
 
-### Real autofocus (`workflows/autofocus.py::bayesian_optimisation`)
+### Real autofocus (`procedures/autofocus.py::bayesian_optimisation`)
 
 Drives `set_defocus` over the search range. A wide `bounds` parameter
 allows the algorithm to probe very out-of-focus regions, which can stress
@@ -46,7 +46,7 @@ diffraction default is spot 9 rather than the spot 3 used for STEM and
 spectroscopy. For any camera acquisition, confirm the beam and exposure are
 appropriate for the specimen and sensor.
 
-### Point-by-point 4D-STEM (`experiments.pointwise_4dstem`, `workflows.nanobeam_capture`)
+### Point-by-point 4D-STEM (`experiments.pointwise_4dstem`, `alignments.nanobeam.capture`)
 
 Fires the bottom camera (TVCAM_B on the F200) at every scan point with a parked
 beam, and **moves the HAADF detector** (user decision 2026-11-11): in for the
@@ -170,7 +170,7 @@ were run with the operator at the console:
 
 - **Every one of these returns `None`.** The server reads each value back and
   raises on a mismatch; there is no other evidence a write landed.
-- **Step caps per write** live in `workflows/optics_session.py`
+- **Step caps per write** live in `alignments/optics_session.py`
   (`STEP_CAPS`). The current values are deliberately tight first-run caps,
   one tenth of the largest step made by hand on 2026-11-05, to be revised
   after the first runs. CM went to 0x8000 by hand without reaching a limit,

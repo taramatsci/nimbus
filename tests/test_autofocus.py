@@ -3,7 +3,7 @@ import pytest
 
 from nimbus.microscopes.capabilities import CapabilityUnavailableError
 from nimbus.microscopes.mock import MockMicroscope
-from nimbus.workflows.autofocus import (
+from nimbus.procedures.autofocus import (
     bayesian_optimisation,
     evaluate_focus_quality,
 )

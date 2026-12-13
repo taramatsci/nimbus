@@ -6,10 +6,10 @@ import pytest
 
 from nimbus.microscopes.mock import MockMicroscope
 from nimbus.microscopes.specimen_sim import SpecimenPhantom
-from nimbus.workflows.decision_records import DecisionLog
-from nimbus.workflows.nanobeam_capture import DECISIONS_FILE, align_and_scan
-from nimbus.workflows.nanobeam_procedure import nanobeam_procedure
-from nimbus.workflows.observers import CameraObserver
+from nimbus.alignments.decision_records import DecisionLog
+from nimbus.alignments.nanobeam.capture import DECISIONS_FILE, align_and_scan
+from nimbus.alignments.nanobeam.procedure import nanobeam_procedure
+from nimbus.alignments.nanobeam.observers import CameraObserver
 
 
 @pytest.fixture(autouse=True)

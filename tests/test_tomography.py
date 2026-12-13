@@ -16,7 +16,7 @@ from nimbus.microscopes.mock import MockMicroscope
 def _patched_align(calls_log, ts_module):
     """Replace align_to_reference inside the tilt_series module with one
     that records (reference_frame) and returns a no-op AlignmentResult."""
-    from nimbus.workflows.stage_alignment import AlignmentResult
+    from nimbus.procedures.stage_alignment import AlignmentResult
 
     def fake_align(
         microscope,

@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from nimbus.microscopes.types import StagePosition
-from nimbus.workflows.stage_bookmark import StageBookmark, restore_state, save_state
+from nimbus.procedures.stage_bookmark import StageBookmark, restore_state, save_state
 
 
 class _Scope:

@@ -3054,7 +3054,7 @@ class JEOLControl:
     # read-back is the only evidence a write landed, and a mismatch raises.
     #
     # Step limits are not enforced here; they are workflow policy and live in
-    # ``workflows/optics_session.py``. This layer refuses what is never right
+    # ``alignments/optics_session.py``. This layer refuses what is never right
     # (an unknown name, a value outside the 16-bit DAC range) and proves what
     # it did.
 
