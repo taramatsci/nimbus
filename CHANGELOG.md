@@ -9,12 +9,59 @@
   scan, stage bookmark) and `nimbus.alignments` (`optics_session`,
   `decision_records`, `check_frames`, and `nanobeam/`: `procedure` (was
   `nanobeam_procedure`), `controllers` (was `alignment_controllers`),
-  `observers`, `normal_stem`, `capture` (was `nanobeam_capture`)). "Workflow"
+  `observers`, `normal_stem`). "Workflow"
   now means a session in an `examples/` notebook. `nimbus.workflows` still
   imports, with a `DeprecationWarning`: every old submodule path resolves to the
   same module object at its new path, so private names and `mock.patch`
   targets keep working. It will be removed in a later release. The JEOL
   server's comments changed; its behaviour did not.
+
+### Added
+
+- **`alignments.nanobeam.align.align_nanobeam`**: the nanobeam alignment as one
+  call — it saves the normal-STEM baseline (for `return_to_normal_stem`), runs
+  the per-CM loop, and writes every decision to the session folder, also when
+  the run fails. It returns `completed`, who judged each step, and a
+  `summary()` for an acquisition's `extra_parameters`; `write_decisions(dir)`
+  copies the log beside an archive. Who judges a step is a parameter
+  (`camera`, `camera_for`), so the same call runs with fewer answers as the
+  camera controllers are settled. `olf_max` is required. Mock only.
+- **`examples/particle_eds.ipynb`**: the session `particle_loop` runs as one
+  function, as cells — survey, particles found, the operator confirms, then
+  `run_point_eds` (or `run_point_multimodal` for a pattern too) at each
+  particle, one run per particle, with the particle and how it was chosen
+  archived. Each particle's HAADF is registered to the survey afterwards and
+  the drift reported (not corrected). Mock only; `particle_loop` stays until
+  this notebook has run on the column.
+- **`run_point_eds` / `run_point_multimodal`: `settle_s`** (wait between
+  parking the beam and the spectrum, TEM-raster route; default 0, as before)
+  and **`extra_parameters`** (the caller's decisions, archived under
+  `run_parameters.caller`; refused before the column if not JSON).
+- **`find_particle_targets(image, None)`**: particles as points, without scan
+  boxes, for a workflow that takes one acquisition per particle.
+
+### Removed
+
+- **`nanobeam_capture.align_and_scan`** (align, ask the operator, scan): it is a
+  session, not a building block. The alignment half is now the block
+  `align_nanobeam`; the session is the notebook
+  `examples/nanobeam_4dstem.ipynb`: `align_nanobeam`, the operator's
+  confirmation (recorded), the LUT 4D-STEM scan with the alignment's summary
+  archived under `run_parameters.caller`, the decision log beside the
+  archive, and optionally the return to normal STEM.
+  `nimbus.workflows.nanobeam_capture` no longer imports. Run on the mock only.
+
+### Fixed
+
+- **A run's parameters are archived** (`entry/nimbus/run_parameters`, JSON).
+  Until now the snapshot's `parameters` — dwell, settle, beam position, what
+  was asked — reached no field in any archive except the 4D-STEM datacube, so
+  a point-EDS or particle run could not be replayed from its archive. Written
+  once per run, from the run's first snapshot (so a `particle_loop` archive
+  holds the first particle's). The validator reports nothing new.
+- The 2.1.0 changelog listed a known limitation that is not one:
+  `nanobeam_capture` does capture on the F200, because `run_pointwise_4dstem`
+  hands over to the LUT route on JEOL. The entry is corrected in place.
 
 ## 2.1.0 — 2026-12-13
 
@@ -332,10 +379,10 @@ HAADF read and the per-call timing are server changes.
 
 ### Known limitations
 
-- `workflows.nanobeam_capture.align_and_scan` captures with
-  `pointwise_4dstem`, which places the beam with `park_beam`; the F200 refuses
-  that with the HAADF out. On the F200 use `lut-4dstem` (or the
-  `particle_4dstem` example) after aligning.
+- ~~`workflows.nanobeam_capture.align_and_scan` cannot capture on the F200.~~
+  **Wrong, corrected after release:** it calls `run_pointwise_4dstem`, which on
+  JEOL hands over to `run_lut_4dstem` (`routed_from="run_pointwise_4dstem"`), so
+  it never reaches `park_beam`. It works on the F200.
 - The per-CM alignment loop, the survey registration and the particle example
   have run on the simulated microscope only.
 

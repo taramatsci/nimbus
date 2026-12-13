@@ -40,7 +40,6 @@ MOVED: dict[str, str] = {
     "alignment_controllers": "nimbus.alignments.nanobeam.controllers",
     "observers": "nimbus.alignments.nanobeam.observers",
     "normal_stem": "nimbus.alignments.nanobeam.normal_stem",
-    "nanobeam_capture": "nimbus.alignments.nanobeam.capture",
 }
 
 warnings.warn(
