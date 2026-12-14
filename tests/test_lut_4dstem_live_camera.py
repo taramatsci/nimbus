@@ -236,3 +236,78 @@ def test_a_live_scan_reports_its_carry_over_check(tmp_path, monkeypatch, capsys)
     assert cli.main(ARGS + ["--camera-live"], microscope=_scope(lag=1),
                     ask=lambda prompt: "scan") == 0
     assert "carry-over check: pass" in capsys.readouterr().out
+
+
+# --- LUT offset stepping (2026-12-14) ------------------------------------------------
+
+
+def test_by_default_each_point_loads_its_own_table(tmp_path):
+    scope = _scope()
+    _run(scope, tmp_path)
+    assert [h["lut_offset_stepping"] for h in _holds(scope)] == [False]
+    assert str(_acq(tmp_path)("mdp_beam_positioning")) == "lookup table per point"
+
+
+def test_offset_stepping_is_asked_of_the_hold_and_archived(tmp_path):
+    scope = _scope()
+    result = _run(scope, tmp_path, lut_offset_stepping=True)
+    assert result.done.all()
+    assert [h["lut_offset_stepping"] for h in _holds(scope)] == [True]
+    field = _acq(tmp_path)
+    assert str(field("mdp_beam_positioning")) == "centre table once, LUT offset per point"
+    assert not result.lut_moved.any()
+
+
+def test_the_carry_over_check_runs_its_live_hold_with_offset_stepping(tmp_path):
+    """The templates are placed by a table per point; the live hold as the scan runs."""
+    scope = _scope(lag=1)
+    result = _run(scope, tmp_path, camera_live=True, discard_frames=1,
+                  lut_offset_stepping=True)
+    assert result.carry_over["verdict"] == "pass"
+    assert [(h["camera_live"], h["lut_offset_stepping"]) for h in _holds(scope)] == [
+        (False, False), (True, True), (True, True)]
+
+
+def test_a_refused_offset_stepping_is_archived_with_the_reason(tmp_path):
+    scope = _scope()
+    scope.lut_offset_refusal = "the controller's LUT read-back has no LUTOffset"
+    with pytest.warns(RuntimeWarning, match="refused LUT offset stepping"):
+        result = _run(scope, tmp_path, lut_offset_stepping=True)
+    assert result.done.all()
+    field = _acq(tmp_path)
+    assert str(field("mdp_beam_positioning")) == "lookup table per point"
+    assert "no LUTOffset" in str(field("mdp_lut_offset_refused"))
+
+
+def test_a_server_older_than_offset_stepping_warns_and_loads_tables(tmp_path):
+    scope = _scope()
+    scope.supports_lut_offset_stepping = False
+    with pytest.warns(RuntimeWarning, match="ignored LUT offset stepping"):
+        result = _run(scope, tmp_path, lut_offset_stepping=True)
+    assert result.done.all()
+    field = _acq(tmp_path)
+    assert str(field("mdp_beam_positioning")) == "lookup table per point"
+    assert "predates" in str(field("mdp_lut_offset_refused"))
+
+
+
+def test_an_offset_that_changed_during_the_exposure_marks_the_point_moved(tmp_path):
+    """With offset stepping the Position is the centre table's and never changes:
+    only the offset read-back can show a beam that moved during the pattern."""
+    scope = _scope()
+    original = scope.acquire_ed_at
+    count = {"n": 0}
+
+    def drifting(position, *args, **kwargs):
+        held = original(position, *args, **kwargs)
+        if held.beam.get("positioning") == "lut_offset":
+            count["n"] += 1
+            if count["n"] == 3:
+                x, y = held.beam["lut_offset_before"]
+                held.beam["lut_offset_after"] = [x + 0.05, y]
+        return held
+
+    scope.acquire_ed_at = drifting
+    result = _run(scope, tmp_path, lut_offset_stepping=True)
+    assert int(result.lut_moved.sum()) == 1
+    assert any("LUT read-back changed during 1" in n for n in result.notes)

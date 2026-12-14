@@ -691,6 +691,12 @@ class DetectorMockMicroscope(MockMicroscope):
         #: False: a server older than the cached-reads / live-camera options
         #: (2026-11-29): it ignores them and its reply lacks them.
         self.supports_camera_hold_options = True
+        #: False: a server older than LUT offset stepping (2026-12-14): it
+        #: ignores the option and its reply lacks it.
+        self.supports_lut_offset_stepping = True
+        #: A reason string: the server refuses offset stepping with it, as one
+        #: whose controller reads back no LUTOffset would.
+        self.lut_offset_refusal: str | None = None
         #: Fault injection for a live camera: each snapshot returns the frame
         #: exposed this many snapshots earlier (0 = always the current beam).
         #: A lag the per-point discards do not cover is carry-over.
@@ -736,7 +742,8 @@ class DetectorMockMicroscope(MockMicroscope):
                      + self._rng.normal(0.0, 20.0))
 
     def mdp_hold_begin(self, lease_s=None, *, point_settle_s=None, setup_once=False,
-                       cache_reads=False, camera_live=False, discard_frames=1):
+                       cache_reads=False, camera_live=False, discard_frames=1,
+                       lut_offset_stepping=False):
         import warnings
 
         from .server_build import StaleServerError
@@ -745,12 +752,14 @@ class DetectorMockMicroscope(MockMicroscope):
             raise StaleServerError("the server does not handle 'mdp_hold_begin'")
         self._record("mdp_hold_begin", lease_s=lease_s, point_settle_s=point_settle_s,
                      setup_once=setup_once, cache_reads=cache_reads, camera_live=camera_live,
-                     discard_frames=discard_frames)
+                     discard_frames=discard_frames, lut_offset_stepping=lut_offset_stepping)
         self.mdp_held = True
         live = bool(camera_live) and self.supports_camera_hold_options
+        offset = (bool(lut_offset_stepping) and self.supports_lut_offset_stepping
+                  and self.lut_offset_refusal is None)
         self.mdp_hold_options = {"camera_live": live,
                                  "discard_frames": int(discard_frames) if live else 0,
-                                 "setup_once": bool(setup_once)}
+                                 "setup_once": bool(setup_once), "lut_offset": offset}
         self._live_exposures = []
         self._held_points = 0
         reply = {"held": True, "lease_s": lease_s}
@@ -769,6 +778,19 @@ class DetectorMockMicroscope(MockMicroscope):
             warnings.warn("this server ignored the held-point options", RuntimeWarning,
                           stacklevel=2)
             reply.update(point_settle_s=None, setup_once=False, options_ignored=True)
+        if self.supports_lut_offset_stepping:
+            if lut_offset_stepping and not offset:
+                warnings.warn(f"the server refused LUT offset stepping "
+                              f"({self.lut_offset_refusal})", RuntimeWarning, stacklevel=2)
+            reply.update(lut_offset_stepping=offset,
+                         lut_offset_refused=self.lut_offset_refusal if lut_offset_stepping
+                         else None,
+                         lut_offset_original=[0.0, 0.0] if offset else None)
+        elif lut_offset_stepping:
+            warnings.warn("this server ignored LUT offset stepping", RuntimeWarning,
+                          stacklevel=2)
+            reply.update(lut_offset_stepping=False,
+                         lut_offset_refused="the server predates LUT offset stepping")
         self.mdp_hold_reply = reply
         return reply
 
@@ -780,13 +802,15 @@ class DetectorMockMicroscope(MockMicroscope):
         return {"held": False, "released": was}
 
     def held_mdp(self, lease_s=None, *, point_settle_s=None, setup_once=False,
-                 cache_reads=False, camera_live=False, discard_frames=1):
+                 cache_reads=False, camera_live=False, discard_frames=1,
+                 lut_offset_stepping=False):
         from .jeol.base import JEOLMicroscopeBase
 
         return JEOLMicroscopeBase.held_mdp(self, lease_s, point_settle_s=point_settle_s,
                                            setup_once=setup_once, cache_reads=cache_reads,
                                            camera_live=camera_live,
-                                           discard_frames=discard_frames)
+                                           discard_frames=discard_frames,
+                                           lut_offset_stepping=lut_offset_stepping)
 
     def _end_hold(self):
         # The server ends a hold before any other MDP instruction.
@@ -848,6 +872,10 @@ class DetectorMockMicroscope(MockMicroscope):
         if call_no in self.camera_stall_at:
             calls_s.append(["camera.snapshot", float(self.camera_stall_at[call_no])])
         point = [[float(position[0]), float(position[1])]] * 2
+        by_offset = self.mdp_held and bool(options.get("lut_offset"))
+        offset_read = [float(position[0]), float(position[1])] if by_offset else None
+        if by_offset:
+            point = [[0.0, 0.0]] * 2  # the centre table; the offset says where
         handler_s = _time.monotonic() - t_start
         setup = {}
         if self.mdp_held:
@@ -858,6 +886,8 @@ class DetectorMockMicroscope(MockMicroscope):
             "requested": [float(position[0]), float(position[1])], "signal": signal,
             "samples": int(samples), "dwell_us": dwell * 1e6,
             "lut_position_before": point, "lut_position_after": point,
+            "positioning": "lut_offset" if by_offset else "lut_table",
+            "lut_offset_before": offset_read, "lut_offset_after": offset_read,
             "camera_call_s": float(exposure),
             "calls_s": calls_s,
             "reads_cached": False, "camera_live": live, "frames_discarded": discards,

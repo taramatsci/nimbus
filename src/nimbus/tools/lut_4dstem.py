@@ -107,6 +107,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--discard-frames", type=int, default=1, metavar="N",
                         help="with --camera-live: frames thrown away at each point before "
                              "the one kept (default 1, at most 5)")
+    parser.add_argument("--lut-offset", action="store_true",
+                        help="load the point table once at the centre and move the beam "
+                             "with set_LUT_offset at each point, instead of loading a table "
+                             "per point (~0.3 s). The offset is read back at every point and "
+                             "a mismatch stops the scan. Held session only; off by default; "
+                             "unverified on the column")
     parser.add_argument("--note", default=None)
     return parser
 
@@ -138,7 +144,10 @@ def plan_text(args: argparse.Namespace) -> str:
             "  camera      : " + (f"LIVE across the hold, {getattr(args, 'discard_frames', 1)} "
                                   "frame(s) discarded per point, if the carry-over check "
                                   "passes" if getattr(args, "camera_live", False)
-                                  else "started and stopped per point")]),
+                                  else "started and stopped per point"),
+            "  beam        : " + ("centre table once, LUT offset per point (read back each "
+                                  "point)" if getattr(args, "lut_offset", False)
+                                  else "lookup table per point")]),
         f"  size        : stop after the first pattern if the cube would exceed "
         f"{getattr(args, 'max_gb', 4.0):g} GB (--max-gb), or the disk could not hold it",
         "  drift       : not measured on this route",
@@ -283,6 +292,10 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
     if args.camera_live and not 0 <= args.discard_frames <= 5:
         print(f"refused: --discard-frames must be 0 to 5, got {args.discard_frames}")
         return 2
+    if getattr(args, "lut_offset", False) and args.no_mdp_hold:
+        print("refused: --lut-offset loads the table once per MDP hold, and --no-mdp-hold "
+              "turns the hold off")
+        return 2
     if args.camera_live and args.no_mdp_hold:
         print("refused: --camera-live keeps the camera live across an MDP hold, and "
               "--no-mdp-hold turns the hold off")
@@ -321,6 +334,7 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
                 hold_mdp=not args.no_mdp_hold, point_settle_s=args.point_settle,
                 setup_once=not args.setup_every_point, cache_reads=args.cache_reads,
                 camera_live=args.camera_live, discard_frames=args.discard_frames,
+                lut_offset_stepping=args.lut_offset,
                 stop_requested=stop,
                 deposit_incomplete=_ask_to_deposit(ask, progress),
             )

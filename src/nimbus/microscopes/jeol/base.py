@@ -1217,7 +1217,7 @@ class JEOLMicroscopeBase:
     def mdp_hold_begin(self, lease_s: float | None = None, *,
                        point_settle_s: float | None = None, setup_once: bool = False,
                        cache_reads: bool = False, camera_live: bool = False,
-                       discard_frames: int = 1) -> dict:
+                       discard_frames: int = 1, lut_offset_stepping: bool = False) -> dict:
         """Open one MDP session on the server for the points that follow.
 
         ``point_settle_s`` (the wait after ``livestart`` at each held point,
@@ -1231,6 +1231,12 @@ class JEOLMicroscopeBase:
         camera started once per hold; ``discard_frames`` thrown away at each
         point before the one kept) are the 2026-11-29 options, off by default
         and checked the same way.
+
+        ``lut_offset_stepping`` (2026-12-14, off by default, unverified on the
+        column): the point table is loaded once at the centre and each point
+        is a ``set_LUT_offset``. The server refuses it, with a reason, when it
+        cannot read the offset back; ``lut_offset_stepping`` in the reply is
+        what it applied.
         """
         self.require_capability("external_scan_controller", "holding the MDP for a scan")
         fields: dict[str, Any] = {"lease_s": None if lease_s is None else float(lease_s)}
@@ -1243,6 +1249,8 @@ class JEOLMicroscopeBase:
         if camera_live:
             fields["camera_live"] = True
             fields["discard_frames"] = int(discard_frames)
+        if lut_offset_stepping:
+            fields["lut_offset_stepping"] = True
         # CM is read once here, before the MDP is held, and every pattern in
         # the hold is calibrated at it: one optics read per point would cost a
         # round of lens reads in a scan that runs at ~1 s per point, and
@@ -1267,6 +1275,17 @@ class JEOLMicroscopeBase:
                           RuntimeWarning, stacklevel=2)
             reply.update(cache_reads=False, camera_live=False, discard_frames=0,
                          camera_options_ignored=True)
+        if lut_offset_stepping and "lut_offset_stepping" not in reply:
+            warnings.warn("this server ignored LUT offset stepping: it predates it "
+                          "(2026-12-14), so every point loads its own table. Re-stage it.",
+                          RuntimeWarning, stacklevel=2)
+            reply.update(lut_offset_stepping=False,
+                         lut_offset_refused="the server predates LUT offset stepping")
+        elif lut_offset_stepping and not reply.get("lut_offset_stepping"):
+            warnings.warn("the server refused LUT offset stepping "
+                          f"({reply.get('lut_offset_refused')}); every point loads its own "
+                          "table", RuntimeWarning, stacklevel=2)
+        reply.setdefault("lut_offset_stepping", False)
         self.mdp_hold_reply = reply
         return reply
 
@@ -1297,7 +1316,7 @@ class JEOLMicroscopeBase:
     def held_mdp(self, lease_s: float | None = None, *,
                  point_settle_s: float | None = None, setup_once: bool = False,
                  cache_reads: bool = False, camera_live: bool = False,
-                 discard_frames: int = 1):
+                 discard_frames: int = 1, lut_offset_stepping: bool = False):
         """Hold the MDP across a block of ``acquire_ed_at`` calls; always released.
 
         Yields True when held, False when the server predates the hold -- the
@@ -1311,7 +1330,8 @@ class JEOLMicroscopeBase:
         try:
             self.mdp_hold_begin(lease_s, point_settle_s=point_settle_s, setup_once=setup_once,
                                 cache_reads=cache_reads, camera_live=camera_live,
-                                discard_frames=discard_frames)
+                                discard_frames=discard_frames,
+                                lut_offset_stepping=lut_offset_stepping)
         except StaleServerError:
             warnings.warn("this server has no MDP hold (re-stage it): every point opens and "
                           "releases its own MDP session, ~2.4 s each", RuntimeWarning,

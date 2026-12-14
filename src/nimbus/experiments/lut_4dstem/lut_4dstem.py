@@ -427,7 +427,11 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
                 microscope.acquire_ed_at(lut[k], **a["ed_kwargs"]).frame.image))
     labels = ["A", "B"] * int(pairs)
     frames = []
+    # The live hold runs as the scan will, offset stepping included: the
+    # templates were placed by a table per point, so a beam the offset failed
+    # to move gives A and B the same frame, and the check fails too.
     with held_mdp(lease, camera_live=True, discard_frames=int(a.get("discard_frames", 1)),
+                  lut_offset_stepping=bool(a.get("lut_offset_stepping", False)),
                   **common) as held:
         reply = getattr(microscope, "mdp_hold_reply", None) or {}
         if not held or not reply.get("camera_live"):
@@ -759,7 +763,13 @@ class _Cube:
         self.positions[r, c] = pos
         self.signal[r, c] = float(beam.get("signal", np.nan))
         before, after = beam.get("lut_position_before"), beam.get("lut_position_after")
-        self.lut_moved[r, c] = before is not None and after is not None and before != after
+        moved = before is not None and after is not None and before != after
+        # Offset stepping (2026-12-14): the Position is the centre table's and
+        # the offset is where the beam went, so a change in either is a move.
+        o_before, o_after = beam.get("lut_offset_before"), beam.get("lut_offset_after")
+        if o_before is not None and o_after is not None and o_before != o_after:
+            moved = True
+        self.lut_moved[r, c] = moved
         self.seconds[r, c] = dt
         bf, cy, cx = self.bright_field(frame)
         self.vbf[r, c] = bf
@@ -879,6 +889,7 @@ def run_lut_4dstem(
     cache_reads: bool = False,
     camera_live: bool = False,
     discard_frames: int = 1,
+    lut_offset_stepping: bool = False,
     stop_requested: Callable[[], bool] | None = None,
     deposit_incomplete: bool | Callable[[Any], bool] = True,
 ) -> LUT4DResult:
@@ -905,6 +916,14 @@ def run_lut_4dstem(
     the ordinary way out -- hold released, HAADF back, after-check, cube
     described -- and the run is marked incomplete. ``deposit_incomplete`` goes
     to ``archived_run``: whether such a run is deposited, or who is asked.
+
+    ``lut_offset_stepping`` (2026-12-14, off by default, unverified on the
+    column): inside the hold the point table is loaded once at the centre and
+    each point moves it with ``set_LUT_offset``, instead of loading a table
+    per point (~300 ms on the F200, 2026-11-30). The server reads the offset
+    back at every point and ends the scan on a mismatch; the hold correlation
+    is the check that the beam really moved. What the server applied is
+    archived.
 
     ``reference_survey`` (2026-12-13): an earlier MDP survey of the same field,
     the one ``region_px`` was picked on (by eye, or by particle finding). The
@@ -954,7 +973,7 @@ def run_lut_4dstem(
         "detector_settle_s": detector_settle_s, "beam_positioning": "MDP lookup table",
         "hold_mdp": hold_mdp, "point_settle_s": point_settle_s, "setup_once": setup_once,
         "cache_reads": cache_reads, "camera_live": camera_live,
-        "discard_frames": discard_frames,
+        "discard_frames": discard_frames, "lut_offset_stepping": lut_offset_stepping,
         "reference_survey_given": reference_survey is not None,
     }
     if extra_parameters:
@@ -992,6 +1011,7 @@ def run_lut_4dstem(
                     hold_mdp=hold_mdp, point_settle_s=point_settle_s,
                     setup_once=setup_once, cache_reads=cache_reads,
                     camera_live=camera_live, discard_frames=discard_frames,
+                    lut_offset_stepping=lut_offset_stepping,
                     stop_requested=stop_requested))
             finally:
                 haadf.restore()
@@ -1175,7 +1195,8 @@ def _mdp_hold(microscope: Any, a: dict):
                   setup_once=bool(a.get("setup_once", False)),
                   cache_reads=bool(a.get("cache_reads", False)),
                   camera_live=bool(a.get("camera_live", False)),
-                  discard_frames=int(a.get("discard_frames", 1))) as held:
+                  discard_frames=int(a.get("discard_frames", 1)),
+                  lut_offset_stepping=bool(a.get("lut_offset_stepping", False))) as held:
         yield bool(held)
 
 
@@ -1196,16 +1217,21 @@ def _hold_options_applied(microscope: Any, held: bool) -> dict[str, Any]:
     reply = getattr(microscope, "mdp_hold_reply", None) if held else None
     if not reply:
         return {"mdp_point_settle_s": float("nan"), "mdp_point_setup": "every point",
-                "mdp_reads": "every point", "camera_mode": "started and stopped per point"}
+                "mdp_reads": "every point", "camera_mode": "started and stopped per point",
+                "mdp_beam_positioning": "lookup table per point"}
     settle = reply.get("point_settle_s")
-    return {"mdp_point_settle_s": float("nan") if settle is None else float(settle),
+    refused = ({"mdp_lut_offset_refused": str(reply["lut_offset_refused"])}
+               if reply.get("lut_offset_refused") else {})
+    return {**refused, "mdp_point_settle_s": float("nan") if settle is None else float(settle),
             "mdp_point_setup": "once per hold" if reply.get("setup_once") else "every point",
             "mdp_reads": (f"cached per hold, refreshed every "
                           f"{reply.get('cache_refresh_points')} points")
             if reply.get("cache_reads") else "every point",
             "camera_mode": (f"live across the hold, {reply.get('discard_frames')} frame(s) "
                             "discarded per point") if reply.get("camera_live")
-            else "started and stopped per point"}
+            else "started and stopped per point",
+            "mdp_beam_positioning": "centre table once, LUT offset per point"
+            if reply.get("lut_offset_stepping") else "lookup table per point"}
 
 
 def _report(progress, cube: _Cube, total: int) -> None:

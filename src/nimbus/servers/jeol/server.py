@@ -63,6 +63,11 @@ def _timed(calls, name):
 
 
 
+class LutOffsetMismatch(RuntimeError):
+    """The LUT offset read back is not the one just set: the beam may not be
+    where the pattern would say. Ends the hold (the offset is restored)."""
+
+
 class CameraNotActive(RuntimeError):
     """A camera answered ``snapshot_rawdata`` with a status, not a frame.
 
@@ -3691,19 +3696,30 @@ class JEOLControl:
 
         t_handler = _time.perf_counter()
         calls = []
-        table = point_lut(float(x), float(y), int(samples))
+        table = point_lut(float(x), float(y), int(samples))  # also checks the range
         ext = self._detectorext()
         hold = getattr(self, "_mdp_hold", None)
+        offset = None
+        if hold is not None and hold.get("lut_offset") is not None:
+            # The table sits at the centre; the point is the offset.
+            offset = (float(x), float(y))
+            table = point_lut(0.0, 0.0, int(samples))
         cam, cam_name = self._held_camera_handle(hold, camera_name, calls)
         timings = {}
+        readback = {}
         if hold is not None:
             # Inside an open hold: no enable/assign/release, only the point.
             hold["deadline"] = _time.monotonic() + hold["lease_s"]
             with _timed(calls, "blanker.read"):
                 self._reassert_unblanked("before the held-beam pattern")
-            point = self._lut_point(hold["det"], ext, cam, cam_name, table, exposure_s,
-                                    image_size, binning, dwell_us, timings, hold=hold,
-                                    calls=calls)
+            try:
+                point = self._lut_point(hold["det"], ext, cam, cam_name, table, exposure_s,
+                                        image_size, binning, dwell_us, timings, hold=hold,
+                                        calls=calls, offset=offset, readback=readback)
+            except LutOffsetMismatch as exc:
+                self.mdp_hold_end(reason="the LUT offset read back wrong")
+                raise RuntimeError("%s. The hold is released and the offset restored; "
+                                   "run without LUT offset stepping." % exc) from exc
             hold["points"] += 1
             hold["deadline"] = _time.monotonic() + hold["lease_s"]
         else:
@@ -3736,6 +3752,12 @@ class JEOLControl:
             "dwell_us": float(dwell_us),
             "lut_position_before": before,
             "lut_position_after": after,
+            # How the beam was placed: a table per point, or one centre table
+            # and an offset (2026-12-14). With an offset, the Position above is
+            # the centre table's, and the offset read-back says where it went.
+            "positioning": "lut_offset" if offset is not None else "lut_table",
+            "lut_offset_before": readback.get("offset_before"),
+            "lut_offset_after": readback.get("offset_after"),
             "camera_call_s": float(timings.get("camera_s", float("nan"))),
             "held_session": hold is not None,
             "timings_s": {k: float(v) for k, v in timings.items()},
@@ -3760,7 +3782,8 @@ class JEOLControl:
         return reply
 
     def _lut_point(self, det, ext, cam, cam_name, table, exposure_s, image_size,
-                   binning, dwell_us, timings, hold=None, calls=None):
+                   binning, dwell_us, timings, hold=None, calls=None, offset=None,
+                   readback=None):
         """One point inside an MDP session: LUT, run it, the frame, livestop.
 
         Shared by the one-off and the held path, so they cannot differ in what
@@ -3781,6 +3804,12 @@ class JEOLControl:
           and a mismatch puts the per-point setters back for the rest of the
           hold. The scan mode has no read-back: the LUT ``Position`` read and
           the run's hold correlation are what would show a raster.
+
+        With ``offset`` (a hold with LUT offset stepping), ``table`` is the
+        centre table, loaded on the hold's first point only, and the point is
+        ``set_LUT_offset``. The offset is read back with the Position, into
+        ``readback``; one that is not the offset set raises
+        ``LutOffsetMismatch`` before the frame is read.
         """
         import time as _time
 
@@ -3797,11 +3826,24 @@ class JEOLControl:
                     det.set_exposuretime_value(float(dwell_us)),
                     "set_exposuretime_value(%r)" % (dwell_us,),
                 )
-        with _timed(calls, "mdp.set_lut"):
-            self._require_ok(
-                ext.set_LUTscansetting(lut_scan_settings(table)),
-                "set_LUTscansetting(%d points)" % (len(table),),
-            )
+        if offset is None:
+            with _timed(calls, "mdp.set_lut"):
+                self._require_ok(
+                    ext.set_LUTscansetting(lut_scan_settings(table)),
+                    "set_LUTscansetting(%d points)" % (len(table),),
+                )
+        else:
+            state = hold["lut_offset"]
+            if state["table_samples"] != len(table):
+                with _timed(calls, "mdp.set_lut"):
+                    self._require_ok(
+                        ext.set_LUTscansetting(lut_scan_settings(table)),
+                        "set_LUTscansetting(%d points, centre)" % (len(table),),
+                    )
+                state["table_samples"] = len(table)
+            with _timed(calls, "mdp.set_lut_offset"):
+                self._require_ok(ext.set_LUT_offset(*offset),
+                                 "set_LUT_offset(%r, %r)" % offset)
         if not reuse:
             with _timed(calls, "mdp.set_scanmode"):
                 self._require_ok(det.set_scanmode(4), "set_scanmode(4)")  # 4 = free/LUT
@@ -3822,7 +3864,11 @@ class JEOLControl:
                 raw = det.get_selectdata(0, len(table) - 1)
             timings["scan_s"] = _time.perf_counter() - t
             with _timed(calls, "mdp.get_lut_position"):
-                before = self._lut_position(ext)
+                before, offset_before = self._lut_readback(ext)
+            if readback is not None:
+                readback["offset_before"] = None if offset_before is None else list(offset_before)
+            if offset is not None:
+                self._check_lut_offset(offset, offset_before)
             t = _time.perf_counter()
             if hold is not None and hold.get("camera_live"):
                 image, settings, actual_us, output = self._read_live_camera_frame(
@@ -3834,7 +3880,9 @@ class JEOLControl:
                     calls=calls)
             timings["camera_s"] = _time.perf_counter() - t
             with _timed(calls, "mdp.get_lut_position"):
-                after = self._lut_position(ext)
+                after, offset_after = self._lut_readback(ext)
+            if readback is not None:
+                readback["offset_after"] = None if offset_after is None else list(offset_after)
         finally:
             t = _time.perf_counter()
             try:
@@ -3976,7 +4024,8 @@ class JEOLControl:
     MDP_POINT_SETTLE_MAX_S = 2.0
 
     def mdp_hold_begin(self, lease_s=None, point_settle_s=None, setup_once=False,
-                       cache_reads=False, camera_live=False, discard_frames=1):
+                       cache_reads=False, camera_live=False, discard_frames=1,
+                       lut_offset_stepping=False):
         """Open ONE MDP session for the points that follow, with a lease.
 
         ``point_settle_s`` and ``setup_once`` speed up each held point (see
@@ -3991,6 +4040,9 @@ class JEOLControl:
         thread -- no second thread touches PyJEM); any other instruction
         arriving (``_dispatch`` ends the hold first, so a TEM-side
         acquisition never meets an enabled MDP); lock release; shutdown.
+
+        ``lut_offset_stepping`` (2026-12-14, opt-in, unverified on the column):
+        see ``_begin_lut_offset_stepping``.
         """
         import contextlib as _contextlib
         import time as _time
@@ -4022,7 +4074,12 @@ class JEOLControl:
                           "setup_once": bool(setup_once), "setup_dwell_us": None,
                           "last_setup": None, "cache_reads": bool(cache_reads),
                           "camera_live": bool(camera_live),
-                          "discard_frames": discard if camera_live else 0}
+                          "discard_frames": discard if camera_live else 0,
+                          "lut_offset": None}
+        offset_reply = (self._begin_lut_offset_stepping(self._mdp_hold, stack)
+                        if lut_offset_stepping else
+                        {"lut_offset_stepping": False, "lut_offset_refused": None,
+                         "lut_offset_original": None})
         applied_settle = self._MDP_SCAN_SETTLE_S if settle is None else settle
         print("[INFO] MDP held (lease %.0f s; opened in %.2f s; point settle %.2f s; "
               "dwell/scan mode %s)" % (lease, opened_s, applied_settle,
@@ -4038,7 +4095,82 @@ class JEOLControl:
                 "cache_reads": bool(cache_reads),
                 "cache_refresh_points": self.MDP_CACHE_REFRESH_POINTS,
                 "camera_live": bool(camera_live),
-                "discard_frames": discard if camera_live else 0}
+                "discard_frames": discard if camera_live else 0,
+                **offset_reply}
+
+    #: How far the LUT offset read back may sit from the one set, in the
+    #: normalised [-1, 1] field: 0.05 % of it, below a pixel of any grid up to
+    #: 1000 points a side. A read-back in other units fails this at once.
+    MDP_LUT_OFFSET_TOL = 1e-3
+
+    @staticmethod
+    def _parse_lut_offset(setting):
+        """``(x, y)`` from a ``get_LUTscansetting`` reply, or None.
+
+        PyJEM documents ``LUTOffset`` as a key and nothing more, so the shapes
+        a pair is likely to take are read; anything else is None, never a guess.
+        """
+        if not isinstance(setting, dict):
+            return None
+        value = setting.get("LUTOffset")
+        if value is None and isinstance(setting.get("LUTScanSetting"), dict):
+            value = setting["LUTScanSetting"].get("LUTOffset")
+        try:
+            if isinstance(value, dict):
+                keys = ("X", "Y") if "X" in value else ("x", "y")
+                return float(value[keys[0]]), float(value[keys[1]])
+            if isinstance(value, (list, tuple)) and len(value) == 2:
+                return float(value[0]), float(value[1])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return None
+
+    def _begin_lut_offset_stepping(self, hold, stack):
+        """Move the beam per point with ``set_LUT_offset``, not a new table.
+
+        2026-11-30: loading each point's table (``set_LUTscansetting``) is
+        ~300 ms of a ~0.8 s point. PyJEM documents ``set_LUT_offset(x, y)``,
+        "an offset to LUTScan image positions (e.g. for drift correction)":
+        with it, the one-point table is loaded at the centre once and each
+        point is an offset. Whether that is faster, and whether the offset is
+        in the table's normalised units, is what the first column run answers.
+
+        **Refused, not guessed:** without an ``LUTOffset`` in the controller's
+        read-back a point could not be checked, so the hold keeps loading a
+        table per point and says why. When applied, the offset found here is
+        put back on every exit path of the hold (the hold's exit stack), so a
+        later survey or EDS map is not shifted.
+        """
+        refused = {"lut_offset_stepping": False, "lut_offset_original": None}
+        ext = self._detectorext()
+        try:
+            original = self._parse_lut_offset(ext.get_LUTscansetting() or {})
+        except Exception as exc:
+            original = None
+            why = "the LUT settings could not be read (%s: %s)" % (type(exc).__name__, exc)
+        else:
+            why = ("the controller's LUT read-back has no LUTOffset, so a point's offset "
+                   "could not be checked")
+        if original is None or not hasattr(ext, "set_LUT_offset"):
+            if original is not None:
+                why = "this PyJEM has no set_LUT_offset"
+            print("[WARN] LUT offset stepping refused: %s; a table is loaded per point" % why)
+            return {**refused, "lut_offset_refused": why}
+
+        def restore(ext=ext, original=original):
+            try:
+                self._require_ok(ext.set_LUT_offset(*original),
+                                 "set_LUT_offset(%r, %r)" % original)
+            except Exception as exc:
+                print("[ERROR] restoring the LUT offset to %r failed: %s: %s -- MDP scans "
+                      "may be shifted until it is reset" % (original, type(exc).__name__, exc))
+
+        stack.callback(restore)
+        hold["lut_offset"] = {"original": original, "table_samples": None}
+        print("[INFO]   beam stepped by LUT offset (table loaded once; offset %r restored "
+              "at the end)" % (original,))
+        return {"lut_offset_stepping": True, "lut_offset_refused": None,
+                "lut_offset_original": list(original)}
 
     def mdp_hold_end(self, reason="closed by the client"):
         """Release the held MDP session, if there is one. Never raises."""
@@ -4068,17 +4200,31 @@ class JEOLControl:
             return self.mdp_hold_end(reason="lease expired")
         return None
 
-    def _lut_position(self, ext):
-        """The controller's ``Position`` read-back, or None if it cannot say."""
+    def _lut_readback(self, ext):
+        """``(Position, LUTOffset)`` from one ``get_LUTscansetting``; None each if unread."""
         try:
             setting = ext.get_LUTscansetting() or {}
-            inner = setting.get("LUTScanSetting", setting)
-            position = inner.get("Position")
-            return None if position is None else [[float(v) for v in p] for p in position]
         except Exception as exc:
             print("[WARN] could not read the LUT position: %s: %s"
                   % (type(exc).__name__, exc))
-            return None
+            return None, None
+        inner = setting.get("LUTScanSetting", setting)
+        try:
+            position = inner.get("Position")
+            position = None if position is None else [[float(v) for v in p] for p in position]
+        except Exception:
+            position = None
+        return position, self._parse_lut_offset(setting)
+
+    def _check_lut_offset(self, asked, read):
+        """Raise ``LutOffsetMismatch`` unless the offset read back is the one set."""
+        if read is None:
+            raise LutOffsetMismatch("the LUT offset could not be read back after setting "
+                                    "(%.4f, %.4f)" % asked)
+        if max(abs(a - r) for a, r in zip(asked, read)) > self.MDP_LUT_OFFSET_TOL:
+            raise LutOffsetMismatch("the LUT offset reads (%.4f, %.4f) after (%.4f, %.4f) "
+                                    "was set -- other units, or the call did not take"
+                                    % (read[0], read[1], asked[0], asked[1]))
 
     def _mdp_lut_scan(self, det, table, dwell_us):
         """Run one pass of ``table`` and return a value per entry.
@@ -5694,7 +5840,8 @@ def _dispatch(microscope, msg, lock=None):
                     setup_once=bool(msg.get("setup_once", False)),
                     cache_reads=bool(msg.get("cache_reads", False)),
                     camera_live=bool(msg.get("camera_live", False)),
-                    discard_frames=int(msg.get("discard_frames", 1)))}
+                    discard_frames=int(msg.get("discard_frames", 1)),
+                    lut_offset_stepping=bool(msg.get("lut_offset_stepping", False)))}
     elif instruction == "mdp_hold_end":
         return {"reply_message": "ok", "reply_data": microscope.mdp_hold_end()}
     elif instruction == "release_mdp":

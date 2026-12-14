@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+**The JEOL server changed: re-stage it** (wire schema 1.3). Mock-tested only.
+
+### Added
+
+- **LUT offset stepping for held 4D-STEM scans (`nimbus lut-4dstem
+  --lut-offset`, `run_lut_4dstem(lut_offset_stepping=True)`), off by
+  default.** Loading a one-point table per point (`set_LUTscansetting`) is
+  ~300 ms of a ~0.8 s point on the F200 (2026-11-30). With the option, the
+  table is loaded once at the centre and each point moves it with PyJEM's
+  `set_LUT_offset`. Whether that is faster, and whether the offset is in the
+  table's normalised units, is unverified on the column. The server reads the
+  offset back at every point, before the frame; a mismatch ends the hold and
+  the scan. A controller whose read-back has no `LUTOffset` refuses the mode
+  with a reason and the scan loads a table per point. The offset found when
+  the hold opened is restored on every exit path. Each pattern records how
+  the beam was placed (`positioning`) and the offset read before and after
+  the frame; a change counts as a beam that moved. The run archives
+  `mdp_beam_positioning`, and `mdp_lut_offset_refused` when refused. The
+  carry-over check's live hold runs with offset stepping too, so a beam the
+  offset failed to move fails it.
+
 ## 2.2.1 — unreleased
 
 A calibration fix: the archive no longer passes off a scale measured under one
