@@ -140,9 +140,10 @@ def test_the_fit_is_printed_and_saved_but_not_recorded_without_record(tmp_path, 
     path = tmp_path / "p.npy"
     np.save(path, polycrystal_spots())
     assert _fit([str(path), "--camera-length", "120mm", "--camera", "TVCAM_B",
-                 "--binning", "1x1", "--illumination", "STEM", "--no-plot"]) == 0
+                 "--binning", "1x1", "--illumination", "STEM", "--cm", "8000", "--no-plot"]) == 0
     out = capsys.readouterr().out
     assert "SCALE 0.017" in out and "nimbus ed-calibration add --camera TVCAM_B" in out
+    assert "--cm 8000" in out
     assert not store.exists()
     saved = json.loads((tmp_path / "ed_calibration_fit.json").read_text())
     assert saved["fit"]["scale_inv_nm_per_px"] == pytest.approx(TRUE_SCALE, rel=2e-3)
@@ -155,10 +156,10 @@ def test_record_writes_the_entry_lookup_then_finds(tmp_path, monkeypatch):
     path = tmp_path / "p.npy"
     np.save(path, polycrystal_spots())
     assert _fit([str(path), "--camera-length", "120mm", "--camera", "TVCAM_B",
-                 "--binning", "1x1", "--illumination", "STEM", "--sensor-pitch", "4.6155e-6", "--high-tension",
+                 "--binning", "1x1", "--illumination", "STEM", "--cm", "8000", "--sensor-pitch", "4.6155e-6", "--high-tension",
                  "200e3", "--no-plot", "--record"]) == 0
     scale, source = lookup("TVCAM_B", 0.120, binning=(1, 1), illumination="STEM",
-                           warn=False)
+                           cm=0x8000, warn=False)
     assert scale == pytest.approx(TRUE_SCALE, rel=2e-3) and source == "calibration_file"
 
 
@@ -168,7 +169,7 @@ def test_record_needs_the_word(tmp_path, monkeypatch):
     path = tmp_path / "p.npy"
     np.save(path, polycrystal_spots())
     assert _fit([str(path), "--camera-length", "120mm", "--camera", "TVCAM_B", "--binning",
-                 "1x1", "--illumination", "STEM", "--no-plot", "--record"], ask=lambda _: "yes") == 1
+                 "1x1", "--illumination", "STEM", "--cm", "8000", "--no-plot", "--record"], ask=lambda _: "yes") == 1
     assert not store.exists()
 
 
@@ -178,7 +179,7 @@ def test_an_ambiguous_fit_is_not_recorded(tmp_path, monkeypatch, capsys):
     path = tmp_path / "p.npy"
     np.save(path, zone_001())
     assert _fit([str(path), "--camera-length", "120mm", "--camera", "TVCAM_B", "--binning",
-                 "1x1", "--illumination", "STEM", "--no-plot", "--record"]) == 1
+                 "1x1", "--illumination", "STEM", "--cm", "8000", "--no-plot", "--record"]) == 1
     assert "--innermost" in capsys.readouterr().out and not store.exists()
 
 
@@ -229,5 +230,24 @@ def test_the_figure_is_saved_beside_the_input(tmp_path):
     path = tmp_path / "p.npy"
     np.save(path, polycrystal_spots())
     assert _fit([str(path), "--camera-length", "120mm", "--camera", "TVCAM_B",
-                 "--binning", "1x1", "--illumination", "STEM", "--no-show"]) == 0
+                 "--binning", "1x1", "--illumination", "STEM", "--cm", "8000", "--no-show"]) == 0
     assert (tmp_path / "ed_calibration_fit.png").stat().st_size > 10_000
+
+
+def test_a_npy_needs_the_cm(tmp_path, capsys):
+    path = tmp_path / "p.npy"
+    np.save(path, polycrystal_spots())
+    assert _fit([str(path), "--camera-length", "120mm", "--camera", "TVCAM_B",
+                 "--binning", "1x1", "--illumination", "STEM", "--no-plot"]) == 2
+    assert "does not record the CM" in capsys.readouterr().out
+
+
+def test_the_archive_cm_is_used_and_a_contradiction_refused(run_dir, capsys):
+    """Scans before 2.2.1 carry no CM in their pattern geometry: the event's lens_cm is read."""
+    from nimbus.tools.ed_calibration_fit import load_pattern
+
+    _, ctx = load_pattern(run_dir)
+    assert ctx["geometry"]["cm_dac"] == 0          # the mock column's CM
+    assert _fit([str(run_dir), "--camera", "TVCAM_B", "--illumination", "STEM", "--cm", "8000",
+                 "--no-plot"]) == 2
+    assert "the archive says CM 0x0000 but --cm is 0x8000" in capsys.readouterr().out

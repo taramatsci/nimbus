@@ -1,5 +1,45 @@
 # Changelog
 
+## 2.2.1 — unreleased
+
+A calibration fix: the archive no longer passes off a scale measured under one
+condenser setting as true under another. The JEOL and TFS servers are
+unchanged (no re-stage). Mock-tested only.
+
+### Fixed
+
+- **Diffraction calibrations are keyed by CM.** CM changes the reciprocal
+  scale at a fixed camera length: 8.5 % at 80 mm on the F200 between CM 0 and
+  0x8000 (2026-12-11). Until now one entry was applied at every CM. An entry
+  now names the CM it was measured at (`ed-calibration add --cm 8000`, in
+  hexadecimal as the FLC dialogue shows it), and the JEOL client reads CM
+  through `get_optics_state` to look a pattern up. It reads once per held
+  4D-STEM scan and once per pattern otherwise. A pattern whose CM cannot be
+  read gets no reciprocal axis. Each pattern archives the CM it was matched at
+  (`cm_dac`). `ed-calibration fit` and `plot-4d` take the CM from the archive:
+  from the pattern geometry, or for older scans from the event's `lens_cm`.
+  `--cm` gives it when the archive has neither. CL3 is not in the key: after
+  the alignment it stays fixed for that CM, and focusing goes back to OLf.
+- **Entries recorded before 2.2.1 apply to nothing until given their CM.**
+  `nimbus ed-calibration migrate` shows each one with its note and asks for its
+  CM, after copying the file aside (`ed_calibration.json.before-cm-<time>`).
+  `--camera … --camera-length … --binning … --illumination … --cm …` migrates
+  one entry without asking. `ed-calibration list` shows the CM and flags
+  entries without one. **On the F200, run `nimbus ed-calibration migrate` once
+  after pulling:** the 80 mm and 120 mm STEM entries were measured at CM 0x8000.
+- **Real-space scales say where they came from.** A HAADF frame carries
+  `pixel_size_source`: `vendor_reported` on JEOL and TFS (the instrument's own
+  scale for the magnification, never checked against a specimen). The archive
+  writes it beside each image (`image/acquisition/pixel_size_source`). When CM
+  is under free lens control, it also writes `pixel_size_caveat`. There the
+  instrument's scale is not a specimen distance: on the F200 at 600k the true
+  scale goes from 0.59 to 1.02 nm/px between CM 0 and 0x8000, while the
+  instrument reports 0.65 throughout, and the scan rotates −4.42° per 0x1000.
+  A LUT 4D-STEM archive's `scan_axes_note` says the same, and
+  `scan_axes_scale_source` names the source. The metres themselves, and where
+  the beam goes, are unchanged. A scan-calibration store that measures the
+  scale and moves the beam by it is planned for 2.3.0.
+
 ## 2.2.0 — 2026-12-13
 
 The JEOL and TFS servers behave as in 2.1.0: only their comments changed.

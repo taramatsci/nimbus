@@ -116,14 +116,21 @@ def test_an_uncalibrated_scan_is_calibrated_at_read_from_the_lab_file(tmp_path, 
     scale, why = plot_4d.resolve_scale(d)
     assert scale is None and "--camera" in why
     scale, why = plot_4d.resolve_scale(d, camera="TVCAM_B")
-    assert scale is None and "no calibration on file" in why
-    # Measured after the scan, keyed as the pattern was taken: it applies.
-    C.write_calibration("TVCAM_B", 1500, binning=None, illumination="unknown",
+    assert scale is None and "no calibration on file" in why and "CM 0x0000" in why
+    # Measured after the scan, keyed as the pattern was taken: it applies. The
+    # CM is the event's lens_cm, which every archive records (the mock's is 0).
+    C.write_calibration("TVCAM_B", 1500, binning=None, illumination="unknown", cm=0,
                         scale_inv_nm=0.0123, entered_value=0.0123, entered_unit="1/nm")
     scale, why = plot_4d.resolve_scale(d, camera="TVCAM_B")
     assert scale == pytest.approx(0.0123) and "applied at read" in why
-    # Under another illumination it does not.
+    # Under another illumination it does not, nor at another CM.
     assert plot_4d.resolve_scale(d, camera="TVCAM_B", illumination="STEM")[0] is None
+    with pytest.raises(ValueError, match="the archive says CM 0x0000"):
+        plot_4d.resolve_scale(d, camera="TVCAM_B", cm="8000")
+    # A scan whose archive records no CM at all: --cm supplies it.
+    blind = {**d, "lens_cm": None}
+    assert "does not record the CM" in plot_4d.resolve_scale(blind, camera="TVCAM_B")[1]
+    assert plot_4d.resolve_scale(blind, camera="TVCAM_B", cm="0")[0] == pytest.approx(0.0123)
 
 
 def test_scale_given_on_the_command_line_wins(run_dir):

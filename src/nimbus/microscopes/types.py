@@ -35,6 +35,15 @@ class HAADFFrame:
     unit: str
     rot90_k: int = 0
 
+    #: Where ``pixel_size_m`` came from: one of
+    #: ``metadata.conventions.PIXEL_CALIBRATION_SOURCES`` (``"vendor_reported"``,
+    #: ``"measured"``, ``"unknown"``), or ``None`` for unknown. On JEOL and TFS
+    #: it is ``"vendor_reported"``: the instrument's own scale for the
+    #: magnification, never checked against a specimen. On the F200 that scale
+    #: is 8-10 % off in normal STEM, and in quasi-parallel mode it ignores CM
+    #: altogether (2026-12-11).
+    pixel_size_source: str | None = None
+
 
 @dataclass(slots=True)
 class EDSSpectrum:
@@ -163,6 +172,12 @@ class DiffractionFrame:
     #: camera, they differ in pixel pitch and sensor size, and an archive that
     #: does not say which took the pattern cannot be compared with another.
     camera_name: str | None = None
+
+    #: The CM lens's DAC value the pattern was taken at, as the calibration
+    #: lookup read it: part of the ED calibration key since 2.2.1, because CM
+    #: changes the reciprocal scale at a fixed camera length. ``None`` where it
+    #: was not read, or the vendor supplies its own calibration.
+    cm_dac: int | None = None
 
 
 @dataclass(slots=True)

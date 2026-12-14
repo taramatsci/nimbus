@@ -52,7 +52,7 @@ import os
 import re
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 # =========================================================================
 #  SITE CONFIGURATION — set by ENVIRONMENT, not by editing this file
@@ -829,6 +829,38 @@ PIXEL_CALIBRATION_SOURCES: Final[frozenset[str]] = frozenset(
         "unknown",
     }
 )
+
+
+def pixel_size_source(frame: Any) -> str:
+    """A frame's ``pixel_size_source``, one of ``PIXEL_CALIBRATION_SOURCES``."""
+    source = getattr(frame, "pixel_size_source", None)
+    return source if source in PIXEL_CALIBRATION_SOURCES else "unknown"
+
+
+def pixel_size_caveat(source: str, optics_state: dict | None) -> str | None:
+    """Why a real-space scale is not a specimen distance, or ``None``.
+
+    Said when the scale was not measured and the CM lens is under free lens
+    control. A vendor's scale is for the preset condenser, and CM changes both
+    the true scale and the scan rotation. On the F200 at 600k: 0.59 to 1.02
+    nm/px and −4.42° per 0x1000 from CM 0 to 0x8000, while the instrument
+    reported 0.65 nm/px throughout (2026-12-11). The scan-calibration store
+    that would supply a measured scale is planned for 2.3.0.
+    """
+    if source == "measured":
+        return None
+    lens = ((optics_state or {}).get("lenses") or {}).get("CM") or {}
+    if not lens.get("flc"):
+        return None
+    try:
+        at = f" at 0x{int(lens['value']):04X}"
+    except (KeyError, TypeError, ValueError):
+        at = ""
+    return (f"CM is under free lens control{at}, and this scale was not measured at "
+            "it. An instrument's scale assumes the preset condenser, and changing CM "
+            "changes both the true scale and the scan rotation, so these lengths are "
+            "not specimen distances and the image is rotated by an amount not recorded "
+            "here. Calibrate the scan at this CM against a known specimen to use them.")
 
 
 def _check_site_configuration() -> None:

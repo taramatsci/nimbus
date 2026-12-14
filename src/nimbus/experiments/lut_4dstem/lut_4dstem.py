@@ -49,6 +49,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from ...metadata.conventions import pixel_size_caveat, pixel_size_source
 from ...metadata.sample import SampleSource
 from ...metadata.snapshot import acquisition_metadata
 from ...microscopes.capabilities import LUTPositioner
@@ -667,6 +668,10 @@ class _Cube:
     exposure_requested_s: float = float("nan")
     #: Set by ``read_exposure`` when the camera used another exposure than asked.
     exposure_note: str | None = None
+    #: Where the survey's pixel size, and so the scan axes' metres, came from
+    #: (``HAADFFrame.pixel_size_source``), and what that means (2.2.1).
+    scale_source: str = "unknown"
+    scan_axes_note: str = ""
     _exposure_read: bool = field(default=False, repr=False)
     _frame_dtype: Any = field(default=None, repr=False)
     _last_frame: np.ndarray | None = field(default=None, repr=False)
@@ -823,8 +828,8 @@ class _Cube:
             reference_survey_rot90_k=self.rot90_k,
             positions_note=("normalised MDP lookup-table (x, y), [-1, 1] over the MDP "
                             "survey field; x along columns, y along rows"),
-            scan_axes_note=("metres from the MDP survey's pixel size, which is not "
-                            "independently calibrated on the F200"),
+            scan_axes_scale_source=self.scale_source,
+            scan_axes_note=self.scan_axes_note or scan_axes_note(self.scale_source, None),
             **extra,
         )
 
@@ -1513,7 +1518,11 @@ def _start(microscope, run_files, run, rows_px, cols_px, points, survey, a) -> _
     cube = _Cube(writer=writer, rows_px=np.asarray(rows_px, dtype=float),
                  cols_px=np.asarray(cols_px, dtype=float),
                  reference=np.asarray(survey.image, dtype=np.float32), rot90_k=k,
-                 pixel_size_m=pixel,
+                 pixel_size_m=pixel, scale_source=pixel_size_source(survey),
+                 scan_axes_note=scan_axes_note(
+                     pixel_size_source(survey),
+                     pixel_size_caveat(pixel_size_source(survey),
+                                       (metadata or {}).get("optics_state"))),
                  bf_disc=(float(disc.x), float(disc.y), float(disc.diameter_px)),
                  camera_stall_s=camera_stall_threshold_s(a["ed_kwargs"].get("exposure")),
                  exposure_s=float(a["ed_kwargs"].get("exposure") or np.nan),
@@ -1542,6 +1551,16 @@ def _start(microscope, run_files, run, rows_px, cols_px, points, survey, a) -> _
     return cube
 
 
+def scan_axes_note(source: str, caveat: str | None) -> str:
+    """What the scan axes' metres are worth, for the archive (2.2.1)."""
+    note = (f"metres from the MDP survey's pixel size, {source.replace('_', '-')}: the "
+            "instrument's own scale for the magnification, not checked against a "
+            "specimen (8-10 % off on the F200 in normal STEM, 2026-12-11)"
+            if source == "vendor_reported" else
+            f"metres from the MDP survey's pixel size ({source})")
+    return note + (f". {caveat}" if caveat else "")
+
+
 def pattern_geometry(frame: Any) -> dict[str, Any]:
     """What a later reciprocal calibration needs to know about the patterns."""
     binning = getattr(frame, "binning", None)
@@ -1556,6 +1575,8 @@ def pattern_geometry(frame: Any) -> dict[str, Any]:
         "pixel_to_inv_nm": getattr(frame, "pixel_to_inv_nm", None),
         "calibration_source": getattr(frame, "calibration_source", None),
         "illumination": getattr(frame, "illumination", None),
+        # The ED calibration key's CM (2.2.1), as the lookup read it.
+        "cm_dac": getattr(frame, "cm_dac", None),
         "frame_shape": list(np.asarray(frame.image).shape),
     }
 
@@ -1617,6 +1638,8 @@ def _reopen(sink, rows_px, cols_px, points, survey, min_confidence, allow_unregi
                  reference=np.asarray(reference, dtype=np.float32),
                  rot90_k=int(meta("reference_survey_rot90_k") or 0),
                  pixel_size_m=float(meta("reference_survey_pixel_size_m")),
+                 scale_source=str(meta("scan_axes_scale_source") or "unknown"),
+                 scan_axes_note=str(meta("scan_axes_note") or ""),
                  bf_disc=tuple(float(v) for v in meta("bright_field_disc_px")),
                  shift_px=shift, **arrays)
     resume_index = next(i for i, p in enumerate(points) if not done[p])
