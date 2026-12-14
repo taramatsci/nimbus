@@ -188,6 +188,21 @@ class GunMismatchError(RuntimeError):
     """
 
 
+#: ``JEOLMicroscopeBase._hold_cm`` when no MDP hold is open.
+_NOT_HELD = object()
+
+
+def _vendor_reported(pixel_size_m: float | None) -> str | None:
+    """``HAADFFrame.pixel_size_source`` for a scale the server computed.
+
+    ``1 / (PixelsPerMeter x magnification)``: the instrument's own scale, which
+    FEMTUS agrees with to every digit, and which nothing has checked against a
+    specimen. On the F200 it is 8-10 % off in normal STEM and ignores CM in
+    quasi-parallel mode (2026-12-11). ``None`` where there is no scale.
+    """
+    return None if pixel_size_m is None else "vendor_reported"
+
+
 class JEOLMicroscopeBase:
     """Base for all JEOL instruments. Subclasses override constants only.
 
@@ -197,6 +212,10 @@ class JEOLMicroscopeBase:
 
     #: Which declared model this class is. Subclasses set it.
     MODEL: ModelSpec | None = None
+
+    #: The CM read when the current MDP hold opened, for the ED calibration
+    #: lookup of every pattern inside it; ``_NOT_HELD`` outside a hold.
+    _hold_cm: Any = _NOT_HELD
 
     #: Convention block this instrument's archives are written under. Without
     #: it every JEOL acquisition took the ``vendor="tfs"`` default and recorded
@@ -402,6 +421,7 @@ class JEOLMicroscopeBase:
                 pixel_size_m=survey_pixel_size,
                 unit="m",
                 rot90_k=self.HAADF_ROT90_K,
+                pixel_size_source=_vendor_reported(survey_pixel_size),
             ),
             # np.full, not np.empty * np.nan: the latter READS UNINITIALISED
             # MEMORY, and if those bytes happen to form a signalling NaN the
@@ -451,6 +471,7 @@ class JEOLMicroscopeBase:
             pixel_size_m=pixel_size_m,
             unit="m",
             rot90_k=self.HAADF_ROT90_K,
+            pixel_size_source=_vendor_reported(pixel_size_m),
         )
 
     def acquire_signal_at(
@@ -824,6 +845,7 @@ class JEOLMicroscopeBase:
             pixel_size_m=float(pixel_size_m),
             unit="m",
             rot90_k=int(self.HAADF_ROT90_K),
+            pixel_size_source="vendor_reported",
         )
 
     def start_live_scan(
@@ -1077,6 +1099,7 @@ class JEOLMicroscopeBase:
             pixel_size_m=survey_pixel_size,
             unit="m",
             rot90_k=self.HAADF_ROT90_K,
+            pixel_size_source=_vendor_reported(survey_pixel_size),
         )
         # The spectrum carries its own survey and the point within it. The
         # pixel comes from the fraction that was *sent*, so the record follows
@@ -1220,7 +1243,16 @@ class JEOLMicroscopeBase:
         if camera_live:
             fields["camera_live"] = True
             fields["discard_frames"] = int(discard_frames)
-        reply = dict(self._call("mdp_hold_begin", **fields) or {})
+        # CM is read once here, before the MDP is held, and every pattern in
+        # the hold is calibrated at it: one optics read per point would cost a
+        # round of lens reads in a scan that runs at ~1 s per point, and
+        # nothing changes CM during a held scan.
+        self._hold_cm = self._read_cm()
+        try:
+            reply = dict(self._call("mdp_hold_begin", **fields) or {})
+        except BaseException:
+            self._hold_cm = _NOT_HELD
+            raise
         if (point_settle_s is not None or setup_once) and "setup_once" not in reply:
             warnings.warn("this server ignored the held-point options (point settle, setup "
                           "once): it predates them, so every point keeps the 0.5 s settle and "
@@ -1240,7 +1272,26 @@ class JEOLMicroscopeBase:
 
     def mdp_hold_end(self) -> dict:
         """Release the server's held MDP session (a no-op if none is open)."""
+        self._hold_cm = _NOT_HELD
         return self._call("mdp_hold_end") or {}
+
+    def _read_cm(self) -> int | None:
+        """The CM lens's DAC value now, or ``None`` when it cannot be read.
+
+        Through ``get_optics_state``, which every staged server answers, so the
+        ED calibration key needs no server change. A failed read is ``None``,
+        and a pattern with no CM gets no reciprocal axis.
+        """
+        try:
+            lens = ((self.get_optics_state() or {}).get("lenses") or {}).get("CM")
+            return None if lens is None else int(lens["value"])
+        except Exception:  # noqa: BLE001 - a lost key costs an axis, never the pattern
+            return None
+
+    def _cm_for_calibration(self) -> int | None:
+        """CM as read when the hold opened, or read now outside a hold."""
+        held = self._hold_cm
+        return self._read_cm() if held is _NOT_HELD else held
 
     @contextlib.contextmanager
     def held_mdp(self, lease_s: float | None = None, *,
@@ -1302,13 +1353,18 @@ class JEOLMicroscopeBase:
         illumination = illumination_key(data.get("imaging_mode"), data.get("probe_mode_raw"))
         scale = data.get("pixel_to_inv_nm")
         source = data.get("calibration_source")
+        cm = None
         if scale is None:
+            # Part of the key since 2.2.1: CM moves the reciprocal scale by
+            # 8.5 % at 80 mm between CM 0 and 0x8000 on the F200 (2026-12-11).
+            cm = self._cm_for_calibration()
             shape = getattr(image, "shape", None)
             scale, source = lookup(
                 camera,
                 data.get("camera_length_m"),
                 binning=binning,
                 illumination=illumination,
+                cm=cm,
                 sensor_pitch_m=data.get("sensor_pitch_m"),
                 image_shape=tuple(shape[:2]) if shape is not None else None,
             )
@@ -1330,6 +1386,7 @@ class JEOLMicroscopeBase:
             # the instrument PC knows it — and it travels with the pattern so
             # the archive records which camera took it.
             camera_name=camera,
+            cm_dac=cm,
         )
 
     def acquire_tem_image(

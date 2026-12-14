@@ -48,8 +48,13 @@ def load_pattern(path: str | Path, projection: str = "max") -> tuple[np.ndarray,
     d = average_pattern(path)
     if d["n"] == 0:
         raise ValueError(f"{d['path']} holds no taken patterns")
+    from .plot_4d import archived_cm
+
+    geometry = dict(d.get("geometry") or {})
+    if geometry.get("cm_dac") is None and archived_cm(d) is not None:
+        geometry["cm_dac"] = archived_cm(d)  # the event's lens_cm, for scans before 2.2.1
     return np.asarray(d[projection], dtype=float), {
-        "source": str(d["path"]), "geometry": d.get("geometry"),
+        "source": str(d["path"]), "geometry": geometry or None,
         "projection": projection, "n": d["n"]}
 
 
@@ -57,8 +62,10 @@ def _resolve(args: argparse.Namespace, geometry: dict[str, Any] | None,
              shape: tuple[int, int]) -> dict[str, Any]:
     """Camera, length, binning, pitch and HT: the archive's, or the operator's."""
     from ..metadata.ed_calibration import (
+        cm_key,
         metres_to_mm,
         parse_camera_length_mm,
+        parse_cm,
         parse_illumination,
     )
     from .ed_calibration import _parse_binning
@@ -94,8 +101,17 @@ def _resolve(args: argparse.Namespace, geometry: dict[str, Any] | None,
         raise ValueError("this archive does not record the illumination (scans before "
                          "2026-11-22 did not); give --illumination, e.g. STEM for a 4D-STEM "
                          "scan")
+    archived_cm = g.get("cm_dac")
+    given_cm = parse_cm(args.cm) if getattr(args, "cm", None) else None
+    if archived_cm is not None and given_cm is not None and int(archived_cm) != given_cm:
+        raise ValueError(f"the archive says CM {cm_key(int(archived_cm))} but --cm is "
+                         f"{cm_key(given_cm)}; drop --cm or check the run")
+    cm = given_cm if given_cm is not None else archived_cm
+    if cm is None:
+        raise ValueError("this archive does not record the CM; give --cm as the FLC "
+                         "dialogue showed it when the pattern was taken, e.g. 8000")
     return {"camera": camera, "camera_length_mm": mm, "binning": binning,
-            "illumination": illumination,
+            "illumination": illumination, "cm": int(cm),
             "sensor_pitch_m": args.sensor_pitch or g.get("sensor_pitch_m"),
             "high_tension_v": args.high_tension or g.get("high_tension_v"),
             "image_shape": tuple(int(v) for v in shape)}
@@ -191,6 +207,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--illumination", default=None,
                         help="STEM or TEM/<probe mode> (when the archive lacks it); "
                              "part of the calibration key")
+    parser.add_argument("--cm", default=None, metavar="HEX",
+                        help="the CM the pattern was taken at, hexadecimal (8000 = 0x8000), "
+                             "when the archive lacks it; part of the calibration key")
     parser.add_argument("--sensor-pitch", type=float, default=None,
                         help="m per pixel (4.6155e-6 on the F200); with --high-tension, "
                              "gives the nominal scale as a check and a tie-break")
@@ -270,7 +289,7 @@ def run(args: argparse.Namespace, ask: Callable[[str], str] = input) -> int:
     b = "x".join(map(str, binning)) if binning else "unknown"
     command = (f"nimbus ed-calibration add --camera {setup['camera']} --camera-length "
                f"{setup['camera_length_mm']}mm --binning {b} --illumination "
-               f"{setup['illumination']} --scale {fit.scale_inv_nm:.6g} "
+               f"{setup['illumination']} --cm {setup['cm']:04X} --scale {fit.scale_inv_nm:.6g} "
                f"--unit 1/nm --image-shape {setup['image_shape'][0]}x{setup['image_shape'][1]}"
                + (f" --sensor-pitch {setup['sensor_pitch_m']:.6g}"
                   if setup["sensor_pitch_m"] else ""))
@@ -283,7 +302,7 @@ def run(args: argparse.Namespace, ask: Callable[[str], str] = input) -> int:
         return 2
     if str(ask(f"\nRecord {fit.scale_inv_nm:.6g} nm^-1/px for {setup['camera']} at "
                f"{setup['camera_length_mm']} mm, binning {b}, illumination "
-               f"{setup['illumination']}? Type 'record': ")
+               f"{setup['illumination']}, CM 0x{setup['cm']:04X}? Type 'record': ")
            ).strip().lower() != "record":
         print("not recorded")
         return 1
@@ -291,7 +310,7 @@ def run(args: argparse.Namespace, ask: Callable[[str], str] = input) -> int:
                          f"({', '.join(h for h, _, _ in fit.matches)}), rms "
                          f"{fit.rms_relative:.2%}, {ctx['projection']} of {ctx['source']}")
     where = write_calibration(setup["camera"], setup["camera_length_mm"], binning=binning,
-                              illumination=setup["illumination"],
+                              illumination=setup["illumination"], cm=setup["cm"],
                               scale_inv_nm=fit.scale_inv_nm, entered_value=fit.scale_inv_nm,
                               entered_unit="1/nm", sensor_pitch_m=setup["sensor_pitch_m"],
                               image_shape=setup["image_shape"], note=note)

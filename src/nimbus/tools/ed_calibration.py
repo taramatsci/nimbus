@@ -1,10 +1,11 @@
 """Record what a diffraction camera's pixels are worth in reciprocal space.
 
     nimbus ed-calibration add --camera TVCAM_B --camera-length 300mm \
-        --illumination STEM --scale 0.000614 --unit 1/A
+        --illumination STEM --cm 8000 --scale 0.000614 --unit 1/A
     nimbus ed-calibration list
     nimbus ed-calibration list --camera TVCAM_B
     nimbus ed-calibration fit <run dir> [--record]   # measure it from an Au pattern
+    nimbus ed-calibration migrate                    # give pre-2.2.1 entries their CM
 
 **The instrument cannot answer this and nimbus will not guess it.** FEMTUS
 draws a scalebar on a diffraction pattern but does not persist the number:
@@ -13,8 +14,11 @@ in both MAG and DIFF — the sensor's pixels-per-metre, real space, identical in
 either mode. So the reciprocal scale is measured by the operator against a
 standard and typed in here -- or fitted from an Au pattern with ``fit``.
 
-**Measure it per camera length.** Camera lengths are discrete lens settings and
-do not scale linearly, so one entry does not cover another. A length with no
+**Measure it per camera length and CM.** Camera lengths are discrete lens
+settings and do not scale linearly, so one entry does not cover another. CM
+moves the scale too (8.5 % at 80 mm between CM 0 and 0x8000 on the F200), so
+since 2.2.1 an entry names the CM it was measured at, and an entry recorded
+before that applies to nothing until ``migrate`` gives it one. A length with no
 entry leaves ``pixel_to_inv_nm`` as ``None`` and the archive gets bare index
 axes, which is the honest outcome — and because the inputs are archived with
 every pattern, a calibration measured next month still applies to one taken
@@ -35,11 +39,16 @@ import sys
 from ..metadata.ed_calibration import (
     CALIBRATION_FILE_ENV_VAR,
     ILLUMINATIONS,
+    UNKNOWN_CM,
+    assign_cm,
+    entries_without_cm,
+    parse_cm,
     parse_illumination,
     binning_key,
     STORED_UNIT,
     UNIT_TO_INV_NM,
     calibration_path,
+    cm_key,
     parse_camera_length_mm,
     read_calibrations,
     to_inv_nm,
@@ -63,9 +72,9 @@ def _cmd_list(camera: str | None) -> int:
         store = {k: v for k, v in store.items() if k == camera}
 
     # Counted at the leaf: the store is camera -> length -> binning ->
-    # illumination, so summing a middle level would merge distinct entries.
-    total = sum(len(i) for lengths in store.values() for b in lengths.values()
-                for i in b.values())
+    # illumination -> CM, so summing a middle level would merge distinct entries.
+    total = sum(len(c) for lengths in store.values() for b in lengths.values()
+                for i in b.values() for c in i.values())
     print(f"{total} calibration(s) in {path}")
     if not total:
         print("\n  Nothing measured yet. Every diffraction pattern will carry")
@@ -79,12 +88,13 @@ def _cmd_list(camera: str | None) -> int:
         # 1500 between 100 and 250, which is where an operator looks for a
         # missing entry and does not find it.
         for length in sorted(store[name], key=lambda v: int(v)):
-          for binning, illumination in sorted(
-                  (b, i) for b in store[name][length] for i in store[name][length][b]):
-            entry = store[name][length][binning][illumination]
+          for binning, illumination, cm in sorted(
+                  (b, i, c) for b in store[name][length] for i in store[name][length][b]
+                  for c in store[name][length][b][i]):
+            entry = store[name][length][binning][illumination][cm]
             scale = entry.get("scale_inv_nm")
             line = (f"    {length:>6} mm  bin {binning:<8} {illumination:<12} "
-                    f"{scale:.6g} {STORED_UNIT}")
+                    f"CM {cm:<8} {scale:.6g} {STORED_UNIT}")
             entered = entry.get("entered_unit")
             if entered and entered.lower().replace(" ", "") not in ("1/nm", "nm-1"):
                 line += f"   (entered {entry.get('entered_value'):.6g} {entered})"
@@ -100,6 +110,9 @@ def _cmd_list(camera: str | None) -> int:
                 print(f"             measured on {', '.join(bits)}")
             if entry.get("note"):
                 print(f"             {entry['note']}")
+            if cm == UNKNOWN_CM:
+                print("             recorded before CM was in the key: applies to nothing "
+                      "until `nimbus ed-calibration migrate` gives it its CM")
     return 0
 
 
@@ -135,6 +148,7 @@ def _cmd_add(args) -> int:
         scale_inv_nm = to_inv_nm(args.scale, args.unit)
         binning = _parse_binning(args.binning)
         illumination = parse_illumination(args.illumination)
+        cm = parse_cm(args.cm)
     except ValueError as exc:
         print(f"refused: {exc}")
         return 1
@@ -153,6 +167,7 @@ def _cmd_add(args) -> int:
         millimetres,
         binning=binning,
         illumination=illumination,
+        cm=cm,
         scale_inv_nm=scale_inv_nm,
         entered_value=args.scale,
         entered_unit=args.unit,
@@ -162,7 +177,7 @@ def _cmd_add(args) -> int:
     )
 
     print(f"{args.camera} at {millimetres} mm, binning {binning_key(binning)}, "
-          f"illumination {illumination}: "
+          f"illumination {illumination}, CM {cm_key(cm)}: "
           f"{scale_inv_nm:.6g} {STORED_UNIT}")
     # Echoed whenever a conversion happened, so a factor-of-ten mistake is
     # visible at the moment it is made rather than in a d-spacing months later.
@@ -178,6 +193,86 @@ def _cmd_add(args) -> int:
             "is binned differently from when you measured this."
         )
     return 0
+
+
+def _backup(path) -> str:
+    """Copy the calibration file aside before the migration changes it."""
+    import shutil
+    from datetime import datetime, timezone
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    target = path.with_name(f"{path.name}.before-cm-{stamp}")
+    shutil.copy2(path, target)
+    return str(target)
+
+
+def _cmd_migrate(args, ask=input) -> int:
+    """Give each entry recorded before 2.2.1 the CM it was measured at.
+
+    One-off. The operator states each CM; it is never read off the entry's
+    note, though the note is shown because it is usually where the CM was
+    written down. The file is copied aside first.
+    """
+    path = calibration_path()
+    if path is None or not path.exists():
+        print("No calibration file to migrate"
+              + ("" if path is None else f" ({path} does not exist)") + ".")
+        return 2
+    todo = sorted(entries_without_cm(), key=lambda e: (e[0], int(e[1]), e[2], e[3]))
+    single = any(v is not None for v in (args.camera, args.camera_length, args.cm))
+    if single:
+        missing = [flag for flag, v in (("--camera", args.camera),
+                                        ("--camera-length", args.camera_length),
+                                        ("--illumination", args.illumination),
+                                        ("--cm", args.cm)) if v is None]
+        if missing:
+            print(f"refused: migrating one entry needs {', '.join(missing)} as well")
+            return 1
+        try:
+            mm = parse_camera_length_mm(args.camera_length)
+            binning = binning_key(_parse_binning(args.binning))
+            cm = parse_cm(args.cm)
+        except ValueError as exc:
+            print(f"refused: {exc}")
+            return 1
+        picks = [(args.camera, str(mm), binning, parse_illumination(args.illumination), cm)]
+    else:
+        if not todo:
+            print(f"Nothing to migrate: every entry in {path} names its CM.")
+            return 0
+        print(f"{len(todo)} entr{'y' if len(todo) == 1 else 'ies'} in {path} predate the "
+              "CM key and apply to nothing until given the CM they were measured at.\n"
+              "Give it in hexadecimal as the FLC dialogue shows it (8000 = 0x8000), or "
+              "press Enter to leave an entry as it is.")
+        picks = []
+        for camera, length, binning, lit, entry in todo:
+            print(f"\n  {camera} {length} mm, binning {binning}, {lit}: "
+                  f"{entry.get('scale_inv_nm'):.6g} {STORED_UNIT}, measured "
+                  f"{entry.get('measured_utc', 'when not recorded')}")
+            if entry.get("note"):
+                print(f"  note: {entry['note']}")
+            while True:
+                answer = str(ask("  CM it was measured at: ")).strip()
+                if not answer:
+                    break
+                try:
+                    picks.append((camera, length, binning, lit, parse_cm(answer)))
+                    break
+                except ValueError as exc:
+                    print(f"  {exc}")
+        if not picks:
+            print("\nNothing changed.")
+            return 0
+    print(f"\ncopied the file first to {_backup(path)}")
+    failed = 0
+    for camera, length, binning, lit, cm in picks:
+        try:
+            assign_cm(camera, int(length), binning, lit, cm)
+            print(f"  {camera} {length} mm, binning {binning}, {lit}: now CM {cm_key(cm)}")
+        except ValueError as exc:
+            print(f"  refused: {exc}")
+            failed += 1
+    return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -221,6 +316,11 @@ def main(argv: list[str] | None = None) -> int:
                              "pattern, e.g. the 4D-STEM route) or TEM/<probe mode>. "
                              "Required and never guessed: a scale is only applied "
                              "to patterns taken under the same illumination")
+    adding.add_argument("--cm", required=True, metavar="HEX",
+                        help="the CM lens's DAC value when the standard was measured, "
+                             "in hexadecimal as the FLC dialogue shows it (8000 = 0x8000). "
+                             "Required: CM changes the reciprocal scale at a fixed camera "
+                             "length, so a scale is only applied at the CM it was measured at")
     adding.add_argument("--sensor-pitch", type=float, default=None,
                         help="metres per sensor pixel at the readout used "
                              "(4.6155e-6 on the F200 at full resolution)")
@@ -228,6 +328,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="readout size as ROWSxCOLS, e.g. 2048x2048")
     adding.add_argument("--note", default=None,
                         help="what it was measured against, e.g. 'Au(111) ring'")
+
+    migrating = sub.add_parser(
+        "migrate", help="give entries recorded before 2.2.1 the CM they were measured at")
+    migrating.add_argument("--camera", default=None, help="migrate one entry, without asking")
+    migrating.add_argument("--camera-length", default=None)
+    migrating.add_argument("--binning", default="1x1")
+    migrating.add_argument("--illumination", default=None)
+    migrating.add_argument("--cm", default=None, metavar="HEX")
 
     fitting = sub.add_parser("fit", help="measure the scale from an Au pattern or 4D scan")
     from .ed_calibration_fit import add_arguments
@@ -241,6 +349,8 @@ def main(argv: list[str] | None = None) -> int:
         return run(args)
     if args.action == "list":
         return _cmd_list(args.camera)
+    if args.action == "migrate":
+        return _cmd_migrate(args)
     return _cmd_add(args)
 
 

@@ -23,6 +23,7 @@ from typing import Any
 
 import numpy as np
 
+from ..metadata.conventions import pixel_size_caveat, pixel_size_source
 from .tree import Group, collection, nxdata
 
 #: Name for the NXuser group. NXem declares ``name="userID"`` with
@@ -406,6 +407,17 @@ def build_nxem_tree(
     if haadf is not None:
         image = event.group("image", "NXimage")
         image.children["image_2d"] = _image_2d(haadf)
+        # WHERE THE METRES CAME FROM (2.2.1). Every real-space axis before this
+        # was the instrument's own scale for the magnification, unmarked. On the
+        # F200 that is 8-10 % off in normal STEM and wrong by up to 1.7x with CM
+        # under free lens control, where it also ignores the scan rotation CM
+        # adds (2026-12-11). The caveat says so in the file, beside the axes.
+        if getattr(haadf, "pixel_size_m", None) is not None:
+            source = pixel_size_source(haadf)
+            scale = {"pixel_size_source": source,
+                     "pixel_size_caveat": pixel_size_caveat(source, optics_state)}
+            image.children["acquisition"] = collection(
+                **{k: v for k, v in scale.items() if v is not None})
 
     if tem_image is not None:
         image = event.group("image", "NXimage")
@@ -461,6 +473,10 @@ def build_nxem_tree(
             # The calibration key's illumination, so a calibration measured
             # later is matched to this pattern by the same rule as a live one.
             "illumination": getattr(diffraction, "illumination", None),
+            # The key's CM (2.2.1), as the lookup read it. The event's
+            # ``lens_cm`` says the same for a snapshot taken at the same time;
+            # this is the value the calibration was matched against.
+            "cm_dac": getattr(diffraction, "cm_dac", None),
         }
         binning = getattr(diffraction, "binning", None)
         if binning:

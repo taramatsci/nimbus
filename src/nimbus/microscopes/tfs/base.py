@@ -290,6 +290,8 @@ class TFSMicroscopeBase:
             pixel_size_m=float(cal_x),
             unit=str(unit),
             rot90_k=int(self.HAADF_ROT90_K),
+            # TIA's calibration for the magnification, taken as-is.
+            pixel_size_source="vendor_reported",
         )
 
     def pixel_to_beam_position_m(
@@ -482,7 +484,8 @@ class TFSMicroscopeBase:
         if self.HAADF_ROT90_K:
             haadf_image = np.rot90(haadf_image, k=self.HAADF_ROT90_K)
         haadf = HAADFFrame(
-            image=haadf_image, pixel_size_m=float(cal_x), unit=str(unit)
+            image=haadf_image, pixel_size_m=float(cal_x), unit=str(unit),
+            pixel_size_source="vendor_reported",
         )
         return EDSMap(
             cube=np.asarray(cube, dtype=np.float32),

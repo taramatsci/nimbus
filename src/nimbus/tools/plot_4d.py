@@ -30,6 +30,11 @@ import numpy as np
 #: Where ``DatacubeWriter`` puts the cube (event 0).
 CUBE = "entry/measurement/event_00000/diffraction_4d"
 
+#: The CM lens setting of the event the cube sits in, as the archive records it
+#: for every lens. Read for scans from before 2.2.1, whose ``pattern_geometry``
+#: does not carry the CM the calibration key now needs.
+LENS_CM = "entry/measurement/event_00000/instrument/ebeam_column/lens_cm/power_setting"
+
 
 def _archive(path: str | Path) -> Path:
     path = Path(path)
@@ -76,6 +81,7 @@ def average_pattern(path: str | Path) -> dict[str, Any]:
             "vdf": get("virtual_dark_field"), "hold": None, "params": None,
             "geometry": None, "bf_disc": get("bright_field_disc_px"),
             "archived_scale": None,
+            "lens_cm": int(h[LENS_CM][()]) if LENS_CM in h else None,
         }
         # A cube written with a calibration carries it in its detector axes.
         axis = h.get(f"{CUBE}/image_4d/axis_j")
@@ -113,8 +119,8 @@ def display_range(mean: np.ndarray, *, vmax_percentile: float = 99.5,
 
 def resolve_scale(d: dict[str, Any], *, scale: float | None = None,
                   camera_length: str | None = None, camera: str | None = None,
-                  binning: str | None = None, illumination: str | None = None
-                  ) -> tuple[float | None, str]:
+                  binning: str | None = None, illumination: str | None = None,
+                  cm: str | None = None) -> tuple[float | None, str]:
     """``(nm^-1 per pixel or None, where it came from / why it is absent)``.
 
     In order: given on the command line; the cube's own reciprocal axes; the
@@ -129,13 +135,22 @@ def resolve_scale(d: dict[str, Any], *, scale: float | None = None,
         return d["archived_scale"], "the archive's reciprocal axes"
 
     from ..metadata.ed_calibration import (
+        cm_key,
         lookup,
         parse_camera_length_mm,
+        parse_cm,
         parse_illumination,
     )
     from .ed_calibration import _parse_binning
 
     g = d.get("geometry") or {}
+    cm_value = archived_cm(d)
+    if cm is not None:
+        given = parse_cm(cm)
+        if cm_value is not None and cm_value != given:
+            raise ValueError(f"the archive says CM {cm_key(cm_value)} but --cm is "
+                             f"{cm_key(given)}; drop --cm or check the run")
+        cm_value = given
     length_m = (parse_camera_length_mm(camera_length) / 1000.0 if camera_length
                 else g.get("camera_length_m"))
     name = camera or g.get("camera_name")
@@ -149,12 +164,25 @@ def resolve_scale(d: dict[str, Any], *, scale: float | None = None,
         return None, ("no reciprocal scale: the archive does not record its camera and "
                       "camera length (scans before 2026-11-22); give --camera and "
                       "--camera-length, or --scale")
-    found, _ = lookup(name, length_m, binning=bins, illumination=lit, warn=False)
+    found, _ = lookup(name, length_m, binning=bins, illumination=lit, cm=cm_value,
+                      warn=False)
     b = "x".join(map(str, bins)) if bins else "unknown"
-    where = f"{name}, {round(length_m * 1000)} mm, binning {b}, illumination {lit}"
+    where = (f"{name}, {round(length_m * 1000)} mm, binning {b}, illumination {lit}, "
+             f"CM {cm_key(cm_value)}")
+    if cm_value is None:
+        return None, (f"no reciprocal scale: the archive does not record the CM ({where}); "
+                      "give --cm as the FLC dialogue showed it, e.g. 8000")
     if found is None:
         return None, f"no reciprocal scale: no calibration on file for {where}"
     return float(found), f"calibration file, applied at read ({where})"
+
+
+def archived_cm(d: dict[str, Any]) -> int | None:
+    """The CM the patterns were taken at: the pattern geometry's (2.2.1), else the event's lens."""
+    g = d.get("geometry") or {}
+    if g.get("cm_dac") is not None:
+        return int(g["cm_dac"])
+    return None if d.get("lens_cm") is None else int(d["lens_cm"])
 
 
 def plot(d: dict[str, Any], *, linear: bool = False, vmax_percentile: float = 99.5,
@@ -254,6 +282,9 @@ def main(argv: list[str] | None = None) -> int:
     cal.add_argument("--camera", default=None, help="e.g. TVCAM_B")
     cal.add_argument("--binning", default=None, help="WxH, e.g. 1x1")
     cal.add_argument("--illumination", default=None, help="STEM or TEM/<probe mode>")
+    cal.add_argument("--cm", default=None, metavar="HEX",
+                     help="the CM the scan was taken at, hexadecimal (8000 = 0x8000), "
+                          "when the archive does not record it")
     cal.add_argument("--d-rings", default="", metavar="D1,D2,...",
                      help="draw rings at these d-spacings, angstrom (e.g. Au 2.355,2.039)")
     args = parser.parse_args(argv)
@@ -264,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         scale, source = resolve_scale(d, scale=args.scale, camera_length=args.camera_length,
                                       camera=args.camera, binning=args.binning,
-                                      illumination=args.illumination)
+                                      illumination=args.illumination, cm=args.cm)
         rings = tuple(float(v) for v in args.d_rings.split(",") if v.strip())
     except ValueError as exc:
         print(f"refused: {exc}")
