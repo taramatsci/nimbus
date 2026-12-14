@@ -554,6 +554,11 @@ def test_calibration_source_says_how_the_axis_was_arrived_at():
     assert fields["calibration_source"] == "calibration_file"
 
 
+def test_the_illumination_is_archived_with_the_pattern():
+    """A calibration measured later is matched by the same key as a live one."""
+    assert _built(_pattern(illumination="STEM"))["illumination"] == "STEM"
+
+
 def test_absent_inputs_are_omitted_rather_than_written_as_null():
     """An absent field is 'nobody recorded this'. A null one is a claim."""
     fields = _built(_pattern(camera_length_m=1.5))
@@ -569,3 +574,75 @@ def test_a_pattern_with_no_inputs_at_all_writes_no_collection():
     snap, _ = _snapshot()
     tree = build_nxem_tree(snap, diffraction=_pattern())
     assert tree.get(_ACQUISITION) is None
+
+
+# --- condenser optics in the event's ebeam_column --------------------------
+
+
+def _column(snapshot):
+    tree = build_nxem_tree(snapshot)
+    return tree.get("/entry/measurement/event/instrument/ebeam_column")
+
+
+def test_every_lens_is_written_with_its_dac_count_and_mode():
+    snap, mic = _snapshot()
+    column = _column(snap)
+    lenses = sorted(k for k in column.children if k.startswith("lens_"))
+    assert len(lenses) == 15
+    cl3 = column.children["lens_cl3"]
+    assert cl3.nx_class == "NXelectromagnetic_lens"
+    assert cl3.children["name"].value == "CL3"
+    assert cl3.children["power_setting"].value == 0xAC00
+    assert cl3.children["power_setting"].units == "counts"
+    assert cl3.children["mode"].value == "preset"
+
+
+def test_a_lens_under_free_control_says_so():
+    snap, mic = _snapshot()
+    mic.set_lens_flc("CM", 0x0100)
+    snap = acquisition_snapshot(mic, sample_id=SAMPLE)
+    cm = _column(snap).children["lens_cm"]
+    assert cm.children["power_setting"].value == 0x0100
+    assert cm.children["mode"].value == "free lens control"
+
+
+def test_no_lens_claims_a_current():
+    """A DAC count in an NX_CURRENT field would claim tens of kiloamperes."""
+    snap, _ = _snapshot()
+    column = _column(snap)
+    for name, node in column.children.items():
+        if name.startswith(("lens_", "deflector_")):
+            assert "current" not in node.children, name
+
+
+def test_deflectors_are_named_and_their_counts_are_in_the_collection():
+    snap, _ = _snapshot()
+    column = _column(snap)
+    ba1 = column.children["deflector_ba1"]
+    assert ba1.nx_class == "NXdeflector"
+    assert "CLA1" in ba1.children["name"].value
+    raw = column.children["nimbus_optics"]
+    assert raw.nx_class == "NXcollection"
+    assert raw.children["deflector_ba1_dac"].value == [0x7800, 0x7EE0]
+    assert raw.children["spot_size_index_base"].value == 0
+
+
+def test_an_instrument_without_optics_control_says_why():
+    class NoOptics:
+        MODEL_NAME = "mock"
+
+    snap = acquisition_snapshot(NoOptics(), sample_id=SAMPLE)
+    assert snap["optics_state"] is None
+    assert "OpticsControl" in snap["unavailable_reasons"]["optics_state"]
+
+
+def test_a_failed_optics_read_does_not_cost_the_acquisition():
+    _, mic = _snapshot()
+
+    def broken():
+        raise RuntimeError("TEMError: [Lens] An error was returned")
+
+    mic.get_optics_state = broken
+    snap = acquisition_snapshot(mic, sample_id=SAMPLE)
+    assert snap["optics_state"] is None
+    assert "get_optics_state failed" in snap["unavailable_reasons"]["optics_state"]

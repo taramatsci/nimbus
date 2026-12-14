@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from nimbus.microscopes.mock import MockMicroscope
-from nimbus.workflows.live_view import LiveView, live_view, remote_recenter
+from nimbus.procedures.live_view import LiveView, live_view, remote_recenter
 
 
 def test_liveview_headless_update_does_not_raise(capsys):

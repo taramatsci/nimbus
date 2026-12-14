@@ -36,6 +36,7 @@ def test_the_tools_directory_is_covered():
     That is the failure this table invites: the tool works, has a ``main()``,
     and simply cannot be run by anybody who does not read the source.
     """
+    import importlib
     import pathlib
 
     import nimbus.tools
@@ -53,6 +54,14 @@ def test_the_tools_directory_is_covered():
         for name, (module_name, _help) in COMMANDS.items()
         if module_name.startswith("nimbus.tools.")
     }
+
+    # A helper is part of another command and has no main() of its own; each
+    # is named here, so a tool cannot slip out of the table by being called one.
+    helpers = {"ed-calibration-fit": "the `fit` action of `nimbus ed-calibration`"}
+    for name in helpers:
+        module = importlib.import_module("nimbus.tools." + name.replace("-", "_"))
+        assert not hasattr(module, "main"), f"{name} has a main(): put it in the table"
+    on_disk -= set(helpers)
 
     assert on_disk == declared, (
         f"tools/ and the command table disagree: only on disk {on_disk - declared}, "

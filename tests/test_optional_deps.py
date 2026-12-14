@@ -142,12 +142,24 @@ def test_the_server_needs_neither_nimbus_nor_the_analysis_stack():
         "is another file that has to travel with it."
     )
 
+    import sys
+
+    # Python's own list of standard-library modules rather than a hand-kept
+    # subset: the property is "stdlib only", and a hand list both drifts and
+    # wrongly flags stdlib modules nobody thought to add (inspect, re and
+    # subprocess, when runlock started reporting the server's build).
     runlock = ast.parse(pathlib.Path("src/nimbus/servers/runlock.py").read_text())
-    third_party = {
-        node.names[0].name.split(".")[0]
+    imported = {
+        alias.name.split(".")[0]
         for node in ast.walk(runlock)
         if isinstance(node, ast.Import)
-    } - {"time", "os", "sys", "json", "pathlib", "threading"}
+        for alias in node.names
+    } | {
+        (node.module or "").split(".")[0]
+        for node in ast.walk(runlock)
+        if isinstance(node, ast.ImportFrom) and not node.level
+    }
+    third_party = imported - set(sys.stdlib_module_names) - {"__future__"}
     assert not third_party, f"runlock.py gained third-party imports: {third_party}"
 
 
@@ -158,8 +170,8 @@ def test_the_server_needs_neither_nimbus_nor_the_analysis_stack():
     "module, feature",
     [
         ("nimbus.processing.particle_finding", "Particle finding"),
-        ("nimbus.workflows.autofocus", "Autofocus"),
-        ("nimbus.workflows.stage_alignment", "Stage alignment"),
+        ("nimbus.procedures.autofocus", "Autofocus"),
+        ("nimbus.procedures.stage_alignment", "Stage alignment"),
     ],
 )
 def test_an_analysis_module_names_the_extra_it_needs(without_analysis, module, feature):
@@ -277,20 +289,20 @@ def test_the_acquisition_chain_survives_the_web_stack_being_absent(without_compa
 def test_a_light_workflow_does_not_drag_in_a_heavy_sibling(without_analysis):
     """``eds_map_scan`` needs nothing from the analysis stack.
 
-    It used to require all of it anyway: ``workflows/__init__.py`` eagerly
+    It used to require all of it anyway: ``workflows/__init__.py`` (now ``procedures/``) eagerly
     imported ``autofocus`` (scikit-learn) and ``stage_alignment``
     (scikit-image), and importing any submodule runs the package ``__init__``.
     So the EDS-map experiment depended on a Gaussian process regressor it
     never calls.
     """
-    importlib.import_module("nimbus.workflows.eds_map_scan")
-    importlib.import_module("nimbus.workflows.grid_scan")
+    importlib.import_module("nimbus.procedures.eds_map_scan")
+    importlib.import_module("nimbus.procedures.grid_scan")
     importlib.import_module("nimbus.experiments.eds_map")
 
 
 def test_importing_the_package_root_is_free(without_analysis):
-    """``import nimbus.workflows`` / ``nimbus.processing`` must not import them."""
-    importlib.import_module("nimbus.workflows")
+    """``import nimbus.procedures`` / ``nimbus.processing`` must not import them."""
+    importlib.import_module("nimbus.procedures")
     importlib.import_module("nimbus.processing")
 
     for name in ANALYSIS_MODULES:
@@ -299,7 +311,7 @@ def test_importing_the_package_root_is_free(without_analysis):
 
 def test_the_lazy_exports_still_export(without_analysis):
     """Laziness must not quietly drop a name from the public surface."""
-    workflows = importlib.import_module("nimbus.workflows")
+    workflows = importlib.import_module("nimbus.procedures")
     processing = importlib.import_module("nimbus.processing")
 
     assert set(workflows.__all__) == {
@@ -343,14 +355,14 @@ def test_a_lazy_name_survives_being_looked_up_twice():
     """The submodule must not shadow the function it exports.
 
     ``eds_map_scan`` is both a module and the function inside it. Importing
-    the module binds it as an attribute of ``nimbus.workflows``, and module
+    the module binds it as an attribute of ``nimbus.procedures``, and module
     ``__getattr__`` only runs when normal lookup *fails* — so a naive
     implementation returns the function once and the module ever after. The
     first call works, the second raises ``TypeError: 'module' object is not
     callable``, and the traceback points at the caller rather than at the
     export.
     """
-    import nimbus.workflows as workflows
+    import nimbus.procedures as workflows
 
     first = workflows.eds_map_scan
     second = workflows.eds_map_scan
@@ -358,15 +370,17 @@ def test_a_lazy_name_survives_being_looked_up_twice():
     assert first is second
     assert callable(first), "the submodule shadowed the function it exports"
 
-    from nimbus.workflows import eds_map_scan
+    from nimbus.procedures import eds_map_scan
 
     assert callable(eds_map_scan)
 
 
 def test_every_export_resolves_when_the_stack_is_present():
     """With the extra installed, every lazy name still reaches its object."""
+    for module in ANALYSIS_MODULES:
+        pytest.importorskip(module, reason="the `analysis` extra")
     import nimbus.processing as processing
-    import nimbus.workflows as workflows
+    import nimbus.procedures as workflows
 
     for name in workflows.__all__:
         assert getattr(workflows, name) is not None

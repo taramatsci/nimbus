@@ -1003,7 +1003,7 @@ def test_07c_backlash_or_calibration():
 
     Backlash is already known on this class of stage — a 100 nm out-and-back
     move left a measurable residual during the PR 2 smoke test, which is why
-    ``workflows/stage_alignment.py`` exists — and 7b's 195 nm step is squarely
+    ``procedures/stage_alignment.py`` exists — and 7b's 195 nm step is squarely
     in that range.
 
     All steps run in **one direction**, with no reversal, so slack is taken up
@@ -1123,7 +1123,7 @@ def test_07c_backlash_or_calibration():
         _detail(f"=> BACKLASH CONFIRMED: the first {slack_steps} step(s) fell")
         _detail(f"   short by {missing * implied_nm:.0f} nm of take-up in total.")
         _detail("   Any move after a direction change needs slack absorbed —")
-        _detail("   which is what workflows/stage_alignment.py exists for.")
+        _detail("   which is what procedures/stage_alignment.py exists for.")
         _detail("")
 
     if 0.85 <= ratio <= 1.18:

@@ -17,10 +17,13 @@ from the schema alone:
 
 from __future__ import annotations
 
+import json
+
 from typing import Any
 
 import numpy as np
 
+from ..metadata.conventions import pixel_size_caveat, pixel_size_source
 from .tree import Group, collection, nxdata
 
 #: Name for the NXuser group. NXem declares ``name="userID"`` with
@@ -110,6 +113,65 @@ def _optics_group(parent: Group, state: dict[str, Any]) -> None:
 
     dose = state.get("_dose") or {}
     optics.field("dose_management", dose.get("dose_management"))
+
+
+#: What each alignment deflector is, for ``NXdeflector/name``: the operator's
+#: panel name and the PyJEM call it was identified as (F200, 2026-11-09).
+_DEFLECTOR_NAMES = {
+    "BA1": "Beam Align 1, shift (Def3 CLA1)",
+    "BA2": "Beam Align 2, tilt (Def3 CLA2)",
+    "CL_STIG": "condenser stigmator (Def3 CLs)",
+    "PLA": "projector lens alignment (Def3 PLA)",
+    "SPOT_A": "spot alignment (Def3 SpotA)",
+}
+
+
+def _column_settings(column: Group, optics: dict[str, Any]) -> None:
+    """Every lens and alignment deflector setting, as the raw DAC integers.
+
+    **Lenses** go in ``NXelectromagnetic_lens`` groups with the DAC count in
+    ``power_setting``, which NXem defines for exactly this: "descriptor for the
+    lens excitation when the exact technical details are unknown ... can still
+    give useful context to reproduce the lens setting". ``current`` is left
+    empty on purpose. The count drives the coil current, but the conversion is
+    not exposed, and a count written into an ``NX_CURRENT`` field would claim
+    tens of thousands of amperes -- the validator enforces the unit category,
+    so the only way to make it pass would be to make it false. ``mode`` says
+    whether the lens was under free lens control or following its preset,
+    which is the difference between a value someone set and one the
+    microscope chose.
+
+    **Deflectors** get an ``NXdeflector`` with their name. NXdeflector has no
+    field for a raw setting (only voltage, current and a spatial offset), so
+    their ``[x, y]`` counts go in the ``NXcollection`` beside them.
+    """
+    for name, lens in sorted((optics.get("lenses") or {}).items()):
+        group = column.group(f"lens_{name.lower()}", "NXelectromagnetic_lens")
+        group.field("name", name)
+        group.field("power_setting", int(lens["value"]), units="counts")
+        group.field("mode", "free lens control" if lens.get("flc") else "preset")
+
+    raw: dict[str, Any] = {}
+    for name, xy in sorted((optics.get("deflectors") or {}).items()):
+        group = column.group(f"deflector_{name.lower()}", "NXdeflector")
+        group.field("name", _DEFLECTOR_NAMES.get(name, name))
+        raw[f"deflector_{name.lower()}_dac"] = [int(xy[0]), int(xy[1])]
+
+    mode = optics.get("function_mode") or {}
+    if mode.get("name"):
+        column.field(
+            "operation_mode",
+            " ".join(str(p) for p in (mode.get("imaging_mode"), mode["name"]) if p),
+        )
+        if mode.get("index") is not None:
+            raw["function_mode_index"] = int(mode["index"])
+
+    if optics.get("spot_size_index") is not None:
+        raw["spot_size_index"] = int(optics["spot_size_index"])
+    if optics.get("spot_size_index_base") is not None:
+        raw["spot_size_index_base"] = int(optics["spot_size_index_base"])
+    raw["dac_range"] = "0..65535, the instrument's I/O output value (JEOL Lens3/Def3)"
+    column.children["nimbus_optics"] = collection(**raw)
 
 
 def _stage_group(parent: Group, snapshot: dict[str, Any]) -> None:
@@ -281,6 +343,7 @@ def build_nxem_tree(
     eds_spectrum: Any = None,
     eds_cube: Any = None,
     diffraction: Any = None,
+    tem_image: Any = None,
 ) -> Group:
     """Assemble one NXentry from a snapshot and whichever arrays were acquired.
 
@@ -330,15 +393,50 @@ def build_nxem_tree(
     # The per-event instrument group is only created when it will be filled:
     # the validator demands ebeam_column inside it, so an empty shell built
     # just to hold optics fails where writing nothing passes.
-    if any(state.get(k) is not None for k in ("defocus", "magnification")):
+    optics_state = snapshot.get("optics_state")
+    if optics_state or any(
+        state.get(k) is not None for k in ("defocus", "magnification")
+    ):
         event_instrument = event.group("instrument", "NXem_instrument")
-        event_instrument.group("ebeam_column", "NXebeam_column")
+        column = event_instrument.group("ebeam_column", "NXebeam_column")
         _optics_group(event_instrument, state)
         _stage_group(event_instrument, snapshot)
+        if optics_state:
+            _column_settings(column, optics_state)
 
     if haadf is not None:
         image = event.group("image", "NXimage")
         image.children["image_2d"] = _image_2d(haadf)
+        # WHERE THE METRES CAME FROM (2.2.1). Every real-space axis before this
+        # was the instrument's own scale for the magnification, unmarked. On the
+        # F200 that is 8-10 % off in normal STEM and wrong by up to 1.7x with CM
+        # under free lens control, where it also ignores the scan rotation CM
+        # adds (2026-12-11). The caveat says so in the file, beside the axes.
+        if getattr(haadf, "pixel_size_m", None) is not None:
+            source = pixel_size_source(haadf)
+            scale = {"pixel_size_source": source,
+                     "pixel_size_caveat": pixel_size_caveat(source, optics_state)}
+            image.children["acquisition"] = collection(
+                **{k: v for k, v in scale.items() if v is not None})
+
+    if tem_image is not None:
+        image = event.group("image", "NXimage")
+        image.children["image_2d"] = _image_2d(
+            tem_image, signal_name="real-space camera intensity"
+        )
+        conditions = {
+            "sensor_pixel_size_m": getattr(
+                tem_image, "sensor_pixel_size_m", None
+            ),
+            "exposure_s": getattr(tem_image, "exposure_s", None),
+            "camera_name": getattr(tem_image, "camera_name", None),
+        }
+        binning = getattr(tem_image, "binning", None)
+        if binning:
+            conditions["binning"] = f"{int(binning[0])}x{int(binning[1])}"
+        conditions = {k: v for k, v in conditions.items() if v is not None}
+        if conditions:
+            image.children["acquisition"] = collection(**conditions)
 
     if diffraction is not None:
         pattern = event.group("diffraction", "NXimage")
@@ -372,6 +470,13 @@ def build_nxem_tree(
             # must be able to tell a measured axis from a derived one without
             # knowing which vendor wrote the file.
             "calibration_source": getattr(diffraction, "calibration_source", None),
+            # The calibration key's illumination, so a calibration measured
+            # later is matched to this pattern by the same rule as a live one.
+            "illumination": getattr(diffraction, "illumination", None),
+            # The key's CM (2.2.1), as the lookup read it. The event's
+            # ``lens_cm`` says the same for a snapshot taken at the same time;
+            # this is the value the calibration was matched against.
+            "cm_dac": getattr(diffraction, "cm_dac", None),
         }
         binning = getattr(diffraction, "binning", None)
         if binning:
@@ -458,6 +563,9 @@ def build_nxem_tree(
         # in TEM mode, where it means nothing.
         imaging_mode=state.get("imaging_mode"),
         function_mode=state.get("function_mode"),
+        # Illumination mode, likewise without an NXem term; null in STEM, where
+        # GetProbeMode's meaning is unestablished (see metadata/fields.py).
+        probe_mode=state.get("probe_mode"),
         # The honest-nulls record. Kept in the file, not only in the log,
         # because a reader years later needs to distinguish "not measured"
         # from "not recorded".
@@ -467,6 +575,13 @@ def build_nxem_tree(
         # the archive said what was missing and never why.
         unavailable_reasons=[unavailable_reason(snapshot, path) for path in nulls],
         unverified_conventions=sorted(snapshot.get("unverified_conventions", [])),
+        # What the run was asked to do -- dwell, settle, beam position, and a
+        # workflow's own decisions under ``caller`` -- as JSON text. Until
+        # 2026-12-13 the snapshot's ``parameters`` reached no field outside the
+        # 4D-STEM datacube, so a point or particle run could not be replayed
+        # from its archive. Written once per run, from the run's first snapshot.
+        run_parameters=(None if snapshot.get("parameters") is None
+                        else json.dumps(snapshot["parameters"], default=str)),
     )
     return root
 

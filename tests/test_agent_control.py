@@ -307,12 +307,18 @@ def test_a_run_without_an_archive_is_not_success(coordinator, monkeypatch):
 
 
 def test_unconfirmed_cleanup_disables_further_actions(coordinator, monkeypatch):
-    original = coordinator._scope.get_beam_blanked
-    readings = iter([True, False])
-    monkeypatch.setattr(coordinator._scope, "get_beam_blanked", lambda: next(readings))
+    original = coordinator._scope.get_beam_blanked, coordinator._scope.set_beam_blanked
+    # Blanked whenever asked, until the coordinator's own blank after the run:
+    # that one cannot be confirmed. Not a fixed list of readings, because a run
+    # reads the blank state itself as a pre/postcondition (main, H-5).
+    blanked_by_cleanup = []                             # every set_beam_blanked value
+    monkeypatch.setattr(coordinator._scope, "set_beam_blanked", blanked_by_cleanup.append)
+    monkeypatch.setattr(coordinator._scope, "get_beam_blanked", lambda: True not in blanked_by_cleanup)
     with pytest.raises(AgentError, match="blanking_unconfirmed"):
         coordinator.approve(request(coordinator))
-    monkeypatch.setattr(coordinator._scope, "get_beam_blanked", original)
+    assert blanked_by_cleanup == [False, True]          # unblanked to acquire, blanked after
+    monkeypatch.setattr(coordinator._scope, "get_beam_blanked", original[0])
+    monkeypatch.setattr(coordinator._scope, "set_beam_blanked", original[1])
     with pytest.raises(AgentError, match="faulted"):
         request(coordinator)
 

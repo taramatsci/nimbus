@@ -918,9 +918,9 @@ def _restore_bookmark(
 
     The pose arrives embedded in the command (the companion resolved the id
     before queuing it), so this is the same call a notebook would make —
-    :func:`nimbus.workflows.stage_bookmark.restore_state`, which already knows
+    :func:`nimbus.procedures.stage_bookmark.restore_state`, which already knows
     the ordering and backlash discipline the tilt series uses. Imported lazily:
-    the workflows package pulls in the analysis stack, and a relay loop that
+    the procedures package pulls in the analysis stack, and a relay loop that
     never restores a bookmark should not pay for it at import time.
 
     v1 restores the stage only. Beta stays where it is (a single-tilt holder
@@ -928,7 +928,7 @@ def _restore_bookmark(
     shift and defocus, neither of which the companion records — silently
     undoing an autofocus is not something a click on a thumbnail should do.
     """
-    from nimbus.workflows.stage_bookmark import StageBookmark, restore_state
+    from nimbus.procedures.stage_bookmark import StageBookmark, restore_state
 
     pose: dict[str, float] = {}
     for field in ("x", "y", "z", "alpha", "beta"):

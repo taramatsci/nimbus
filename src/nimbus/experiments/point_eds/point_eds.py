@@ -104,6 +104,8 @@ def _run_point(
     run_id: Optional[str] = None,
     elements: Optional[list[str]] = None,
     decisions: Sequence[Mapping[str, Any]] = (),
+    settle_s: float = 0.0,
+    extra_parameters: Optional[dict] = None,
 ) -> PointEDSResult:
     """The shared core. Callers use the three named entry points below.
 
@@ -115,7 +117,8 @@ def _run_point(
 
     Workflow:
       1. Acquire a HAADF survey, parking the beam at ``beam_position_m``.
-      2. If ``run_eds``: acquire EDS at that beam position.
+      2. If ``run_eds``: wait ``settle_s`` after the parking, then acquire
+         EDS at that beam position.
       3. If ``run_ed``: acquire an electron diffraction pattern.
 
     Returns a ``PointEDSResult`` with whichever modalities were acquired.
@@ -184,6 +187,15 @@ def _run_point(
 
     if save_dir is not None:
         warn_save_dir_deprecated("point_eds")
+    if settle_s < 0:
+        raise ValueError(f"settle_s must be >= 0, got {settle_s}")
+    # The caller's decisions (a workflow's choice of this point), archived as
+    # given so the session can be replayed from the archive. Checked here,
+    # before the column is touched.
+    caller = None
+    if extra_parameters is not None:
+        import json
+        caller = json.loads(json.dumps(extra_parameters))
 
     with archived_run(
         "point_eds",
@@ -197,6 +209,7 @@ def _run_point(
 
         with run_context(
             "point_eds",
+            microscope=microscope,
             sink=sink,
             run_id=run_files.run_id,
             sample_id=sample_id,
@@ -213,6 +226,8 @@ def _run_point(
             external_scan = run_eds and hasattr(microscope, "acquire_eds_with_survey")
 
             if external_scan:
+                # The external controller parks and collects in one call, so
+                # there is no gap to settle in; settle_s is not applied here.
                 if beam_fraction is None:
                     raise ValueError(
                         "this instrument positions EDS through an external scan "
@@ -246,6 +261,9 @@ def _run_point(
                         raise TypeError(
                             "run_eds=True requires an EDSSpectrometer microscope."
                         )
+                    if settle_s > 0:
+                        import time
+                        time.sleep(float(settle_s))
                     eds = microscope.acquire_eds(
                         beam_position=beam_position_m,
                         dwell=eds_dwell,
@@ -321,6 +339,9 @@ def _run_point(
                     "spot_size": eds_spot_size if run_eds else ed_spot_size,
                     "eds_spot_size": eds_spot_size if run_eds else None,
                     "ed_spot_size": ed_spot_size if run_ed else None,
+                    "settle_s": (float(settle_s)
+                                 if run_eds and not external_scan else None),
+                    "caller": caller,
                 },
             )
 
@@ -402,12 +423,19 @@ def run_point_eds(
     run_id: Optional[str] = None,
     elements: Optional[list[str]] = None,
     decisions: Sequence[Mapping[str, Any]] = (),
+    settle_s: float = 0.0,
+    extra_parameters: Optional[dict] = None,
 ) -> PointEDSResult:
     """HAADF survey, beam parked, then **one EDS spectrum**. No diffraction.
 
     ``beam_fraction`` is required on an instrument whose EDS runs on a separate
     scan controller — JEOL addresses that field as a fraction in ``[-1, 1]``
     rather than in metres, and metres cannot be converted for it.
+
+    ``settle_s``: seconds between parking the beam and the spectrum (TEM-raster
+    route only; the external controller parks and collects in one call).
+    ``extra_parameters``: the caller's decisions, archived under
+    ``run_parameters.caller`` (e.g. which particle, found how, confirmed by whom).
     """
     return _run_point(
         microscope, sample_id=sample_id, note=note, sample_source=sample_source,
@@ -418,7 +446,8 @@ def run_point_eds(
         eds_dwell_time_raw=eds_dwell_time_raw, dispersion_index=dispersion_index,
         spot_size=spot_size, run_ed=False, save_dir=save_dir,
         data_root=data_root, save_basename=save_basename, sink=sink,
-        run_id=run_id, elements=elements, decisions=decisions,
+        run_id=run_id, elements=elements, decisions=decisions, settle_s=settle_s,
+        extra_parameters=extra_parameters,
     )
 
 

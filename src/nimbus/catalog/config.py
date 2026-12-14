@@ -45,10 +45,13 @@ CA_BUNDLE_ENV_VAR = "NIMBUS_CATALOG_CA_BUNDLE"
 INSECURE_ENV_VAR = "NIMBUS_CATALOG_INSECURE"
 
 #: Payloads at or above this size are left outside the catalog and referenced.
-#: **Unset until MinIO exists** — Phase 0 item 4 left it open, and guessing a
-#: threshold would mean either uploading something that should be external or
-#: externalising something that could simply have been uploaded.
-DEFAULT_UPLOAD_MAX_BYTES: int | None = None
+#: **250 MB (decimal), user decision 2026-11-11**, once the large-tier uploader
+#: existed (``runs/large_tier.py``). Was unset until then: Phase 0 item 4 left
+#: it open, because guessing a threshold would mean either uploading something
+#: that should be external or externalising something that could simply have
+#: been uploaded. Above it -- any real 4D-STEM datacube -- the archive goes to
+#: the large tier (MinIO) and the record carries its URI, size and SHA-256.
+DEFAULT_UPLOAD_MAX_BYTES: int | None = 250_000_000
 
 
 @dataclass(frozen=True, slots=True)

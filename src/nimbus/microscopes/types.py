@@ -35,6 +35,15 @@ class HAADFFrame:
     unit: str
     rot90_k: int = 0
 
+    #: Where ``pixel_size_m`` came from: one of
+    #: ``metadata.conventions.PIXEL_CALIBRATION_SOURCES`` (``"vendor_reported"``,
+    #: ``"measured"``, ``"unknown"``), or ``None`` for unknown. On JEOL and TFS
+    #: it is ``"vendor_reported"``: the instrument's own scale for the
+    #: magnification, never checked against a specimen. On the F200 that scale
+    #: is 8-10 % off in normal STEM, and in quasi-parallel mode it ignores CM
+    #: altogether (2026-12-11).
+    pixel_size_source: str | None = None
+
 
 @dataclass(slots=True)
 class EDSSpectrum:
@@ -151,12 +160,54 @@ class DiffractionFrame:
     #: derived one without knowing which vendor wrote the file.
     calibration_source: str | None = None
 
+    #: The illumination the pattern was formed under, as the ED calibration
+    #: key: ``"STEM"``, ``"TEM/<probe mode>"``, ``"TEM/unknown"`` or
+    #: ``"unknown"`` (``metadata.ed_calibration.illumination_key``). ``None``
+    #: where the vendor supplies its own calibration and no key is needed.
+    illumination: str | None = None
+
     #: Which camera produced the pattern, in the instrument's own name for it
     #: (``TVCAM_B`` on the F200, ``BM-Ceta`` on the Themis). Same argument as
     #: ``scan_controller`` on a frame: a microscope can carry more than one
     #: camera, they differ in pixel pitch and sensor size, and an archive that
     #: does not say which took the pattern cannot be compared with another.
     camera_name: str | None = None
+
+    #: The CM lens's DAC value the pattern was taken at, as the calibration
+    #: lookup read it: part of the ED calibration key since 2.2.1, because CM
+    #: changes the reciprocal scale at a fixed camera length. ``None`` where it
+    #: was not read, or the vendor supplies its own calibration.
+    cm_dac: int | None = None
+
+
+@dataclass(slots=True)
+class TEMCameraFrame:
+    """Real-space image acquired by a TEM camera.
+
+    ``sensor_pixel_size_m`` is the physical pitch on the camera sensor, not a
+    calibrated specimen pixel size. It must not be used as the image's spatial
+    axis without a magnification calibration.
+    """
+
+    image: np.ndarray
+    sensor_pixel_size_m: float | None = None
+    binning: tuple[int, int] | None = None
+    exposure_s: float | None = None
+    camera_name: str | None = None
+
+
+@dataclass(slots=True)
+class HeldBeamPattern:
+    """A diffraction pattern taken with the beam held at an MDP LUT position.
+
+    ``beam`` is what the server could see of where the beam was: ``requested``
+    (normalised ``[x, y]``), ``signal`` (detector mean at the point just before
+    the exposure), ``lut_position_before`` / ``lut_position_after`` (the
+    controller's own read-back either side of it) and timing.
+    """
+
+    frame: DiffractionFrame
+    beam: dict
 
 
 class ScreenPosition(str, Enum):

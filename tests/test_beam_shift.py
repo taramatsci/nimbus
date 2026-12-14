@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from scipy.ndimage import shift as ndshift
+
+ndshift = pytest.importorskip("scipy.ndimage", reason="the `analysis` extra").shift
 
 from nimbus.microscopes.capabilities import CapabilityUnavailableError
 from nimbus.microscopes.types import HAADFFrame
-from nimbus.workflows.beam_shift import (
+from nimbus.procedures.beam_shift import (
     beam_shift_for_measured_displacement,
     calibrate_beam_shift,
     null_residual,

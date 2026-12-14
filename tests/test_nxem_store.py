@@ -503,3 +503,25 @@ def test_an_empty_payload_is_still_legal(tmp_path):
     sink.open("run-1", snap)
     sink.append(0, {})  # must not raise
     sink.close()
+
+
+def test_lens_dac_counts_survive_the_store_as_integers(tmp_path):
+    """The Zarr round trip once turned a uint attribute into a float (JSON).
+
+    A DAC count that comes back as 44032.0 still looks right and no longer is
+    what the panel shows, so the integer type is checked after packaging.
+    """
+    import h5py
+
+    sink = ZarrSink(tmp_path / "run.zarr")
+    _run(sink, steps=1)
+    sink.close()
+    out = package(tmp_path / "run.zarr", tmp_path / "run.nxs")
+    with h5py.File(out) as handle:
+        column = handle["/entry/measurement/event_00000/instrument/ebeam_column"]
+        setting = column["lens_cl3/power_setting"]
+        assert np.issubdtype(setting.dtype, np.integer)
+        assert setting.attrs["units"] == "counts"
+        dac = column["nimbus_optics/deflector_ba1_dac"]
+        assert np.issubdtype(dac.dtype, np.integer)
+        assert list(dac[()]) == [0x7800, 0x7EE0]

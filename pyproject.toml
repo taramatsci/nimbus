@@ -4,9 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nimbus"
-version = "2.2.0"
+version = "2.2.1"
 description = "Multi-modal acquisition and analysis for TFS and JEOL electron microscopes."
 readme = "README.md"
+# 3.11, not 3.10: zarr 3 (core, below) requires Python >= 3.11, so 3.10 could
+# never install this package; the old floor only claimed it could. 3.10 also
+# reached end of life in October 2026. The microscope-PC servers are not
+# affected: they are a staged copy that never installs nimbus (Python 3.8 on
+# the Themis, 3.12 on the F200), and CI tests them separately.
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
 authors = [{ name = "Tara Mishra", email = "t.mishra@fkf.mpg.de" }]
@@ -17,9 +22,10 @@ classifiers = [
     "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Physics",
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
@@ -46,6 +52,10 @@ dependencies = [
     # applied to the constrained machine, so it costs nothing there.
     "zarr>=3",
     "h5py>=3",
+    # The archive's preview image (`preview="png"`, the default). Without it
+    # every run silently wrote no preview: the import was guarded and
+    # write_preview returned None. Small, and itself needs nothing.
+    "pillow>=10",
 ]
 
 # One command with subcommands, not four binaries and not `python -m`.
@@ -77,18 +87,30 @@ analysis = [
     # shared object file", on a machine where installing system libraries may
     # need an administrator nobody has to hand.
     "opencv-python-headless>=4.8",
+    # `save_aligned_stack(..., "x.mrc")`: MRC is what tomography reconstruction
+    # (IMOD, AreTomo, tomopy) reads. Pure Python on numpy, so it costs nothing
+    # beside the rest of this extra, which that function already needs.
+    "mrcfile>=1.4",
 ]
 companion = ["fastapi>=0.110", "uvicorn[standard]>=0.29"]
 # Agent transport only; the acquisition package never imports the MCP SDK.
-mcp = ["mcp>=2.3,<3", "jsonschema>=4.20"]
-agent-app = ["mcp>=2.3,<3", "jsonschema>=4.20", "httpx>=0.27,<1", "httpx2>=2.17,<3"]
+# pydantic and starlette come with the SDK but are imported directly (the tool
+# schemas, the sandbox's TLS bridge), so they are declared at the SDK's floors.
+mcp = ["mcp>=2.3,<3", "jsonschema>=4.20", "pydantic>=2.12", "starlette>=0.27"]
+agent-app = [
+    "mcp>=2.3,<3", "jsonschema>=4.20", "pydantic>=2.12",
+    "httpx>=0.27,<1", "httpx2>=2.17,<3",
+]
 
 # Catalog deposition. Optional for the same reason as the others: a
 # microscope PC writes archives and never deposits, and may not be a
 # machine you can pip-install onto freely.
 catalog = ["kadi-apy>=0.51"]
+# The large tier: archives over the catalog upload limit (250 MB) go to an
+# S3-compatible store (MinIO), always as a multipart upload. Optional: only the
+# machine that deposits needs it, never the one attached to the instrument.
+largetier = ["boto3>=1.28"]
 quantem = ["quantem"]
-hyperspy = ["hyperspy", "exspy"]
 # NeXus/NXem writing and validation.
 #
 # Pinned exactly, and deliberately BARE. Do not change this to pynxtools[em]:
@@ -105,6 +127,10 @@ nxem = ["pynxtools==0.15.0"]
 # Retained as an alias so `pip install nimbus[zarr]` keeps working; both are
 # core now.
 zarr = ["zarr>=3", "h5py>=3"]
+# Plotting: `nimbus plot-4d`, `ed-calibration fit` figures, notebook live view
+# and the particle-loop overview. Always imported lazily, when it plots, so the
+# acquisition path never depends on a plotting library.
+plot = ["matplotlib>=3.7"]
 
 # The built companion web app is vendored into the wheel: the scope PC has no
 # Node toolchain, so `pip install nimbus[companion]` has to be the whole
@@ -130,3 +156,15 @@ artifacts = ["web-app/dist/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# Lint. CI pins ruff itself (.github/workflows/ci.yml); it is never a runtime
+# or extra dependency. The rule set starts at the errors that are bugs —
+# syntax errors, undefined names, comparisons and statements that cannot be
+# what was meant — so the job is green from the first commit. Widen it rule by
+# rule, fixing the findings in the same commit.
+[tool.ruff]
+target-version = "py311"
+# The staged servers must also run on Python 3.8; CI compiles them there.
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]

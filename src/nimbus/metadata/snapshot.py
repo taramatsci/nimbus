@@ -26,7 +26,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from ..microscopes.capabilities import InstrumentState, ScreenReadable, Tiltable
+from ..microscopes.capabilities import (
+    InstrumentState,
+    OpticsControl,
+    ScreenReadable,
+    Tiltable,
+)
 from .operator import current_operator
 from .conventions import (
     CONVENTIONS_VERSION,
@@ -381,6 +386,23 @@ def acquisition_snapshot(
             "microscope does not implement ScreenReadable"
         )
 
+    # Every lens with its FLC state and every alignment deflector, as raw DAC
+    # integers. Same round of reads as the state above, so one event's optics
+    # and its instrument state describe the same moment. An instrument without
+    # OpticsControl records why, rather than leaving the reader to guess.
+    optics_state = None
+    if isinstance(microscope, OpticsControl):
+        try:
+            optics_state = microscope.get_optics_state()
+            for key, why in (optics_state.pop("unavailable", None) or {}).items():
+                unavailable[f"optics_state.{key}"] = why
+        except Exception as exc:  # noqa: BLE001 - one failed read must not cost the acquisition
+            unavailable["optics_state"] = (
+                f"get_optics_state failed: {type(exc).__name__}: {exc}"
+            )
+    else:
+        unavailable["optics_state"] = "microscope does not implement OpticsControl"
+
     snapshot: dict[str, Any] = {
         "timestamp_utc": timestamp,
         "conventions_version": CONVENTIONS_VERSION,
@@ -397,6 +419,7 @@ def acquisition_snapshot(
         "sample": _sample_block(sample_id, source),
         "instrument_state": {name: state.get(name) for name in INSTRUMENT_STATE_FIELDS},
         "stage_position": _stage_block(microscope),
+        "optics_state": optics_state,
         "screen_position": screen,
         # Read off the acquired array where one exists; this is the configured
         # value, which is why acquire-time frames carry their own rot90_k.

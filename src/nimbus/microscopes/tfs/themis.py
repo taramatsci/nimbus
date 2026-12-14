@@ -52,7 +52,9 @@ class ThemisMicroscope(TFSMicroscopeBase):
         is given. It previously defaulted to a specific machine's address,
         which was wrong at every installation but one.
         """
-        return cls(ZMQTransport(host=resolve_host(host), port=port))
+        microscope = cls(ZMQTransport(host=resolve_host(host), port=port))
+        microscope.check_server_build()
+        return microscope
 
     def __init__(self, transport: Transport):
         super().__init__(transport)

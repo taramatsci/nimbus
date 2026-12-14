@@ -237,12 +237,17 @@ def test_no_credential_appears_in_the_source():
     assert "token = \"" not in source
 
 
-def test_nothing_is_externalised_until_a_threshold_is_configured():
-    """MinIO does not exist yet. Guessing a threshold would either upload
-    something that should be external or externalise something that could
-    simply have been uploaded."""
+def test_the_default_threshold_is_250_mb_now_that_the_large_tier_exists():
+    """Unset until the MinIO uploader existed (runs/large_tier.py); 250 MB by
+    user decision 2026-11-11. At or above it, a payload is referenced."""
     config = CatalogConfig(host="https://kadi.example")
-    assert config.upload_max_bytes is None
+    assert config.upload_max_bytes == 250_000_000
+    assert config.is_external(10**12) is True
+    assert config.is_external(10**6) is False
+
+
+def test_an_explicitly_unset_threshold_externalises_nothing():
+    config = CatalogConfig(host="https://kadi.example", upload_max_bytes=None)
     assert config.is_external(10**12) is False
 
 

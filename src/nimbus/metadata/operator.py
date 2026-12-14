@@ -235,6 +235,27 @@ def operator_directory() -> str | None:
     return token
 
 
+def session_directory() -> str | None:
+    """``session-YYYYMMDDTHHMM`` for the current login, or ``None`` without one.
+
+    Named from the login's start time (UTC, like run identifiers), so it is
+    the same for every run of one booking and sorts by time. Everything a
+    session produces -- its runs and the guided-session files -- goes beneath
+    it (user decision 2026-11-20). Only a ``nimbus login`` session names one:
+    an operator set through the environment has no start time, and the
+    layout stays as it was. An expired session still names it, for the same
+    reason it still names the operator folder.
+    """
+    session = read_session()
+    if not session or not session.get("username"):
+        return None
+    try:
+        started = datetime.fromisoformat(session["started_utc"]).astimezone(timezone.utc)
+    except Exception:  # noqa: BLE001 - unreadable state is no state
+        return None
+    return f"session-{started:%Y%m%dT%H%M}"
+
+
 #: Whether the "no operator configured" warning has already been issued.
 #: **Once per process, not once per run.** A tilt series is fifty
 #: acquisitions; fifty identical warnings is noise nobody reads, and the

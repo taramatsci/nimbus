@@ -1,7 +1,7 @@
 """Pure-numpy coordinate helpers shared across acquisition code.
 
 Kept dependency-free (only the standard library + the rotation convention) so
-both workflows and experiments can import it without pulling in heavy optional
+both procedures and experiments can import it without pulling in heavy optional
 deps like scikit-image.
 """
 

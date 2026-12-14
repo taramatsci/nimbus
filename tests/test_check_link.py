@@ -17,7 +17,20 @@ from .portutils import closed_port
 
 zmq = pytest.importorskip("zmq")
 
+from nimbus.metadata.provenance import program_version
 from nimbus.tools.check_link import Check, format_report, run_checks
+
+#: The client's revision, pinned. The real one carries ``-dirty`` whenever the
+#: working tree is modified, and a dirty revision is itself a finding of the
+#: "server is current" layer -- so the healthy-link tests passed or failed with
+#: the state of the developer's checkout.
+_CLIENT_REVISION = "abc1234"
+
+
+@pytest.fixture(autouse=True)
+def _clean_client_revision(monkeypatch):
+    monkeypatch.setattr("nimbus.metadata.provenance.source_revision",
+                        lambda *a, **k: _CLIENT_REVISION)
 
 
 def _closed_port() -> int:
@@ -40,8 +53,12 @@ class _Server:
     def __init__(self, *, identify=None, state=None, lock=None):
         self.port = None
         self._ready = threading.Event()
+        # A healthy server is a current one: same build as the client (pinned
+        # clean by ``_clean_client_revision``), and a route list.
         self.identify = identify if identify is not None else {
-            "model": "f200", "gun_type": 3, "offline": False
+            "model": "f200", "gun_type": 3, "offline": False,
+            "server_build": {"version": program_version(), "revision": _CLIENT_REVISION},
+            "routes": ["get_instrument_state"],
         }
         self.state = state if state is not None else {
             "magnification": 120000.0, "high_tension": 200000.0,
@@ -106,6 +123,7 @@ def test_a_healthy_link_passes_every_layer():
         "TCP reachable",
         "server responds",
         "instrument identifies",
+        "server is current",
         "instrument free",
         "state readable",
     ]

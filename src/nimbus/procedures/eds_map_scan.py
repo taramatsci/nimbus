@@ -18,6 +18,8 @@ pass would key off.
 
 from __future__ import annotations
 
+from typing import Callable
+
 import numpy as np
 from tqdm.auto import tqdm
 
@@ -36,7 +38,8 @@ def eds_map_scan(
     offset: tuple[float, float] = (0.0, 0.0),
     dispersion_index: int | None = None,
     spot_size: int | None = None,
-) -> EDSMap:
+    should_stop: "Callable[[], object] | None" = None,
+) -> EDSMap | None:
     """Acquire an EDS map by stepping the beam over a grid, client-side.
 
     Parameters
@@ -84,35 +87,57 @@ def eds_map_scan(
     row_px = np.linspace(0, h - 1, rows)
     col_px = np.linspace(0, w - 1, cols)
 
-    beam_positions = np.zeros((rows, cols, 2), dtype=float)
+    # NaN until acquired: a pixel the scan never reached must not read as
+    # zero counts in a partial map.
+    beam_positions = np.full((rows, cols, 2), np.nan, dtype=float)
     cube: np.ndarray | None = None
     dispersion_ev = 0.0
     offset_ev = 0.0
 
-    with tqdm(total=rows * cols, desc="EDS map scan") as bar:
-        for r in range(rows):
-            for c in range(cols):
-                beam_x_m, beam_y_m = pixel_to_beam_position_m(
-                    (int(round(row_px[r])), int(round(col_px[c]))),
-                    haadf.image.shape,
-                    haadf.pixel_size_m,
-                    rot90_k=rot90_k,
-                )
-                beam_positions[r, c] = (beam_x_m, beam_y_m)
-                spectrum = microscope.acquire_eds(  # type: ignore[union-attr]
-                    beam_position=(beam_x_m, beam_y_m),
-                    dwell=eds_dwell,
-                    dispersion_index=dispersion_index,
-                    spot_size=spot_size,
-                )
-                if cube is None:
-                    cube = np.zeros(
-                        (rows, cols, spectrum.counts.shape[0]), dtype=np.float32
+    try:
+        with tqdm(total=rows * cols, desc="EDS map scan") as bar:
+            for r in range(rows):
+                for c in range(cols):
+                    if should_stop is not None and should_stop():
+                        # Stopped between pixels (2026-12-01): the map so far,
+                        # unreached pixels NaN, or None before the first.
+                        if cube is None:
+                            return None
+                        return EDSMap(cube=cube, dispersion_ev=dispersion_ev,
+                                      offset_ev=offset_ev, haadf=haadf,
+                                      beam_positions_m=beam_positions,
+                                      scan_shape=(rows, cols))
+                    beam_x_m, beam_y_m = pixel_to_beam_position_m(
+                        (int(round(row_px[r])), int(round(col_px[c]))),
+                        haadf.image.shape,
+                        haadf.pixel_size_m,
+                        rot90_k=rot90_k,
                     )
-                    dispersion_ev = float(spectrum.dispersion_ev)
-                    offset_ev = float(spectrum.offset_ev)
-                cube[r, c, :] = spectrum.counts
-                bar.update(1)
+                    spectrum = microscope.acquire_eds(  # type: ignore[union-attr]
+                        beam_position=(beam_x_m, beam_y_m),
+                        dwell=eds_dwell,
+                        dispersion_index=dispersion_index,
+                        spot_size=spot_size,
+                    )
+                    if cube is None:
+                        cube = np.full(
+                            (rows, cols, spectrum.counts.shape[0]), np.nan,
+                            dtype=np.float32,
+                        )
+                        dispersion_ev = float(spectrum.dispersion_ev)
+                        offset_ev = float(spectrum.offset_ev)
+                    beam_positions[r, c] = (beam_x_m, beam_y_m)
+                    cube[r, c, :] = spectrum.counts
+                    bar.update(1)
+    except BaseException as exc:
+        # Every spectrum taken so far travels with the failure (H-5,
+        # 2026-11-30): the map was written only on success, so a fault at
+        # pixel k discarded k spectra of dose and time.
+        if cube is not None:
+            exc.partial_eds_map = EDSMap(  # type: ignore[attr-defined]
+                cube=cube, dispersion_ev=dispersion_ev, offset_ev=offset_ev,
+                haadf=haadf, beam_positions_m=beam_positions, scan_shape=(rows, cols))
+        raise
 
     assert cube is not None  # rows*cols >= 1 guaranteed above
     return EDSMap(

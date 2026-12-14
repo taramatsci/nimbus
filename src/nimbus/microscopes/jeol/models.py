@@ -113,9 +113,11 @@ EXCLUDED_CALLS: Final[frozenset[str]] = frozenset(
         "FEG3.SetFEGEmissionOff",
         "FEG3.ExecAutoFlashing",
         "FEG3.ExecEmissionOn",
-        # apertures
-        "Apt3.SelectKind",
-        "Apt3.SetSize",
+        # apertures. ``Apt3.SelectKind`` and ``Apt3.SetSize`` (which aperture,
+        # which hole; 0 = open) were removed deliberately on 2026-12-06: the
+        # F200's apertures are motorised and the nanobeam alignment takes the
+        # condenser aperture out itself (SOP 6.3). Centring stays excluded,
+        # and so do the ARM-only expansion and the Cryo ARM phase plate.
         "Apt3.SetPosition",
         "Apt3.SelectExpKind",
         "Apt3.SetExpSize",
@@ -163,6 +165,23 @@ EXCLUDED_CALLS: Final[frozenset[str]] = frozenset(
         "Nitrogen3",
         # whole-stage moves
         "Stage3.SetOrg",
+        # condenser optics never written by the nanobeam alignment (2026-11-09).
+        # Scan1/2 and StemIS read identical to CLA1/2 even while scanning, so
+        # what writing them does is unknown; CLA1/2 are the identified knobs.
+        "Def3.SetScan1",
+        "Def3.SetScan2",
+        "Def3.SetStemIS",
+        # The probe is focused with CL3 in quasi-parallel mode; chasing it with
+        # the objective dragged OLf far off its reference on 2026-11-05. The
+        # direct setters stay excluded. OLf may only be rocked, through FLC and
+        # within OpticsSession's window (approved 2026-11-09).
+        "Lens3.SetOLc",
+        "Lens3.SetOLf",
+        # Many lenses or deflectors at once, outside OpticsSession's restore.
+        "Lens3.SetFLCSwAllLens",
+        "Lens3.SetStdFocus",
+        "Lens3.SetNtrl",
+        "Def3.SetNtrl",
         # instrument-side automatic routines
         "detector.Detector.AutoFocus",
         "detector.Detector.AutoZ",

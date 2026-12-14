@@ -1,0 +1,6 @@
+# H-4: the wire schema's hash per version. A schema edit without a version bump fails
+# test_wire_schema. Bump wire_version (minor: additive; major: incompatible), then
+# add the new line here.
+1.0 978f7531561bcf91
+1.1 fa82340ad8146039
+1.2 390968ae17cb7a3d

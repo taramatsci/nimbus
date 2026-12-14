@@ -1,9 +1,9 @@
 # Changelog
 
-## 2.2.0 — Unreleased
+## Unreleased: the agent interface
 
-Follows 2.1.0 (the nanobeam alignment and 4D-STEM work), which is expected to
-reach `main` first.
+On `feature/safe-agent-mcp-interface`, not yet on `main`. Simulator only:
+no agent request reaches an instrument.
 
 ### Added
 
@@ -63,7 +63,448 @@ reach `main` first.
   `mock` is now skipped by the automatic deposit, with the reason recorded; an
   explicitly passed catalogue backend still deposits.
 
-## 2.0.1 — Unreleased
+## 2.2.1 — unreleased
+
+A calibration fix: the archive no longer passes off a scale measured under one
+condenser setting as true under another. The JEOL and TFS servers are
+unchanged (no re-stage). Mock-tested only.
+
+### Fixed
+
+- **Diffraction calibrations are keyed by CM.** CM changes the reciprocal
+  scale at a fixed camera length: 8.5 % at 80 mm on the F200 between CM 0 and
+  0x8000 (2026-12-11). Until now one entry was applied at every CM. An entry
+  now names the CM it was measured at (`ed-calibration add --cm 8000`, in
+  hexadecimal as the FLC dialogue shows it), and the JEOL client reads CM
+  through `get_optics_state` to look a pattern up. It reads once per held
+  4D-STEM scan and once per pattern otherwise. A pattern whose CM cannot be
+  read gets no reciprocal axis. Each pattern archives the CM it was matched at
+  (`cm_dac`). `ed-calibration fit` and `plot-4d` take the CM from the archive:
+  from the pattern geometry, or for older scans from the event's `lens_cm`.
+  `--cm` gives it when the archive has neither. CL3 is not in the key: after
+  the alignment it stays fixed for that CM, and focusing goes back to OLf.
+- **Entries recorded before 2.2.1 apply to nothing until given their CM.**
+  `nimbus ed-calibration migrate` shows each one with its note and asks for its
+  CM, after copying the file aside (`ed_calibration.json.before-cm-<time>`).
+  `--camera … --camera-length … --binning … --illumination … --cm …` migrates
+  one entry without asking. `ed-calibration list` shows the CM and flags
+  entries without one. **On the F200, run `nimbus ed-calibration migrate` once
+  after pulling:** the 80 mm and 120 mm STEM entries were measured at CM 0x8000.
+- **Real-space scales say where they came from.** A HAADF frame carries
+  `pixel_size_source`: `vendor_reported` on JEOL and TFS (the instrument's own
+  scale for the magnification, never checked against a specimen). The archive
+  writes it beside each image (`image/acquisition/pixel_size_source`). When CM
+  is under free lens control, it also writes `pixel_size_caveat`. There the
+  instrument's scale is not a specimen distance: on the F200 at 600k the true
+  scale goes from 0.59 to 1.02 nm/px between CM 0 and 0x8000, while the
+  instrument reports 0.65 throughout, and the scan rotates −4.42° per 0x1000.
+  A LUT 4D-STEM archive's `scan_axes_note` says the same, and
+  `scan_axes_scale_source` names the source. The metres themselves, and where
+  the beam goes, are unchanged. A scan-calibration store that measures the
+  scale and moves the beam by it is planned for 2.3.0.
+
+## 2.2.0 — 2026-12-13
+
+The JEOL and TFS servers behave as in 2.1.0: only their comments changed.
+A server staged for 2.1.0 still works, but the client warns at connect that
+its revision differs; re-stage to clear the warning. Nothing new in this
+version has run on an instrument yet.
+
+### Changed
+
+- **`nimbus.workflows` is split** into `nimbus.procedures` (autofocus, beam
+  shift, eucentric height, grid scan, stage alignment, live view, EDS map
+  scan, stage bookmark) and `nimbus.alignments` (`optics_session`,
+  `decision_records`, `check_frames`, and `nanobeam/`: `procedure` (was
+  `nanobeam_procedure`), `controllers` (was `alignment_controllers`),
+  `observers`, `normal_stem`). "Workflow"
+  now means a session in an `examples/` notebook. `nimbus.workflows` still
+  imports, with a `DeprecationWarning`: every old submodule path resolves to the
+  same module object at its new path, so private names and `mock.patch`
+  targets keep working. It will be removed in a later release. The JEOL
+  server's comments changed; its behaviour did not.
+
+### Added
+
+- **`alignments.nanobeam.align.align_nanobeam`**: the nanobeam alignment as one
+  call — it saves the normal-STEM baseline (for `return_to_normal_stem`), runs
+  the per-CM loop, and writes every decision to the session folder, also when
+  the run fails. It returns `completed`, who judged each step, and a
+  `summary()` for an acquisition's `extra_parameters`; `write_decisions(dir)`
+  copies the log beside an archive. Who judges a step is a parameter
+  (`camera`, `camera_for`), so the same call runs with fewer answers as the
+  camera controllers are settled. `olf_max` is required. It also saves
+  `alignment_summary.json`, so a later session names the alignment by its
+  folder (`load_alignment_summary`, `copy_decisions`). `alignments.nanobeam.
+  simulated` gives the mock a motorised CA and a simulated operator for it.
+  Mock only; the algorithm itself is unchanged and still being worked on.
+- **`examples/nanobeam_alignment.ipynb`**: the alignment alone — the starting
+  state, `align_nanobeam`, what it did (who judged each step, the decisions,
+  the check frames), and, as a separate cell for the end of the day, the
+  return to normal STEM from the saved baseline.
+- **`examples/particle_4dstem.ipynb` records the alignment its scans use**:
+  `ALIGNMENT_SESSION` names an alignment already done, or `ALIGN = True`
+  aligns first. Its summary is archived with every particle's run and its
+  decision log copied beside each archive.
+- **`examples/particle_eds.ipynb`**: the session `particle_loop` runs as one
+  function, as cells — survey, particles found, the operator confirms, then
+  `run_point_eds` (or `run_point_multimodal` for a pattern too) at each
+  particle, one run per particle, with the particle and how it was chosen
+  archived. Each particle's HAADF is registered to the survey afterwards and
+  the drift reported (not corrected). Mock only; `particle_loop` stays until
+  this notebook has run on the column.
+- **`run_point_eds` / `run_point_multimodal`: `settle_s`** (wait between
+  parking the beam and the spectrum, TEM-raster route; default 0, as before)
+  and **`extra_parameters`** (the caller's decisions, archived under
+  `run_parameters.caller`; refused before the column if not JSON).
+- **`find_particle_targets(image, None)`**: particles as points, without scan
+  boxes, for a workflow that takes one acquisition per particle.
+
+### Removed
+
+- **`nanobeam_capture.align_and_scan`** (align, ask the operator, scan): it is a
+  session, not a building block. The alignment is now the block
+  `align_nanobeam` (run alone in `examples/nanobeam_alignment.ipynb`), and a
+  scan after it is `particle_4dstem.ipynb` with the alignment's session
+  folder, or `nimbus lut-4dstem` for a plain grid.
+  `nimbus.workflows.nanobeam_capture` no longer imports. Run on the mock only.
+
+### Fixed
+
+- **A run's parameters are archived** (`entry/nimbus/run_parameters`, JSON).
+  Until now the snapshot's `parameters` — dwell, settle, beam position, what
+  was asked — reached no field in any archive except the 4D-STEM datacube, so
+  a point-EDS or particle run could not be replayed from its archive. Written
+  once per run, from the run's first snapshot (so a `particle_loop` archive
+  holds the first particle's). The validator reports nothing new.
+- The 2.1.0 changelog listed a known limitation that is not one:
+  `nanobeam_capture` does capture on the F200, because `run_pointwise_4dstem`
+  hands over to the LUT route on JEOL. The entry is corrected in place.
+
+## 2.1.0 — 2026-12-13
+
+Entries marked **mock only** have run on the simulated microscope only.
+Re-stage the JEOL server: the wire schema, the watchdog thread, the unsigned
+HAADF read and the per-call timing are server changes.
+
+### Added
+
+- **CI** (`.github/workflows/ci.yml`): lint; the suite on a bare install
+  (Python 3.11 and 3.14) and with every extra the tests use (3.14, where NXem
+  validation may not skip); the staged servers under the microscope PCs' own
+  Python, NumPy and pyzmq on Windows; and a weekly non-blocking run against
+  the newest numpy, zarr, h5py and pynxtools.
+- **`tests/test_declared_dependencies.py`**: every third-party import in `src/`
+  is declared in the group the table says, vendor modules stay in the
+  servers, and every declared dependency is used.
+- **JEOL function-mode switching by name.** `select_function_mode("MAG")`
+  drives `EOS3.SelectFunctionMode` within the current imaging mode — MAG /
+  MAG2 / LowMAG / SAMAG / DIFF in TEM, Align / SM-LMAG / SM-MAG / AMAG /
+  uuDIFF / Rocking in STEM. The name is resolved against `GetTemStemMode()` at
+  the moment of the call, because the index means different things on either
+  side, and the result is confirmed by read-back: a mismatch raises. Entering
+  diffraction with the HAADF inserted is refused. TEM ↔ STEM switching is
+  deliberately not exposed. The names the F200 itself reports in STEM,
+  `Alignment` and `MAG`, are accepted alongside the reference names. The
+  mode read-back is verified on the F200; the switch itself is not yet.
+- **Real-space TEM camera imaging** (`experiments.tem_camera.run_tem_camera_image`),
+  archived as an NXem record. It switches to MAG and refuses any mode that is
+  not TEM real-space. `run_saed` now switches to DIFF the same way.
+- **Condenser optics, read and set (JEOL).** `get_optics_state` returns every
+  lens with its value and free-lens-control (FLC) state, the alignment
+  deflectors, spot size and function mode, as raw DAC integers.
+  `set_deflector` (Beam Align 1/2, CL stigmator, PLA), `set_lens_flc` (CL1–3,
+  CM) and `release_lens_flc` (the FLC dialogue's Reset) prove every write by
+  read-back, because the PyJEM setters return nothing. Each knob was
+  identified on the F200 by perturbation against the panel.
+- **`workflows.optics_session.OpticsSession`**, the only way a workflow changes
+  optics: a step cap per write (deliberately tight first-run values), a range
+  warning for Beam Align 1/2, a record of every write with its reason, and a
+  restore on exit — including after an error — that visits every function
+  mode the run entered, because CL stigmator, PLA and FLC values are stored
+  per mode while Beam Align 1/2 are shared.
+- **`processing.probe_metrics`** (numpy only): probe centre, size and
+  ellipticity; probe movement through focus; transmitted-disc centre and
+  diameter; noise-corrected sharpness; convergence semi-angle from disc
+  diameter over disc spacing. Every result carries a confidence and its
+  reasons; pure noise stays below 0.03 for spot and disc and below 0.3 for
+  sharpness.
+- **Every lens and alignment deflector setting is archived with each event**,
+  in NXem `ebeam_column`: 15 lens groups with the raw DAC count in
+  `power_setting` (units `counts`) and `mode` (`free lens control` /
+  `preset`), deflector groups with their names, their `[x, y]` counts in an
+  `NXcollection`, and `operation_mode`. `current` is deliberately left empty:
+  the count is not a calibrated current.
+
+- **The nanobeam alignment, end to end on a simulated column** (not yet run on
+  a microscope): `workflows.observers` (screen camera, HAADF sharpness, the
+  operator; one `Observation` type with a confidence), `alignment_controllers`
+  (centring, tilt via an OLf rock, CL3 focus, stigmation, aperture check),
+  `nanobeam_procedure` (SOP 6.2–6.6 as data, run by `AlignmentEngine`, with an
+  operator-only mode when no camera is configured) and `decision_records` (one
+  JSON-lines record per decision). `OpticsSession.keep()` leaves a completed
+  alignment on the column; an abort still restores.
+- **The screen camera** as the alignment's eyes: `acquire_beam_image`, opened by
+  name from `--beam-camera` / `--beam-camera-package` on the JEOL server (expected
+  `'Screen Camera'` in `PyJEM.detector`). The `beam_camera` capability is False
+  until one is declared; the screen position is recorded before and after each
+  frame, because selecting this camera in TEM Center lowers the screen.
+- **Point-by-point 4D-STEM** (`experiments.pointwise_4dstem`): one survey, then
+  `park_beam` (no raster per point) and a bottom-camera pattern per point into an
+  `image_4d` datacube written pattern by pattern (`nxem.datacube`), with a size
+  check before the scan, a saturation stop that keeps the data, drift
+  re-surveys (`processing.drift`) and `resume_from`, which re-registers to the
+  original survey first. The HAADF is moved by the scan — in for every survey,
+  out for the patterns, restored at the end — because the camera cannot see past
+  it; every move is read back and logged. `workflows.nanobeam_capture.align_and_scan`
+  joins the alignment and the scan.
+- **The large tier** (`runs.large_tier`, extra `largetier`): archives at or above
+  the catalog threshold go to S3/MinIO as a multipart upload, hashed while
+  read, length-checked and aborted on failure; the record carries the URI,
+  size and SHA-256. Never yet run against a real MinIO.
+- **A stale instrument server is detected.** `stage-server` stamps the bundle
+  (`BUILD.json`: version, revision, time); both servers report it and the
+  instructions they handle in `identify` (the TFS server gains an `identify`
+  route). The client warns at connect when the server is older or a different
+  revision, and refuses an instruction the server does not handle before it is
+  sent (`StaleServerError`). `nimbus check-link` reports both revisions.
+- Simulators for the mock: `microscopes.probe_sim` (the probe as the optics move
+  it) and `microscopes.specimen_sim` (a phantom specimen).
+- **Building blocks in the package, workflows in notebooks.** A session (the
+  order of steps, the loop, which targets, skip or stop on a failure) is a
+  notebook in the new `examples/` folder, copied and edited per user, never a
+  new module; README and `llm.md` (invariant 14) state the rule.
+  `tests/test_examples.py` runs every example on the mock and refuses one saved
+  with outputs, not defaulting to `MOCK = True`, or leaving catalogue deposit
+  on. The older recipe modules (`multi_modal_particle`,
+  `workflows.nanobeam_capture`) predate the rule and will be broken up.
+- **Particle-targeted 4D-STEM** (**mock only**):
+  `examples/particle_4dstem.ipynb` takes one MDP survey, finds particles, lets
+  the operator confirm them, and runs one LUT 4D-STEM scan per particle. New
+  blocks: `lut_4dstem.take_mdp_survey` (HAADF in, read back, then one MDP
+  survey); `processing.particle_targets` (particles with scan boxes sized from
+  each particle, the proposal, a table and an overlay plot).
+- **A LUT 4D-STEM run can be registered to an earlier survey**
+  (`run_lut_4dstem(reference_survey=...)`, **mock only**). The run's own survey
+  is matched to the one its region was picked on, the grid shifted by the
+  measured drift, and the run refused before any pattern
+  (`RegistrationError`) below `drift_min_confidence`, when the two surveys are
+  not comparable, or when the region would leave the field. The shift, its
+  confidence and the reference image are archived; a resumed scan keeps the
+  shift. Drift *during* a scan is still not corrected (`drift_every` refused).
+  `extra_parameters=` archives what the caller decided under
+  `run_parameters.caller`.
+- **`--max-gb`** sets a 4D-STEM scan's size limit (default 4 GB; was fixed).
+  The free space on the archive disk is checked against the cube's size after
+  the first pattern, and a scan the disk cannot hold stops there, keeping that
+  pattern.
+- **The nanobeam alignment runs the operator's per-CM loop**
+  (`per_cm_procedure`, revised by the operator 2026-12-11; **mock only**, the
+  alignment on the column is still done by hand). CM is raised in 0x2000 steps
+  from the regular STEM alignment at CM 0 to a final CM (default 0x8000); at
+  each CM, CL3 focus on the HAADF image in MAG, then in ALIGN (the beam in
+  reciprocal space at a very high camera length, in vacuum) OLf condense, BA2
+  and BA1 on the condensed spot, the aperture check and PLA. nimbus steps CM,
+  switches modes, moves the condenser aperture and the HAADF and returns OLf;
+  the camera may judge BA2, BA1, the aperture check and PLA. This replaces the
+  ALIGN-only CM ramp with CL3 focus in a hole, which was wrong.
+- **The alignment's tilt is judged the way the operator judges it**: the
+  saturated spot centred in the faint halo, within a tenth of the halo's
+  width, on the side where the halo is largest; a defocused disc's rim is not
+  taken for a spot. The operator sets the move limits (BA2 default 0x200) and
+  checks each correction on a saved frame (PNG and raw `.npy`); a correction
+  with no visible effect is flagged as a possibly stale frame. A hand-set
+  aperture is read back, the HAADF and condenser aperture are taken out by
+  nimbus, a failed camera frame hands that step to the operator instead of
+  restoring the column, and a stopped run asks whether to restore or keep the
+  column. The JEOL server retries a refused screen-camera frame once.
+- **A watchdog** (`nimbus watchdog`, `runs.watchdog`): in its own process,
+  it writes a stop file when the archive disk drops under 5 GB free or stops
+  being writable, or a scan stops progressing. A long experiment honours it
+  like a Ctrl-C between steps; the run is marked incomplete with the reason
+  archived. The JEOL server answers a watchdog on a second thread
+  (`--watch-port`, never calling PyJEM); a server stop ends the MDP hold,
+  blanks the beam and refuses exposures until cleared.
+- **A versioned wire schema** (`servers/wire_schema.json`) describes every
+  JEOL route. Both servers report its version and hash in `identify()`; the
+  JEOL client checks every request and reply against it, refuses a server a
+  major version apart and names the field on a mismatch
+  (`NIMBUS_WIRE_CHECK=warn` reports without refusing).
+- **Experiments declare their conditions** (`runs.conditions`): a
+  reversibility class, the state required before (STEM, TEM, screen up) and
+  after. An experiment whose preconditions do not hold is refused.
+- **A failed run leaves the beam blanked** (`runs.safe_state`), each cleanup
+  reply bounded so a dead server cannot hang it. Every JEOL reply is bounded
+  (600 s plus the durations asked for; `NIMBUS_REPLY_TIMEOUT_S`), and saved
+  archives are written to a temporary name and renamed, never left half-written.
+- **Fault injection on the mock** (`MockMicroscope.inject`,
+  `microscopes.faults`): EOS errors, PyJEM timeouts, a stale server, a
+  disconnect, a full or read-only disk, raised in the real client's own form.
+  The LUT scan, the EDS map and the particle loop are tested to end safe and
+  report the real fault; a failed EDS map keeps the spectra it took.
+- **Camera stalls and stale frames are recorded per LUT 4D point**: the
+  server's camera time, a stall flag (the ~30 s `snapshot` stalls of
+  2026-11-30) and whether a pattern is byte-identical to the previous one.
+  `nimbus check-points` judges stalled points against their neighbours
+  (beyond 5 robust sigma) and says what each one holds.
+
+### Changed
+
+- **Python 3.11 or later is required** (was 3.10). zarr 3, a core dependency,
+  already required 3.11, so 3.10 could never install the package; 3.10 also
+  reached end of life in October 2026. The staged microscope-PC servers are
+  unaffected: they never install nimbus (Python 3.8 on the Themis, 3.12 on the
+  F200), and CI now runs them under those versions.
+- **Pillow is a core dependency.** It draws the archive's preview image, which
+  every run writes by default, yet it was declared nowhere: an install without
+  it silently wrote no preview. A missing Pillow is now reported.
+- **`mrcfile` joins the `analysis` extra**, for `save_aligned_stack(...,
+  "x.mrc")`; it was imported but undeclared.
+- **The HyperSpy savers are removed** (`save_hyperspy`, `load_hyperspy`, the
+  `hyperspy` extra). The NXem `acquisition.nxs` is the archive of every run;
+  `save_quantem` stays.
+- **The LUT 4D-STEM scan no longer needs scipy.** The survey smoothing that
+  picks the targeting points was the one scipy call on that acquisition path,
+  so a bare install could not take a 4D scan. It is now numpy, the same filter
+  as `scipy.ndimage.gaussian_filter` (checked against it in the tests).
+- Tilt-stack alignment, eucentric height and ED ring fitting now name the
+  `analysis` extra when it is missing, instead of a bare `ModuleNotFoundError`.
+
+- **Archives of 250 MB and more are no longer uploaded into the catalog.**
+  `CatalogConfig.upload_max_bytes` now defaults to 250 MB (was unset, so
+  everything was uploaded). Such an archive goes to the large tier when one is
+  configured, and is otherwise referenced by local path, size and SHA-256 with
+  a warning. The record and the preview are deposited either way.
+- **OLf is changed through FLC up to the operator's maximum.** The operator
+  gives the maximum OLf value at the start of each alignment run and nimbus
+  writes nothing above it (2026-12-12). This replaces the fixed
+  `OLF_ROCK_WINDOW` (0x300) and `MAX_OLF_ROCK`, which were removed. The direct
+  `SetOLf`/`SetOLc` stay excluded.
+- **The nanobeam procedure follows the operator's SOP corrections.** Probe size
+  1 and the condenser aperture out come first, before the centring and tilt.
+  The CM ramp always ends at the chosen target CM, including one that is not
+  a multiple of the step. At the target, a refinement pass adds "condense a
+  little more" (CL3) and a re-centre; that step is always the operator's,
+  because no stopping rule for it is known. The aperture check rocks OLf
+  instead of CL3, and the probe simulator shows an off-centre aperture
+  through OLf defocus.
+- **Judged steps are assigned per step.** `AlignmentEngine(camera_for=...)`
+  gives the camera the step kinds (or step names) it judges, and the operator
+  does the rest by hand. `supervise="step"` asks before each camera step, and
+  the operator may take that step by hand instead. `supervise="move"` also
+  proposes every correction before it is written: knob, delta and expected
+  result. Each answer is a decision record, and the run's first record says
+  who judges each step. `nbd-session` s12 offers the camera centring, tilt
+  and the aperture check by default, under `move` supervision; focus and
+  stigmation stay by hand, because they rest on the probe's size, which the
+  12-bit Screen Camera clips.
+- **Focus by V-curve, stigmation off focus.** The probe's focus step no longer
+  minimises the size of the focused probe, which the 12-bit Screen Camera
+  clips. It scans CL3 and fits σ_major² + σ_minor² = a(x − f)² + c to the
+  frames whose size can be trusted, on both sides of focus. It moves to f and
+  checks that the probe is the same size either side. When the frames lie on
+  one arm only, it follows the fit (or that arm's line) to a new scan, within
+  `max_travel` of the start. Stigmation measures the probe's shape at CL3
+  focus ± d, where an astigmatic probe is stretched one way and then the
+  perpendicular way, and uses half the difference. d is where the last focus
+  fit says the probe's area has doubled, its most sensitive point. The probe
+  simulator now models astigmatism physically: round at best focus, the long
+  axis turning 90° through it. `SpotMeasurement.size_valid` (and the camera
+  observer's `size_valid` value) says when a size can be trusted.
+- **Per-call timing of LUT 4D-STEM points.** The JEOL server times each PyJEM
+  call of an `acquire_ed_at` point on its own. That covers the LUT load, the
+  MDP setters, livestart, the wait, `get_selectdata`, both LUT-position reads,
+  each camera call, the camera-length, high-tension and illumination reads,
+  opening the camera handle and the blanker read. The reply carries them in
+  order (`beam.calls_s`), with the server's whole time (`beam.handler_s`). The
+  client adds its round trip and decode. `lut-4dstem` stores per point the
+  server time, the transport (round trip minus server), the write and the wall
+  period, plus a per-call summary (median / p90 / max). It prints the table at
+  the end of a scan. A server staged before this sends no per-call timing, and
+  the summary says so. The existing phase timings are unchanged. Server
+  change: re-stage.
+- **Two opt-in speed-ups for held LUT 4D points, off by default and not yet
+  run on the column.**
+  - `--cache-reads` opens the camera handle and reads camera length, HT and
+    illumination once per MDP hold instead of at every point. They are read
+    again every 25 points, so a panel change shows within 25 patterns.
+  - `--camera-live` keeps the camera live across the hold, sets binning, area
+    and exposure once, and throws away `--discard-frames` (default 1, at most
+    5) frames per point before keeping one. It is stopped when the hold is
+    released, on every path. The registration stays one request per point.
+  - A **carry-over check** runs before a live scan. Two templates each at the
+    bright and dark targeting points are taken with the camera started per
+    point. Then frames alternating between the two points are taken live. Each
+    frame is scored between its own point's template (+0.5) and the other's
+    (-0.5), and the scan uses the live camera only if every frame scores at
+    least 0.25. Otherwise it falls back to the per-point camera and says why.
+  - The archive records `camera_mode`, `mdp_reads`, `carry_over_check` and the
+    run's `synchronisation` ("per-point request (software) ... no hardware
+    trigger"). Each point's reply says whether its reads were cached and how
+    many frames were discarded.
+  - A server older than the options ignores them; the client warns and
+    archives the run as it actually ran. The mock can inject a live-camera lag
+    (`live_camera_lag`). Server change: re-stage.
+- **Session guards.**
+  - `nbd-session` s00/n00 stops when the client reports no git revision. That
+    was the tell of the stale site-packages snapshot on pcstem44 (2026-11-26),
+    and the build check had stayed silent because the comparison needed both
+    revisions. The build check now names a client with no revision too.
+  - n04 does not finish until the spot size reads back as it started. It asks
+    again up to three times, then stops and says the condenser is not as it
+    was.
+  - `nimbus stage-server` prints the package it copies the server from and its
+    revision. It refuses a package with no git revision (a non-editable
+    install that `git pull` never reaches) unless given `--allow-no-revision`.
+- `test_cli`: `ed_calibration_fit.py` is named as a helper of
+  `nimbus ed-calibration fit`, and checked to have no `main()`, instead of
+  failing as a tool missing from the command table.
+- **The first LUT 4D point's time no longer includes the cube setup.** It was
+  taken after the size check, disc measurement, metadata read and datacube
+  creation, which put ~0.4 s into `seconds_per_point[0]`. It is now taken at
+  the call, like every other point. Earlier archives keep the inflated value.
+- **The LUT targeting check fits a ladder of survey levels** (measured = gain
+  × survey + offset, passing on a positive slope with r ≥ 0.9), so a HAADF
+  pedestal no longer fails a well-targeted scan; on 2026-11-26 a 12 000–20 000
+  offset made bright/dark ≤ 1.03 on a field with clear contrast. The old ratio
+  is archived beside the fit (`--targeting-test ratio` restores it). A failed
+  check prints every rung and saves the readings and survey beside the run.
+- **The 4D-STEM hold check follows the beam.** The bright-field circle follows
+  each pattern's brightest disc (the direct beam moved ~33 px across a 20×20
+  scan, 2026-12-10), and the check passes when either the dark field follows
+  the survey or the bright field mirrors it. The circle centres and r(BF) are
+  archived.
+- **The camera's own exposure is archived** (`exposure_s`, with the request as
+  `exposure_requested_s`) and used for peak counts per second: TVCAM_B exposed
+  51.7 ms for a 0.01 s request. The difference is warned. A failed run says
+  why.
+- `SAFETY.md` documents the condenser setters; `EXCLUDED_CALLS` now also
+  covers `Def3.SetScan1/2`, `Def3.SetStemIS`, `Lens3.SetOLc/SetOLf` and the
+  bulk calls `SetFLCSwAllLens`, `SetStdFocus` and `SetNtrl`.
+
+### Fixed
+
+- **Spot size is 0-indexed on JEOL, and archives did not say so.**
+  `GetSpotSize()` reports panel spot 10 as 9. Earlier JEOL archives carry the
+  raw index in `probe` with nothing stating the base; the base (0) is now
+  archived beside it, and applies to those archives too.
+- `MockMicroscope._record` takes the call name positionally, so a mocked call
+  can record its own `name=` argument.
+- The mock `acquire_tem_image` accepts `image_size=None` / `binning=None`, as
+  the JEOL client does.
+- **The JEOL server reads HAADF and MDP samples as unsigned**, so a pixel past
+  32767 no longer wraps negative. Server change: re-stage.
+
+### Known limitations
+
+- ~~`workflows.nanobeam_capture.align_and_scan` cannot capture on the F200.~~
+  **Wrong, corrected after release:** it calls `run_pointwise_4dstem`, which on
+  JEOL hands over to `run_lut_4dstem` (`routed_from="run_pointwise_4dstem"`), so
+  it never reaches `park_beam`. It works on the F200.
+- The per-CM alignment loop, the survey registration and the particle example
+  have run on the simulated microscope only.
+
+## 2.0.1 — not released on its own; included in 2.1.0
 
 ### Fixed
 

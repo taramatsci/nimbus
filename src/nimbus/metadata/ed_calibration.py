@@ -2,8 +2,15 @@
 
     export NIMBUS_ED_CALIBRATION_FILE=/scratch/nimbus_site_files/ed_calibration.json
     nimbus ed-calibration add --camera TVCAM_B --camera-length 300mm \
-        --scale 0.000614 --unit 1/A
+        --illumination STEM --cm 8000 --scale 0.000614 --unit 1/A
     nimbus ed-calibration list
+
+**Keyed by CM as well as camera length** (since 2.2.1). The condenser mini
+lens changes the reciprocal scale at a fixed nominal camera length: on the
+F200 at 80 mm, 0.0609 nm⁻¹/px at CM 0x8000 against 0.0660 at CM 0, 8.5 %
+(2026-12-11). Before 2.2.1 one entry was applied at every CM. CL3 is not in
+the key: after the alignment it stays fixed for that CM, and focusing goes
+back to OLf.
 
 **Why this is a file and not a number the instrument reports.** FEMTUS draws a
 scalebar on a diffraction pattern, so it knows the reciprocal scale — but it
@@ -63,10 +70,19 @@ STORED_UNIT = "1/nm"
 
 _CAMERA_LENGTH_RE = re.compile(r"^\s*([0-9]*\.?[0-9]+)\s*(mm|cm|m)?\s*$", re.I)
 
-#: Camera, length and binning already warned about, so a series of fifty
-#: patterns at an uncalibrated setting warns once rather than fifty times.
-#: Binning is part of the key because changing it is a different miss.
-_WARNED: set[tuple[str, int, str]] = set()
+#: Camera, length, binning, illumination and CM already warned about, so a
+#: series of fifty patterns at an uncalibrated setting warns once rather than
+#: fifty times. Each is part of the key because changing it is a different miss.
+_WARNED: set[tuple[str, int, str, str, str]] = set()
+
+#: The CM key of an entry recorded before CM was part of the key, and of a
+#: pattern whose CM could not be read.
+#:
+#: **It matches nothing**, unlike an unknown binning or illumination, which
+#: match their own kind. CM moves the scale by several percent, so two unknown
+#: CMs are not the same lens setting. An old entry applies again once
+#: ``nimbus ed-calibration migrate`` gives it the CM it was measured at.
+UNKNOWN_CM = "unknown"
 
 
 def reset_warning_state() -> None:
@@ -164,6 +180,141 @@ def binning_key(binning: tuple[int, int] | None) -> str:
     return f"{int(binning[0])}x{int(binning[1])}"
 
 
+def cm_key(value: int | None) -> str:
+    """The CM lens's DAC value -> its key. ``0x8000`` -> ``"0x8000"``; ``None`` -> unknown.
+
+    The raw 16-bit value, whether CM is under free lens control or following
+    its preset: the excitation is what forms the pattern, and the FLC dialogue
+    and ``get_optics_state`` both report it either way.
+    """
+    if value is None:
+        return UNKNOWN_CM
+    if isinstance(value, bool) or int(value) != value or not 0 <= int(value) <= 0xFFFF:
+        raise ValueError(f"CM {value!r} is not a 16-bit DAC value (0 to 0xFFFF)")
+    return f"0x{int(value):04X}"
+
+
+def parse_cm(text: str | int) -> int:
+    """Operator input -> the CM DAC value. **Always hexadecimal**: ``8000``, ``0x8000``.
+
+    Hexadecimal because that is how the FLC dialogue and the operator write it:
+    "CM 8000" means 0x8000. A decimal reading of the same digits (0x1F40) is a
+    different lens setting, and nothing downstream would notice.
+    """
+    if isinstance(text, int) and not isinstance(text, bool):
+        cm_key(text)
+        return int(text)
+    cleaned = str(text).strip().lower()
+    if cleaned.startswith("cm"):
+        cleaned = cleaned[2:].strip()
+    digits = cleaned[2:] if cleaned.startswith("0x") else cleaned
+    if not digits or any(ch not in "0123456789abcdef" for ch in digits):
+        raise ValueError(
+            f"CM {text!r} is not a hexadecimal DAC value. Give it as the FLC dialogue "
+            "shows it: 8000 or 0x8000 (both mean 0x8000)."
+        )
+    value = int(digits, 16)
+    cm_key(value)
+    return value
+
+
+#: The probe-mode names ``GetProbeMode`` reports, from one table.
+PROBE_MODES = ("TEM", "EDS", "NBD", "CBD")
+
+#: Every illumination key a calibration can be stored under.
+ILLUMINATIONS = ("STEM",) + tuple(f"TEM/{m}" for m in PROBE_MODES) + ("TEM/unknown", "unknown")
+
+
+def illumination_key(imaging_mode: str | None, probe_mode_raw: Any = None) -> str:
+    """The illumination a pattern was formed under, as a calibration key.
+
+    **Why it is in the key** (automation brief, Part 7 "Probe mode, and NBD"):
+    the convergence and the lens settings that form the pattern differ between
+    illuminations, so a reciprocal scale measured under one is not known to
+    hold under another, and nothing recorded which one an entry was measured
+    with until 2026-11-22.
+
+    - ``"STEM"``: STEM, any probe. Probe mode is not part of it, because on the
+      F200 ``GetProbeMode`` read ``[0, 'TEM']`` in STEM ALIGN and MAG alike
+      (2026-08-11, 2026-11-16): it does not describe STEM illumination.
+    - ``"TEM/<mode>"``: TEM with the probe mode read cleanly (TEM, EDS, NBD,
+      CBD); ``"TEM/unknown"`` when it was not.
+    - ``"unknown"``: the imaging mode was not read (an older server, a failed
+      read, an entry written before the key existed). **Its own key, never
+      relabelled** -- the ``binning_key`` rule: likely is not measured.
+    """
+    mode = str(imaging_mode or "").strip().upper()
+    if mode == "STEM":
+        return "STEM"
+    if mode != "TEM":
+        return "unknown"
+    name = None
+    if isinstance(probe_mode_raw, (list, tuple)) and len(probe_mode_raw) >= 2:
+        try:
+            index, name = int(probe_mode_raw[0]), str(probe_mode_raw[1]).strip().upper()
+        except (TypeError, ValueError):
+            name = None
+        else:
+            # Both halves must agree with the one table, or the read is not trusted.
+            if not (0 <= index < len(PROBE_MODES) and PROBE_MODES[index] == name):
+                name = None
+    return f"TEM/{name}" if name in PROBE_MODES else "TEM/unknown"
+
+
+def parse_illumination(text: str) -> str:
+    """Operator input -> a key. ``stem``, ``tem/nbd``, ``TEM-NBD``, ``unknown``."""
+    cleaned = str(text).strip().upper().replace("-", "/").replace(":", "/")
+    if cleaned == "UNKNOWN":
+        return "unknown"
+    if cleaned == "TEM/UNKNOWN":
+        return "TEM/unknown"
+    if cleaned in ILLUMINATIONS:
+        return cleaned
+    raise ValueError(
+        f"illumination {text!r} is not one of {', '.join(ILLUMINATIONS)}. STEM for any "
+        "STEM pattern (the 4D-STEM route); TEM/<probe mode> for TEM diffraction."
+    )
+
+
+def _is_entry(node: Any) -> bool:
+    return isinstance(node, dict) and "scale_inv_nm" in node
+
+
+def _normalised(store: dict[str, Any]) -> dict[str, Any]:
+    """Old files stop at binning or at illumination; read them as five levels.
+
+    ``camera -> length -> binning -> illumination -> cm -> entry``. A file from
+    before 2026-11-22 stops at binning, and its entries read as illumination
+    ``unknown``. A file from before 2.2.1 stops at illumination, and its
+    entries read as CM ``unknown``. Neither is relabelled: likely is not
+    measured.
+    """
+    for lengths in store.values():
+        for binnings in lengths.values():
+            for key, node in list(binnings.items()):
+                if _is_entry(node):
+                    node = binnings[key] = {"unknown": {**node, "illumination": "unknown"}}
+                for lit, leaf in list(node.items()):
+                    if _is_entry(leaf):
+                        node[lit] = {UNKNOWN_CM: {**leaf, "cm": UNKNOWN_CM}}
+    return store
+
+
+def _entries(store: dict[str, Any]):
+    """Every entry as ``(camera, length, binning, illumination, cm, entry)``."""
+    for camera, lengths in store.items():
+        for length, binnings in lengths.items():
+            for binning, lits in binnings.items():
+                for lit, cms in lits.items():
+                    for cm, entry in cms.items():
+                        yield camera, length, binning, lit, cm, entry
+
+
+def _write_store(path: Path, store: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(store, indent=2, sort_keys=True), encoding="utf-8")
+
+
 def calibration_path() -> Path | None:
     """Where the calibrations live, or ``None`` when no site is configured."""
     explicit = (os.environ.get(CALIBRATION_FILE_ENV_VAR) or "").strip()
@@ -179,7 +330,7 @@ def calibration_path() -> Path | None:
 
 
 def read_calibrations() -> dict[str, dict[str, Any]]:
-    """Everything on file, ``{camera: {length_mm: entry}}``.
+    """Everything on file, ``{camera: {length_mm: {binning: {illumination: {cm: entry}}}}}``.
 
     A missing file is not an error: a lab that has never calibrated a camera is
     in a legitimate state, and every pattern it takes is honestly uncalibrated.
@@ -188,7 +339,7 @@ def read_calibrations() -> dict[str, dict[str, Any]]:
     if path is None or not path.exists():
         return {}
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return _normalised(json.loads(path.read_text(encoding="utf-8")))
     except json.JSONDecodeError as exc:
         raise ValueError(
             f"{path} is not readable as JSON ({exc}). Fix or remove it — a "
@@ -202,6 +353,8 @@ def write_calibration(
     camera_length_mm: int,
     *,
     binning: tuple[int, int] | None = None,
+    illumination: str = "unknown",
+    cm: int,
     scale_inv_nm: float,
     entered_value: float,
     entered_unit: str,
@@ -215,7 +368,11 @@ def write_calibration(
     number. If the conversion here is ever found to be wrong, what the operator
     actually measured is still on file and every entry can be recomputed;
     storing only the result would make that impossible.
+
+    ``cm`` is the CM lens's DAC value when the standard was measured, and it is
+    required: an entry without one would apply to nothing.
     """
+    key = cm_key(parse_cm(cm))
     path = calibration_path()
     if path is None:
         raise RuntimeError(
@@ -242,11 +399,58 @@ def write_calibration(
     if note:
         entry["note"] = str(note)
 
+    illumination = parse_illumination(illumination)
     entry["binning"] = binning_key(binning)
+    entry["illumination"] = illumination
+    entry["cm"] = key
     (store.setdefault(str(camera), {})
-          .setdefault(str(int(camera_length_mm)), {})[binning_key(binning)]) = entry
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(store, indent=2, sort_keys=True), encoding="utf-8")
+          .setdefault(str(int(camera_length_mm)), {})
+          .setdefault(binning_key(binning), {})
+          .setdefault(illumination, {}))[key] = entry
+    _write_store(path, store)
+    return path
+
+
+def entries_without_cm() -> list[tuple[str, str, str, str, dict[str, Any]]]:
+    """Entries recorded before CM was in the key: ``(camera, length, binning, illumination, entry)``.
+
+    They apply to nothing until :func:`assign_cm` gives each one its CM.
+    """
+    return [(camera, length, binning, lit, entry)
+            for camera, length, binning, lit, cm, entry in _entries(read_calibrations())
+            if cm == UNKNOWN_CM]
+
+
+def assign_cm(camera: str, camera_length_mm: int, binning: str, illumination: str,
+              cm: int | str) -> Path:
+    """Give an entry recorded before 2.2.1 the CM it was measured at.
+
+    The one-off migration. The operator states the CM; it is never inferred,
+    not even from the entry's note. The entry moves from CM ``unknown`` to
+    ``cm`` and records that it was assigned afterwards and when. Refused if
+    there is no such entry, or if an entry already sits at that CM: two
+    measurements of one setting are for the operator to choose between.
+    """
+    path = calibration_path()
+    if path is None:
+        raise RuntimeError(f"No calibration file configured. Set {CALIBRATION_FILE_ENV_VAR}.")
+    store = read_calibrations()
+    lit = parse_illumination(illumination)
+    key = cm_key(parse_cm(cm))
+    cms = (((store.get(str(camera)) or {}).get(str(int(camera_length_mm))) or {})
+           .get(str(binning)) or {}).get(lit)
+    where = f"{camera} at {int(camera_length_mm)} mm, binning {binning}, illumination {lit}"
+    if not cms or UNKNOWN_CM not in cms:
+        raise ValueError(f"no entry without a CM for {where}")
+    if key in cms:
+        raise ValueError(f"{where} already has an entry at CM {key}; remove one by hand "
+                         "and run this again")
+    entry = cms.pop(UNKNOWN_CM)
+    entry["cm"] = key
+    entry["cm_assigned_utc"] = datetime.now(timezone.utc).isoformat()
+    entry["cm_source"] = "assigned by the operator in the 2.2.1 migration"
+    cms[key] = entry
+    _write_store(path, store)
     return path
 
 
@@ -255,19 +459,22 @@ def lookup(
     camera_length_m: float | None,
     *,
     binning: tuple[int, int] | None = None,
+    illumination: str = "unknown",
+    cm: int | None = None,
     sensor_pitch_m: float | None = None,
     image_shape: tuple[int, int] | None = None,
     warn: bool = True,
 ) -> tuple[float | None, str | None]:
-    """``(pixel_to_inv_nm, calibration_source)`` for this camera and length.
+    """``(pixel_to_inv_nm, calibration_source)`` for this camera, length and CM.
 
     ``(None, None)`` when there is no entry, which is the honest answer and the
     one the archive already handles: ``nxem.build._image_2d`` writes bare index
     axes when the scale is absent.
 
-    **Never falls back to a nearby camera length.** Two settings that differ are
-    two different lens configurations, and borrowing one for the other would put
-    a wrong reciprocal axis on a pattern with nothing to mark it.
+    **Never falls back to a nearby camera length or CM.** Two settings that
+    differ are two different lens configurations, and borrowing one for the
+    other would put a wrong reciprocal axis on a pattern with nothing to mark
+    it. ``cm=None`` (not read) matches nothing; see ``UNKNOWN_CM``.
     """
     if not camera or camera_length_m is None:
         return None, None
@@ -279,26 +486,48 @@ def lookup(
 
     at_length = (read_calibrations().get(str(camera)) or {}).get(str(millimetres)) or {}
     wanted = binning_key(binning)
-    entry = at_length.get(wanted)
+    lit = illumination if illumination in ILLUMINATIONS else "unknown"
+    try:
+        wanted_cm = cm_key(cm)
+    except (TypeError, ValueError):
+        wanted_cm = UNKNOWN_CM
+    at_key = (at_length.get(wanted) or {}).get(lit) or {}
+    entry = None if wanted_cm == UNKNOWN_CM else at_key.get(wanted_cm)
     if entry is None:
-        if warn and (str(camera), millimetres, wanted) not in _WARNED:
-            _WARNED.add((str(camera), millimetres, wanted))
-            # The binning is named because this is the miss an operator is
-            # most likely to be surprised by: a 300 mm entry exists, they
-            # changed the binning in the GUI, and a message saying only
-            # "no calibration at 300 mm" would look like the file was lost.
-            others = ", ".join(sorted(at_length)) or "none"
+        if warn and (str(camera), millimetres, wanted, lit, wanted_cm) not in _WARNED:
+            _WARNED.add((str(camera), millimetres, wanted, lit, wanted_cm))
+            # Binning, illumination and CM are named because these are the
+            # misses an operator is most likely to be surprised by: a 300 mm
+            # entry exists, but at another binning, illumination or CM, and "no
+            # calibration at 300 mm" would look like the file was lost.
+            have = ", ".join(f"{b} {i} CM {c}" for b in sorted(at_length)
+                             for i in sorted(at_length[b])
+                             for c in sorted(at_length[b][i])) or "none"
+            hint = ("" if lit != "unknown" else
+                    " The illumination is 'unknown' because the server did not report "
+                    "the imaging mode -- an older server; re-stage it.")
+            if wanted_cm == UNKNOWN_CM:
+                hint += (" The CM could not be read, and a calibration is never applied "
+                         "without one.")
+            if UNKNOWN_CM in at_key:
+                hint += (" The entry on file for this setting was recorded before CM "
+                         "was part of the key, so it applies to nothing until it is "
+                         "given its CM: nimbus ed-calibration migrate.")
             warnings.warn(
                 f"no ED calibration for {camera} at {millimetres} mm, binning "
-                f"{wanted}, so this pattern has no reciprocal axis "
-                f"(calibrated binnings at this length: {others}). Binning "
-                "multiplies the pixel pitch, so another binning's scale does "
-                "not apply. The inputs are archived, so a calibration measured "
-                "later still applies to this pattern. Add one with:\n\n"
+                f"{wanted}, illumination {lit}, CM {wanted_cm}, so this pattern has "
+                f"no reciprocal axis (on file at this length: {have}). Binning "
+                "multiplies the pixel pitch, and the illumination and CM change how "
+                "the pattern is formed, so another entry's scale does not apply."
+                + hint +
+                " The inputs are archived, so a calibration measured later still "
+                "applies to this pattern. Add one with:\n\n"
                 f"    nimbus ed-calibration add --camera {camera} "
                 f"--camera-length {millimetres}mm --binning {wanted} "
+                f"--illumination {lit} --cm "
+                f"{wanted_cm[2:] if wanted_cm != UNKNOWN_CM else '<CM>'} "
                 "--scale <value> --unit 1/A"
-                "\n\nWarned once per camera, length and binning.",
+                "\n\nWarned once per camera, length, binning, illumination and CM.",
                 RuntimeWarning,
                 stacklevel=3,
             )

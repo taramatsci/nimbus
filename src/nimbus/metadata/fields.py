@@ -66,6 +66,14 @@ INSTRUMENT_STATE_SCHEMA: Final[dict[str, tuple[str, str]]] = {
     # is why both are recorded and why neither is optional.
     "imaging_mode": ("", "TEM or STEM. Disambiguates function_mode, magnification and camera_length."),
     "function_mode": ("", "Imaging function by name. Meaningless without imaging_mode: 'MAG' occurs in both."),
+    # Illumination mode (JEOL: TEM / EDS / NBD / CBD). No NXem term either, so
+    # it goes beside imaging_mode in the ``nimbus`` collection. It is what sets
+    # the convergence, so it is the context a diffraction pattern's
+    # reciprocal scale depends on. Recorded only where its meaning is
+    # established: on the F200 GetProbeMode() read [0, 'TEM'] while the column
+    # was in STEM (2026-08-11), so in STEM it is unavailable with the raw
+    # reading quoted in the reason, not archived as a value.
+    "probe_mode": ("", "Illumination (probe) mode by name, e.g. TEM, NBD, CBD. Interpreted against imaging_mode."),
     # --- beam / column ---
     "high_tension": ("V", "Accelerating voltage."),
     "screen_current": (

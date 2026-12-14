@@ -10,15 +10,19 @@ installation, and a wrong-but-plausible default is worse than a refusal —
 data written somewhere nobody looks is the storage equivalent of connecting to
 the wrong instrument, in that it looks like success until someone goes looking.
 
-**The layout is sample first**::
+**The layout is session, then sample**::
 
-    <root>/[<operator>/]<sample_id>/<run_id>/
+    <root>/[<operator>/][<session>/]<sample_id>/<run_id>/
                        ├── store.zarr/        working store, resumable
                        ├── acquisition.nxs    the archive
                        └── run.json           enumerable without opening HDF5
 
-Chosen because a catalog record links an acquisition to a *sample*, so a later
-deposition sweep walks samples and then runs. Chronology is not lost: run
+``<session>`` is ``session-YYYYMMDDTHHMM``, from the ``nimbus login`` start
+time (user decision 2026-11-20): one folder per booking, holding its runs and
+the guided-session files (``session_output_directory``), instead of runs and
+session files mixed in the operator's folder. Without a login session there
+is no session level. Within a session the layout is sample first, because a
+catalog record links an acquisition to a *sample*. Chronology is not lost: run
 identifiers are timestamped and lexically sortable
 (``runs/sink.py::new_run_id``), so sorting a sample's runs by name sorts them
 by time.
@@ -32,7 +36,7 @@ import os
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from ..metadata.conventions import validate_sample_id
 from ..metadata.operator import operator_directory
@@ -74,6 +78,31 @@ def resolve_data_root(root: str | Path | None = None) -> Path:
     return Path(value).expanduser()
 
 
+def session_base(root: str | Path | None = None) -> Path:
+    """``<root>/[<operator>/][<session>/]``: where this session's files go."""
+    from ..metadata.operator import session_directory
+
+    base = resolve_data_root(root)
+    user = operator_directory()
+    if user:
+        base = base / user
+        session = session_directory()
+        if session:
+            base = base / session
+    return base
+
+
+def session_output_directory(name: str, root: str | Path | None = None,
+                             *, create: bool = True) -> Path:
+    """A named folder for a tool's own files in this session (e.g. ``nbd-session``)."""
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise ValueError(f"{name!r} is not usable as a directory name")
+    directory = session_base(root) / name
+    if create:
+        directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
 def run_directory(
     sample_id: str,
     run_id: str,
@@ -111,11 +140,7 @@ def run_directory(
     # Mixed layouts are expected and fine: runs from before this stay where
     # they are, nothing enumerates the root, and both `nimbus deposit` and
     # resume take explicit paths.
-    base = resolve_data_root(root)
-    user = operator_directory()
-    if user:
-        base = base / user
-    directory = base / sample_id / run_id
+    directory = session_base(root) / sample_id / run_id
     if create:
         directory.mkdir(parents=True, exist_ok=True)
     return directory
@@ -190,6 +215,7 @@ def archived_run(
     preview: str | None = "png",
     resume_from: str | Path | None = None,
     decisions: "Sequence[Mapping[str, Any]]" = (),
+    deposit_incomplete: "bool | Callable[[RunArchive], bool]" = True,
 ) -> "Iterator[RunArchive]":
     """Open a run directory and a sink; package and describe it on exit.
 
@@ -227,6 +253,14 @@ def archived_run(
     previously left only the working store, which is not deposited, not
     NXem-validatable and unreadable by every NeXus tool — so a crash at
     particle 28 of 30 discarded all 28.
+
+    ``deposit_incomplete`` decides whether a run that did not finish is
+    deposited. ``True`` (the default) keeps the rule above: deposited and
+    marked incomplete. A callable is asked at teardown -- only when a catalog
+    is configured -- and an interactive tool uses it to let the operator
+    choose (2026-11-26: a Ctrl-C at 80/900 put a 1.9 GB mostly-empty cube into
+    Kadi unasked). A run not deposited says so in the manifest and can be
+    deposited later with ``nimbus deposit``.
 
     Passing ``sink`` hands archiving to the caller entirely: nothing is written
     to the data root and ``directory`` comes back ``None``.
@@ -278,6 +312,12 @@ def archived_run(
             run_id=resolved_run_id,
             directory=directory,
         )
+    # Where the watchdog's stop file and event log are (runs.watchdog): the
+    # data root this run writes under, when one is known.
+    try:
+        archive.sink.nimbus_data_root = resolve_data_root(data_root)
+    except (RuntimeError, AttributeError):
+        pass
     refused = False
     try:
         yield archive
@@ -298,6 +338,7 @@ def archived_run(
                 sample_id=sample_id,
                 preview=preview,
                 resume_from=resume_from,
+                deposit_incomplete=deposit_incomplete,
             )
 
 
@@ -336,6 +377,7 @@ def _finish_run(
     sample_id: str,
     preview: str | None,
     resume_from: str | Path | None,
+    deposit_incomplete: "bool | Callable[[RunArchive], bool]" = True,
 ) -> None:
     """Package, preview, deposit and describe a run — finished or not."""
     from ..nxem.package import package
@@ -371,9 +413,16 @@ def _finish_run(
     # idempotent on run id, so resuming and re-depositing replaces this record
     # rather than adding a second one for the same acquisition.
     with _teardown_step("depositing into the catalog"):
-        archive.deposit = deposit_run(
-            directory, sample_id=sample_id, run_id=archive.run_id
-        )
+        if _deposit_wanted(archive, deposit_incomplete):
+            archive.deposit = deposit_run(
+                directory, sample_id=sample_id, run_id=archive.run_id
+            )
+        else:
+            archive.deposit = {
+                "identifier": None, "error": None,
+                "skipped": ("incomplete run, not deposited (operator's choice); "
+                            f"`nimbus deposit {directory}` deposits it"),
+            }
 
     # Last, and separately guarded: the manifest is how a run is found without
     # opening HDF5, so it is the one thing worth writing even if everything
@@ -398,14 +447,73 @@ def _is_simulated(store_path: Path) -> bool:
     return getattr(model, "value", None) == "mock"
 
 
+def _deposit_wanted(archive: RunArchive,
+                    policy: "bool | Callable[[RunArchive], bool]") -> bool:
+    """Should this run be deposited? Finished runs always; the rest by ``policy``.
+
+    The callable is consulted only when a catalog is configured, so nobody is
+    asked about something their lab does not have.
+    """
+    if not bool(getattr(archive.sink, "_failed", False)) or policy is True:
+        return True
+    if policy is False:
+        return False
+    from ..catalog import CatalogConfig
+
+    if CatalogConfig.from_env() is None:
+        return True                     # deposit_run returns None: nothing happens
+    return bool(policy(archive))
+
+
+def _deposit_large(backend: Any, identifier: str, archive_path: Path, size: int, *,
+                   sample_id: str, run_id: str, large_tier: Any, limit_bytes: int) -> str:
+    """An archive over the upload limit: to the large tier, else referenced locally.
+
+    Returns the note that goes into the deposit result.
+    """
+    from .large_tier import LargeTier, object_key
+
+    limit = f"{limit_bytes / 1e6:.0f} MB"
+    failure = None
+    try:
+        tier = large_tier if large_tier is not None else LargeTier.from_env()
+    except ImportError as exc:
+        tier, failure = None, str(exc)
+    if tier is not None:
+        try:
+            uploaded = tier.upload(archive_path, object_key(sample_id, run_id, archive_path.name))
+            backend.attach(identifier, uploaded.uri, external=True,
+                           size_bytes=uploaded.size_bytes, sha256=uploaded.sha256)
+            return (f"archive is {size / 1e6:.0f} MB, over the {limit} catalog upload "
+                    f"limit; uploaded to the large tier as {uploaded.uri} "
+                    f"({uploaded.parts} parts) and referenced with its size and SHA-256.")
+        except Exception as exc:  # noqa: BLE001 - a failed upload must not cost the run
+            failure = f"{type(exc).__name__}: {exc}"
+    # Referenced, not uploaded: path, size and checksum go into the record, so
+    # it still says what the data is and lets a copy be verified later.
+    backend.attach(identifier, str(archive_path.resolve()), external=True)
+    note = (f"archive is {size / 1e6:.0f} MB, over the {limit} catalog upload limit; "
+            "recorded as an external reference (local path, size, SHA-256), not uploaded. ")
+    note += (f"The large-tier upload failed ({failure}); retry with `nimbus deposit`."
+             if failure else "No large tier (MinIO) is configured.")
+    warnings.warn(f"deposited {identifier!r}, but {note}", RuntimeWarning, stacklevel=3)
+    return note
+
+
 def deposit_run(
     directory: Path,
     *,
     sample_id: str,
     run_id: str,
     backend: Any = None,
+    large_tier: Any = None,
 ) -> dict[str, Any] | None:
     """Deposit a finished run into the catalog. ``None`` when none is configured.
+
+    ``large_tier`` (``runs.large_tier.LargeTier``) is where an archive at or
+    above the catalog's ``upload_max_bytes`` goes (``CatalogConfig.is_external``;
+    250 MB by default); read from the environment when not given. Without one, or if its upload fails, the record references the
+    local file instead, with a warning.
 
     **Off unless configured, and that is not a flag.** A lab with no catalog
     runs acquisitions, gets archives, and is never asked about something it
@@ -423,6 +531,9 @@ def deposit_run(
     what makes that retry possible at all: the same function serves the run's
     own teardown and a deposit weeks afterwards.
     """
+    from ..catalog import config as catalog_config
+
+    config = None
     if backend is None:
         from ..catalog import CatalogConfig, KadiCatalog
 
@@ -440,6 +551,11 @@ def deposit_run(
             return {"identifier": None, "error": None,
                     "skipped": "simulated run (instrument model 'mock'); not deposited"}
         backend = KadiCatalog(config)
+    # One threshold, the catalog's own: a backend passed in directly (tests,
+    # ``nimbus deposit`` with a built backend) uses the configured default.
+    if config is None:
+        config = catalog_config.CatalogConfig(
+            host="", upload_max_bytes=catalog_config.DEFAULT_UPLOAD_MAX_BYTES)
 
     from ..catalog import record_from_tree
     from ..nxem.package import read_store
@@ -452,8 +568,16 @@ def deposit_run(
         identifier = backend.upsert(record)
 
         archive_path = directory / ARCHIVE_NAME
+        external_note = None
         if archive_path.exists():
-            backend.attach(identifier, str(archive_path))
+            size = archive_path.stat().st_size
+            if config.is_external(size):
+                external_note = _deposit_large(backend, identifier, archive_path, size,
+                                               sample_id=sample_id, run_id=run_id,
+                                               large_tier=large_tier,
+                                               limit_bytes=int(config.upload_max_bytes))
+            else:
+                backend.attach(identifier, str(archive_path))
 
         # **The preview goes too, and it is not decoration.** A record whose
         # only attachment is an opaque HDF5 is not findable in any sense a
@@ -477,7 +601,11 @@ def deposit_run(
                     RuntimeWarning,
                     stacklevel=2,
                 )
-        return {"identifier": identifier, "error": None}
+        outcome: dict[str, Any] = {"identifier": identifier, "error": None}
+        if external_note:
+            outcome["archive"] = "external"
+            outcome["archive_note"] = external_note
+        return outcome
     except Exception as exc:  # noqa: BLE001 - a deposit may not fail a run
         warnings.warn(
             # Neutral about how the run ended, as in _teardown_step: this also

@@ -59,7 +59,7 @@ except ImportError:  # pragma: no cover — server is Windows-only
 
 import zmq
 
-from ..runlock import RunLock
+from ..runlock import RunLock, dispatch_routes, server_build, wire_info
 
 
 # --- Instrument-state field set ------------------------------------------
@@ -83,6 +83,7 @@ _INSTRUMENT_STATE_FIELDS = (
     "rotation",
     "imaging_mode",
     "function_mode",
+    "probe_mode",
     "high_tension",
     "screen_current",
     "dwell_time",
@@ -359,6 +360,9 @@ class TIAControl:
             "eds_output_count_rate",
         ):
             unavailable[field] = "not yet mapped to a TIA accessor"
+        # The Thermo Fisher counterpart (micro/nanoprobe) is not read yet;
+        # mapping it is its own change, checked on an instrument.
+        unavailable["probe_mode"] = "not yet read on Thermo Fisher instruments"
 
         state["_unavailable"] = unavailable
         return state
@@ -921,6 +925,7 @@ class TIAControl:
 _READ_ONLY = frozenset(
     {
         "ping",
+        "identify",
         "get_stage_pos",
         "get_screen_position",
         "get_defocus",
@@ -952,6 +957,19 @@ def _dispatch(microscope: TIAControl, msg: dict, lock=None) -> dict:
 
     if instruction == "ping":
         return {"reply_message": "pinged", "reply_data": None}
+    elif instruction == "identify":
+        # Which build this server is, and what it handles, so a current client
+        # can tell it is talking to a stale one (see servers/runlock.py).
+        return {
+            "reply_message": "ok",
+            "reply_data": {
+                "vendor": "tfs",
+                "server_build": server_build(),
+                "routes": dispatch_routes(_dispatch),
+                # The message shapes this server speaks (H-4, 2026-12-01).
+                "wire": wire_info(),
+            },
+        }
     elif instruction == "get_stage_pos":
         return {"reply_message": "ok", "reply_data": microscope.get_stage_pos()}
     elif instruction == "HAADF":

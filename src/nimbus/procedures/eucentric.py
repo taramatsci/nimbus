@@ -35,7 +35,7 @@ aborts cleanly, restoring Z. Total Z travel is capped. Z and alpha moves approac
 from a consistent side to take up backlash, matching the tilt-series discipline.
 
 Requires ``STEMImager & Tiltable``. Pass ``live=LiveView(...)`` to watch every
-frame stream into the notebook while it runs — see :mod:`nimbus.workflows.live_view`.
+frame stream into the notebook while it runs — see :mod:`nimbus.procedures.live_view`.
 """
 
 from __future__ import annotations
@@ -46,7 +46,13 @@ from pathlib import Path
 from typing import Optional, Sequence, Union
 
 import numpy as np
-from skimage.registration import phase_cross_correlation
+
+from .._optional import missing
+
+try:
+    from skimage.registration import phase_cross_correlation
+except ImportError as exc:  # pragma: no cover - covered by the core-only CI job
+    raise missing("Eucentric height", exc) from exc
 
 from ..microscopes.capabilities import STEMImager, Tiltable
 from ..microscopes.types import HAADFFrame

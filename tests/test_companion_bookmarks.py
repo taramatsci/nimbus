@@ -163,6 +163,7 @@ class TestThumbnails:
         assert thumbnail_data_uri({**header, "shape": "no"}, blob) is None
 
     def test_the_opencv_encoder_is_an_equal_fallback(self, monkeypatch):
+        pytest.importorskip("cv2", reason="the `analysis` extra")
         monkeypatch.setattr(
             "nimbus.companion.bookmarks._encode_pillow", lambda *_a: None
         )
@@ -472,7 +473,7 @@ class TestAttendRestore:
         return {"id": "cmd_1", "kind": "restore_bookmark", "params": params}
 
     def test_the_pose_reaches_restore_state(self, monkeypatch):
-        import nimbus.workflows.stage_bookmark as workflow
+        import nimbus.procedures.stage_bookmark as workflow
 
         attend_module = _attend_module()
 
@@ -533,7 +534,7 @@ class TestAttendRestore:
         assert status == "rejected" and "finite x" in reason
 
     def test_an_instrument_error_is_an_error_row(self, monkeypatch):
-        import nimbus.workflows.stage_bookmark as workflow
+        import nimbus.procedures.stage_bookmark as workflow
 
         attend_module = _attend_module()
 

@@ -41,7 +41,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 import numpy as np
 from tqdm.auto import tqdm
@@ -59,7 +59,7 @@ from ...microscopes.types import HAADFFrame, StagePosition
 from ...runs import Sink, run_context, with_retries
 from ...runs.storage import archived_run, warn_save_dir_deprecated
 from ...runs.resume import discontinuity_record, read_resume_state
-from ...workflows.stage_alignment import AlignmentResult, align_to_reference
+from ...procedures.stage_alignment import AlignmentResult, align_to_reference
 
 
 @dataclass(slots=True)
@@ -76,6 +76,8 @@ class TiltSeriesResult:
     tilt_steps_radians: tuple[float, ...]
     cumulative_alpha_radians: tuple[float, ...]
     acquisitions: list[TiltAcquisition] = field(default_factory=list)
+    #: Why the series stopped between steps, or None when it ran to the end.
+    stopped: Optional[str] = None
 
 
 def _restore_for_resume(microscope, state, run, sink) -> None:
@@ -156,6 +158,10 @@ def run_tilt_series(
     sink: Optional[Sink] = None,
     run_id: Optional[str] = None,
     resume_from: Optional[str] = None,
+    #: Asked between steps; truthy ends the run after the step in hand, the
+    #: ordinary way, marked incomplete (2026-12-01). The watchdog's stop file
+    #: is honoured too, whether or not this is given.
+    stop_requested: Optional[Callable[[], bool]] = None,
 ) -> TiltSeriesResult:
     """Walk a tilt schedule with optional live-scan + automated alignment.
 
@@ -256,6 +262,7 @@ def run_tilt_series(
 
         with run_context(
             "tilt_series",
+            microscope=microscope,
             sink=sink,
             snapshot=opening_snapshot,
             run_id=run_files.run_id or run_id,
@@ -270,6 +277,7 @@ def run_tilt_series(
 
             if resume_state is not None:
                 _restore_for_resume(microscope, resume_state, run, sink)
+            run.add_stop(stop_requested)
 
             for i, delta_alpha in enumerate(tqdm(tilt_steps_radians, desc="tilt steps")):
                 # Steps already in the store are not re-acquired: the specimen has
@@ -277,6 +285,9 @@ def run_tilt_series(
                 # it twice is a different experiment, not a slower one.
                 if i < start_step:
                     continue
+                if run.should_stop():
+                    result.stopped = run.stop_reason
+                    break
                 if use_live_scan:
                     microscope.start_live_scan(live_dwell, shape, offset)  # type: ignore[union-attr]
 

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.ndimage import gaussian_filter
-from scipy.ndimage import shift as ndshift
+import pytest
+
+_ndimage = pytest.importorskip("scipy.ndimage", reason="the `analysis` extra")
+gaussian_filter, ndshift = _ndimage.gaussian_filter, _ndimage.shift
 
 from nimbus.processing.tilt_stack import align_tilt_stack, save_aligned_stack
 

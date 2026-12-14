@@ -636,3 +636,156 @@ def test_a_per_user_run_is_still_enumerable_from_its_manifest(tmp_path, monkeypa
     assert manifest["sample_id"] == "fkf-test-20260808-01"
     assert manifest["run_id"]
     assert manifest["complete"] is True
+
+
+def test_an_archive_over_the_upload_limit_is_referenced_not_uploaded(tmp_path, monkeypatch):
+    """A 4D-STEM cube must not be pushed into Kadi: the large tier is MinIO."""
+    from nimbus.catalog import MemoryCatalog
+    from nimbus.catalog.config import HOST_ENV_VAR
+    from nimbus.runs import storage
+
+    monkeypatch.delenv(HOST_ENV_VAR, raising=False)
+    directory = _deposit_fixture(tmp_path)
+    size = (directory / storage.ARCHIVE_NAME).stat().st_size
+    from nimbus.catalog import config as catalog_config
+
+    monkeypatch.setattr(catalog_config, "DEFAULT_UPLOAD_MAX_BYTES", size)
+    (directory / f"{storage.PREVIEW_STEM}.png").write_bytes(b"png")
+
+    catalog = MemoryCatalog()
+    with pytest.warns(RuntimeWarning, match="upload limit"):
+        outcome = storage.deposit_run(directory, sample_id="fkf-test-20260808-01",
+                                      run_id="r", backend=catalog)
+
+    assert outcome["error"] is None
+    assert outcome["archive"] == "external"
+    archive = [a for a in catalog.attachments if a["path"].endswith(".nxs")]
+    assert len(archive) == 1 and archive[0]["external"] is True
+    assert archive[0]["path"] == str((directory / storage.ARCHIVE_NAME).resolve())
+    # The record and the preview still go: only the large file stays out.
+    assert catalog.records
+    assert any(a["path"].endswith(".png") and not a["external"] for a in catalog.attachments)
+
+
+def test_an_archive_below_the_limit_is_uploaded_as_before(tmp_path, monkeypatch):
+    """At or above the limit is external (CatalogConfig.is_external); below uploads."""
+    from nimbus.catalog import MemoryCatalog
+    from nimbus.catalog import config as catalog_config
+    from nimbus.catalog.config import HOST_ENV_VAR
+    from nimbus.runs import storage
+
+    monkeypatch.delenv(HOST_ENV_VAR, raising=False)
+    directory = _deposit_fixture(tmp_path)
+    size = (directory / storage.ARCHIVE_NAME).stat().st_size
+    monkeypatch.setattr(catalog_config, "DEFAULT_UPLOAD_MAX_BYTES", size + 1)
+
+    catalog = MemoryCatalog()
+    outcome = storage.deposit_run(directory, sample_id="fkf-test-20260808-01",
+                                  run_id="r", backend=catalog)
+    assert outcome == {"identifier": outcome["identifier"], "error": None}
+    archive = [a for a in catalog.attachments if a["path"].endswith(".nxs")]
+    assert archive[0]["external"] is False
+
+
+def test_the_upload_limit_is_250_mb():
+    from nimbus.catalog.config import DEFAULT_UPLOAD_MAX_BYTES, CatalogConfig
+
+    assert DEFAULT_UPLOAD_MAX_BYTES == 250_000_000
+    assert CatalogConfig(host="h").is_external(250_000_000)
+    assert not CatalogConfig(host="h").is_external(249_999_999)
+
+
+# --- session folders (user decision 2026-11-20) -------------------------------------
+
+
+def _login(monkeypatch, tmp_path, started="2026-11-20T09:31:07+00:00"):
+    import json
+
+    from nimbus.metadata import operator as module
+
+    session = tmp_path / "session.json"
+    session.write_text(json.dumps({"username": "tpm", "started_utc": started,
+                                   "walltime_s": 4 * 3600}))
+    monkeypatch.setattr(module, "SESSION_PATH", session)
+
+
+def test_a_login_session_puts_runs_in_its_own_folder(tmp_path, monkeypatch):
+    from nimbus.runs.storage import run_directory
+
+    _login(monkeypatch, tmp_path)
+    root = tmp_path / "data"
+    directory = run_directory("fkf-au-20261120-01", "r1", root=root)
+    assert directory == root / "tpm" / "session-20261120T0931" / "fkf-au-20261120-01" / "r1"
+
+
+def test_every_run_of_one_login_shares_the_session_folder(tmp_path, monkeypatch):
+    from nimbus.runs.storage import run_directory
+
+    _login(monkeypatch, tmp_path)
+    a = run_directory("fkf-au-20261120-01", "r1", root=tmp_path / "data")
+    b = run_directory("fkf-c-20261120-02", "r2", root=tmp_path / "data")
+    assert a.parent.parent == b.parent.parent
+
+
+def test_the_session_folder_is_named_in_utc(tmp_path, monkeypatch):
+    from nimbus.metadata.operator import session_directory
+
+    _login(monkeypatch, tmp_path, started="2026-11-20T10:31:00+01:00")
+    assert session_directory() == "session-20261120T0931"
+
+
+def test_a_new_login_starts_a_new_session_folder(tmp_path, monkeypatch):
+    from nimbus.runs.storage import run_directory
+
+    _login(monkeypatch, tmp_path, started="2026-11-16T12:00:00+00:00")
+    first = run_directory("fkf-au-20261120-01", "r1", root=tmp_path / "data")
+    _login(monkeypatch, tmp_path, started="2026-11-20T09:31:00+00:00")
+    second = run_directory("fkf-au-20261120-01", "r2", root=tmp_path / "data")
+    assert first.parent.parent.name == "session-20261116T1200"
+    assert second.parent.parent.name == "session-20261120T0931"
+
+
+def test_an_environment_operator_has_no_session_level(tmp_path, monkeypatch):
+    from nimbus.metadata.operator import OPERATOR_ID_ENV_VAR
+    from nimbus.runs.storage import run_directory
+
+    monkeypatch.setenv(OPERATOR_ID_ENV_VAR, "tara")
+    directory = run_directory("fkf-au-20260828-01", "r1", root=tmp_path)
+    assert directory == tmp_path / "tara" / "fkf-au-20260828-01" / "r1"
+
+
+def test_a_tool_folder_sits_beside_the_runs_of_its_session(tmp_path, monkeypatch):
+    from nimbus.runs.storage import run_directory, session_output_directory
+
+    _login(monkeypatch, tmp_path)
+    out = session_output_directory("nbd-session", root=tmp_path / "data")
+    run = run_directory("fkf-au-20261120-01", "r1", root=tmp_path / "data")
+    assert out.is_dir() and out.name == "nbd-session"
+    assert out.parent == run.parent.parent
+
+
+def test_a_tool_folder_name_cannot_be_a_path(tmp_path):
+    import pytest
+
+    from nimbus.runs.storage import session_output_directory
+
+    for bad in ("", "..", "a/b"):
+        with pytest.raises(ValueError):
+            session_output_directory(bad, root=tmp_path)
+
+
+def test_nbd_session_defaults_to_the_session_folder(tmp_path, monkeypatch):
+    from nimbus.runs.storage import DATA_ROOT_ENV_VAR
+    from nimbus.tools.nbd_session import default_out
+
+    _login(monkeypatch, tmp_path)
+    monkeypatch.setenv(DATA_ROOT_ENV_VAR, str(tmp_path / "data"))
+    assert default_out() == tmp_path / "data" / "tpm" / "session-20261120T0931" / "nbd-session"
+
+
+def test_without_a_data_root_nbd_session_writes_here(monkeypatch):
+    from nimbus.runs.storage import DATA_ROOT_ENV_VAR
+    from nimbus.tools.nbd_session import default_out
+
+    monkeypatch.delenv(DATA_ROOT_ENV_VAR, raising=False)
+    assert default_out().name.startswith("nbd_session_")

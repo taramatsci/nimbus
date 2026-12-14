@@ -1,0 +1,367 @@
+"""Point-by-point 4D-STEM on a JEOL, with the beam placed by the MDP lookup table.
+
+    nimbus lut-4dstem --sample-id fkf-au-20261120-01 --scan-shape 4x4 \\
+        --step-m 10e-9 --exposure 0.0172
+
+One MDP survey (the HAADF in), a targeting check on it, the HAADF out once, a
+TVCAM_B pattern per point, the HAADF put back. See
+``experiments.lut_4dstem`` for the checks and what is archived.
+
+**This fires the bottom camera at every point.** Run it with a scientist
+present (SAFETY.md). The plan is printed and nothing moves until the operator
+types ``scan``. Set the camera length and raise the screen first; nimbus does
+neither.
+"""
+
+from __future__ import annotations
+
+import argparse
+from typing import Any, Callable
+
+import numpy as np
+
+
+def _pair(text: str, sep: str = "x") -> tuple[int, int]:
+    a, b = text.lower().split(sep)
+    return int(a), int(b)
+
+
+def _region(text: str) -> tuple[int, int, int, int]:
+    parts = [int(v) for v in text.split(",")]
+    if len(parts) != 4:
+        raise argparse.ArgumentTypeError("--region is top,left,height,width in survey pixels")
+    return tuple(parts)  # type: ignore[return-value]
+
+
+#: TVCAM_B's (the SkySight's) shortest exposure, seconds: one sensor frame at
+#: 58 frames/s (manual EM-04500SKY §4.2.2c). Asked for 0.01 s on 2026-12-10, it
+#: exposed 51.7 ms; a request below one frame is never what the camera does.
+TVCAM_B_SHORTEST_EXPOSURE_S = 1.0 / 58.0
+
+
+def _short_exposure_warning(exposure_s: float) -> str:
+    if exposure_s >= TVCAM_B_SHORTEST_EXPOSURE_S * 0.99:
+        return ""
+    return (f"\n                WARNING: below the camera's shortest exposure "
+            f"({TVCAM_B_SHORTEST_EXPOSURE_S * 1e3:.1f} ms): it will expose longer. The "
+            "exposure it used is reported after the first pattern and archived")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="nimbus lut-4dstem", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--host", default=None)
+    parser.add_argument("--port", type=int, default=7002)
+    parser.add_argument("--sample-id", required=True)
+    parser.add_argument("--scan-shape", type=_pair, default=(4, 4), help="ROWSxCOLS, e.g. 4x4")
+    grid = parser.add_mutually_exclusive_group()
+    grid.add_argument("--step-m", type=float, default=None,
+                      help="grid step in metres (the MDP survey's pixel size converts it)")
+    grid.add_argument("--region", type=_region, default=None,
+                      help="top,left,height,width of the scan in survey pixels")
+    parser.add_argument("--centre-m", type=float, nargs=2, default=(0.0, 0.0),
+                        metavar=("X", "Y"), help="grid centre in metres, with --step-m")
+    parser.add_argument("--exposure", type=float, required=True,
+                        help="TVCAM_B exposure per pattern, seconds. The camera sets the "
+                             "nearest it can (multiples of 1/58 s, at least 0.0172 s) and "
+                             "the read-back is what is archived")
+    parser.add_argument("--survey-dwell", type=float, default=2e-5)
+    parser.add_argument("--survey-shape", type=_pair, default=(256, 256))
+    parser.add_argument("--binning", type=int, default=None)
+    parser.add_argument("--image-size", type=int, default=None)
+    parser.add_argument("--min-targeting-ratio", type=float, default=2.0,
+                        help="bright/dark ratio the 'ratio' test needs (always recorded)")
+    parser.add_argument("--targeting-test", choices=("linear", "ratio"), default="linear",
+                        help="linear (default): a ladder of survey levels fitted against "
+                        "the probe, blind to the HAADF offset and gain; ratio: the "
+                        "original bright >= N x dark, which a HAADF pedestal defeats")
+    parser.add_argument("--min-targeting-r", type=float, default=0.9,
+                        help="Pearson r the ladder must reach for the linear test")
+    parser.add_argument("--allow-failed-targeting", action="store_true")
+    parser.add_argument("--max-saturated-fraction", type=float, default=1e-4)
+    parser.add_argument("--max-gb", type=float, default=4.0, metavar="GB",
+                        help="refuse a scan whose cube would be larger (default 4 GB), "
+                             "checked on the first pattern. The disk must also hold about "
+                             "twice that while the run is written and packaged")
+    parser.add_argument("--resume-from", default=None, help="the store of an interrupted scan")
+    parser.add_argument("--no-mdp-hold", action="store_true",
+                        help="open and release the MDP at every point (the 2026-11-20 way, "
+                             "~3 s per point) instead of holding one session for the scan")
+    parser.add_argument("--point-settle", type=float, default=0.1, metavar="SECONDS",
+                        help="wait after livestart at each held point (default 0.1 s; the "
+                             "server's own 0.5 s, kept for surveys, was idle time for an "
+                             "8-sample table). Held session only")
+    parser.add_argument("--setup-every-point", action="store_true",
+                        help="set the MDP dwell and scan mode at every point, as on "
+                             "2026-11-26, instead of once per hold")
+    parser.add_argument("--cache-reads", action="store_true",
+                        help="open the camera handle and read camera length, HT and "
+                             "illumination once per hold (refreshed every 25 points) "
+                             "instead of at every point. Held session only; off by default")
+    parser.add_argument("--camera-live", action="store_true",
+                        help="keep the camera live across the hold, discarding "
+                             "--discard-frames per point, instead of starting and stopping "
+                             "it per point. A carry-over check runs first and the scan "
+                             "falls back to the per-point camera unless it passes. Off by "
+                             "default; unverified on the column")
+    parser.add_argument("--discard-frames", type=int, default=1, metavar="N",
+                        help="with --camera-live: frames thrown away at each point before "
+                             "the one kept (default 1, at most 5)")
+    parser.add_argument("--note", default=None)
+    return parser
+
+
+def plan_text(args: argparse.Namespace) -> str:
+    rows, cols = args.scan_shape
+    grid = (f"step {args.step_m:.3g} m, centre {tuple(args.centre_m)} m" if args.step_m
+            else f"region {args.region} px" if args.region else "the whole survey field")
+    return "\n".join([
+        f"LUT 4D-STEM for {args.sample_id}: {rows}x{cols} = {rows * cols} patterns, {grid}",
+        f"  survey      : MDP, {args.survey_shape[0]}x{args.survey_shape[1]}, "
+        f"{args.survey_dwell:g} s dwell, HAADF IN",
+        "  targeting   : "
+        + (f"ladder r >= {args.min_targeting_r:g} against the survey (offset-free)"
+           if args.targeting_test == "linear"
+           else f"bright >= {args.min_targeting_ratio:g} x dark")
+        + ", else "
+        + ("continue (override)" if args.allow_failed_targeting else "STOP before any pattern"),
+        f"  patterns    : TVCAM_B {args.exposure:g} s each, HAADF OUT once; stop above "
+        f"{args.max_saturated_fraction:.2%} saturated" + _short_exposure_warning(args.exposure),
+        "  MDP         : " + ("one session per point" if getattr(args, "no_mdp_hold", False)
+                               else "one session held across the scan (released on every path); "
+                               f"point settle {getattr(args, 'point_settle', 0.1):g} s, dwell/scan "
+                               "mode " + ("every point" if getattr(args, "setup_every_point", False)
+                                          else "set once")),
+        *([] if getattr(args, "no_mdp_hold", False) else [
+            "  reads       : " + ("once per hold, refreshed every 25 points"
+                                  if getattr(args, "cache_reads", False) else "every point"),
+            "  camera      : " + (f"LIVE across the hold, {getattr(args, 'discard_frames', 1)} "
+                                  "frame(s) discarded per point, if the carry-over check "
+                                  "passes" if getattr(args, "camera_live", False)
+                                  else "started and stopped per point")]),
+        f"  size        : stop after the first pattern if the cube would exceed "
+        f"{getattr(args, 'max_gb', 4.0):g} GB (--max-gb), or the disk could not hold it",
+        "  drift       : not measured on this route",
+        "  before 'scan': camera length set, screen UP, a scientist present",
+    ])
+
+
+def progress_line(done: int, total: int, seconds_per_point: float | None,
+                  width: int = 30) -> str:
+    """``  37/100 [###########...................]  3.2 s/pt  ETA 3m21s``"""
+    filled = int(round(width * done / total)) if total else width
+    bar = "#" * filled + "." * (width - filled)
+    tail = f"{seconds_per_point:.1f} s/pt" if seconds_per_point else ""
+    if seconds_per_point and done < total:
+        eta = int(round((total - done) * seconds_per_point))
+        tail += f"  ETA {eta // 60}m{eta % 60:02d}s"
+    return f"  {done:>{len(str(total))}}/{total} [{bar}]  {tail}".rstrip()
+
+
+def _print_progress(done: int, total: int, seconds_per_point: float | None) -> None:
+    import sys
+
+    sys.stdout.write("\r" + progress_line(done, total, seconds_per_point) + "   ")
+    if done >= total:
+        sys.stdout.write("\n")
+    sys.stdout.flush()
+
+
+class OperatorStop:
+    """Ctrl-C as a request, not an exception (2026-11-26).
+
+    A raised KeyboardInterrupt landed inside a server call, and a second one
+    broke the HAADF re-insert. Installed for the scan: the first Ctrl-C asks the
+    scan to stop after the pattern in hand, the second says the cleanup is
+    running, the third aborts the way Ctrl-C used to. A ZMQ wait interrupted by
+    a handler that does not raise simply continues.
+
+    Also honours the watchdog's stop request (``runs.watchdog``, 2026-11-30):
+    a ``<data root>/.nimbus/STOP`` newer than this scan stops it the same way.
+    """
+
+    ABORT_AFTER = 3
+
+    def __init__(self, say: Callable[[str], None] = print, *,
+                 watch_root: Any = None) -> None:
+        import time as _time
+
+        self.presses = 0
+        self.say = say
+        self._previous: Any = None
+        self.watch_root = watch_root
+        self.started = _time.time()
+        self.watchdog_reason: str | None = None
+
+    def __call__(self) -> bool:
+        if self.presses > 0:
+            return True
+        if self.watchdog_reason is None and self.watch_root is not None:
+            from ..runs.watchdog import stop_reason
+
+            self.watchdog_reason = stop_reason(self.watch_root, since=self.started)
+            if self.watchdog_reason:
+                self.say(f"\nStop requested by the {self.watchdog_reason}. Finishing the "
+                         "pattern in hand, then the HAADF goes back and the run is saved.")
+        return self.watchdog_reason is not None
+
+    def _handle(self, signum: int, frame: Any) -> None:
+        self.presses += 1
+        if self.presses >= self.ABORT_AFTER:
+            self.say("\nCtrl-C x3: aborting now -- check the HAADF and the MDP by hand.")
+            raise KeyboardInterrupt
+        if self.presses == 1:
+            self.say("\nStop requested: finishing the pattern in hand, then the HAADF goes "
+                     "back and the run is saved. Please wait.")
+        else:
+            self.say("\nStill stopping (putting the HAADF back, saving). Ctrl-C once more "
+                     "aborts without that.")
+
+    def __enter__(self) -> "OperatorStop":
+        import signal
+
+        self._previous = signal.signal(signal.SIGINT, self._handle)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        import signal
+
+        signal.signal(signal.SIGINT, self._previous)
+
+
+def _watch_root() -> Any:
+    """The data root whose watchdog stop file this scan honours, if one is set."""
+    try:
+        from ..runs.storage import resolve_data_root
+
+        return resolve_data_root()
+    except RuntimeError:
+        return None
+
+
+def _ask_to_deposit(ask: Callable[[str], str], progress: dict) -> Callable[[Any], bool]:
+    """Ask whether to deposit an incomplete run -- only one that took a pattern.
+
+    A run stopped before its first pattern (a failed targeting check, most
+    often) holds no data, so it is not deposited and nobody is asked
+    (2026-12-10: the question came twice in a row after "Nothing was
+    acquired"). Its survey and targeting readings stay in the run directory,
+    and ``nimbus deposit`` can still send it.
+    """
+    def decide(archive: Any) -> bool:
+        done, total = progress.get("done"), progress.get("total")
+        if not done:
+            where = getattr(archive, "directory", None)
+            print("\nNothing was acquired, so the run is not deposited"
+                  + (f"; its survey and targeting readings are in {where}" if where else "")
+                  + ".")
+            return False
+        where = f" ({done}/{total} patterns)"
+        try:
+            answer = str(ask(f"\nThe run is incomplete{where}. Deposit it to the catalog "
+                             "now? [y/N] ")).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        return answer in ("y", "yes")
+    return decide
+
+
+def main(argv: list[str] | None = None, *, microscope: Any = None,
+         ask: Callable[[str], str] = input) -> int:
+    args = build_parser().parse_args(argv)
+    # Before the plan, not after "scan" (2026-11-20: a DDMMYYYY date was only
+    # noticed by eye). The same check the archive applies.
+    from ..metadata.conventions import validate_sample_id
+
+    try:
+        validate_sample_id(args.sample_id)
+    except ValueError as exc:
+        print(f"refused: {exc}\nSample ids are <institute>-<material>-<YYYYMMDD>-<nn>, the "
+              "date being the PREPARATION date; a new material needs "
+              "`nimbus materials add <name> --elements <symbols>`.")
+        return 2
+    if args.camera_live and not 0 <= args.discard_frames <= 5:
+        print(f"refused: --discard-frames must be 0 to 5, got {args.discard_frames}")
+        return 2
+    if args.camera_live and args.no_mdp_hold:
+        print("refused: --camera-live keeps the camera live across an MDP hold, and "
+              "--no-mdp-hold turns the hold off")
+        return 2
+    print(plan_text(args))
+    if str(ask("Type 'scan' to start, anything else to stop: ")).strip().lower() != "scan":
+        print("nothing moved")
+        return 1
+
+    from ..experiments.lut_4dstem import describe_targeting, run_lut_4dstem
+
+    progress: dict = {}
+
+    def report(done: int, total: int, seconds_per_point: float | None) -> None:
+        progress.update(done=done, total=total)
+        _print_progress(done, total, seconds_per_point)
+
+    own = microscope is None
+    if own:
+        from ..microscopes.jeol import F200Microscope
+
+        microscope = F200Microscope.connect(host=args.host, port=args.port)
+    try:
+        with OperatorStop(watch_root=_watch_root()) as stop:
+            result = run_lut_4dstem(
+                microscope, sample_id=args.sample_id, scan_shape=tuple(args.scan_shape),
+                step_m=args.step_m, centre_m=tuple(args.centre_m), region_px=args.region,
+                ed_exposure=args.exposure, survey_dwell=args.survey_dwell,
+                survey_shape=tuple(args.survey_shape), ed_binning=args.binning,
+                ed_image_size=args.image_size, min_targeting_ratio=args.min_targeting_ratio,
+                targeting_test=args.targeting_test, min_targeting_r=args.min_targeting_r,
+                allow_failed_targeting=args.allow_failed_targeting,
+                max_saturated_fraction=args.max_saturated_fraction,
+                max_bytes=args.max_gb * 1e9,
+                resume_from=args.resume_from, note=args.note, progress=report,
+                hold_mdp=not args.no_mdp_hold, point_settle_s=args.point_settle,
+                setup_once=not args.setup_every_point, cache_reads=args.cache_reads,
+                camera_live=args.camera_live, discard_frames=args.discard_frames,
+                stop_requested=stop,
+                deposit_incomplete=_ask_to_deposit(ask, progress),
+            )
+    finally:
+        if own:
+            microscope.close()
+
+    if result.stopped:
+        who = stop.watchdog_reason or "the operator"
+        print(f"\nstopped by {who}: {int(result.done.sum())}/{result.done.size} "
+              f"patterns kept; resume with --resume-from {result.directory}/store.zarr")
+    t = result.targeting_before
+    seconds = result.seconds_per_point[np.isfinite(result.seconds_per_point)]
+    print(f"\n{int(result.done.sum())}/{result.done.size} patterns, cube {result.cube_shape}")
+    print(f"targeting before: {'pass' if t['passed'] else 'FAIL'}: {describe_targeting(t)}")
+    if result.targeting_after is not None:
+        ta = result.targeting_after
+        print(f"targeting after : {'pass' if ta['passed'] else 'FAIL'}: "
+              f"{describe_targeting(ta)}")
+    hold, hold_bf = result.hold_correlation, result.hold_correlation_bf
+    print(f"hold correlation: dark field {'n/a' if hold is None else f'{hold:+.2f}'}, "
+          f"bright field {'n/a' if hold_bf is None else f'{hold_bf:+.2f}'} (either one "
+          f"following the survey is enough); LUT moved during "
+          f"{int(result.lut_moved.sum())} exposure(s)")
+    if result.carry_over is not None:
+        co = result.carry_over
+        scores = co.get("scores")
+        print(f"carry-over check: {co['verdict']}"
+              + (f" (scores {min(scores):+.2f} to {max(scores):+.2f}; own point +0.5, "
+                 "previous point -0.5)" if scores else f" ({co.get('why')})"))
+    if seconds.size:
+        print(f"time per point  : median {np.median(seconds):.2f} s, max {seconds.max():.2f} s")
+    if result.timing:
+        from ..processing.point_timing import format_summary
+
+        print("\n" + format_summary(result.timing))
+    for note in result.notes:
+        print(f"note: {note}")
+    print(f"archive: {result.directory}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

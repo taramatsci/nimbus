@@ -1,0 +1,152 @@
+# nimbus CI. No secrets, no network services, no hardware.
+#
+# What each job stands for:
+#   lint           ruff, errors that are bugs only (rules in pyproject.toml)
+#   core           `pip install nimbus` with NO extras, on the oldest and newest
+#                  supported Python: the light install must acquire and archive
+#   full           every extra the tests use, on pcstem44's Python (3.14); NXem
+#                  validation must run here, never skip
+#   server-bundle  the staged server copy under each microscope PC's own Python,
+#                  NumPy and pyzmq, with nimbus NOT installed
+#   next-deps      weekly, non-blocking: the newest numpy/zarr/h5py/pynxtools
+#
+# The repo is private, so minutes are metered (Windows counts double, macOS
+# ten times): Linux everywhere except the server bundle, which ships to Windows.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"  # Mondays: next-deps only
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install "ruff==0.17.5"
+      - run: ruff check src tests .github
+
+  core:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    env:
+      # A test that meets nimbus's own MissingOptionalDependency (which names
+      # the extra) is skipped; a bare ModuleNotFoundError still fails, because
+      # that is core code reaching for an optional package. See conftest.py.
+      NIMBUS_SKIP_MISSING_EXTRAS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip list
+      - run: python -m pytest -q -rs
+
+  full:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # Tests listed there fail the job if they skip (conftest.py).
+      NIMBUS_MUST_RUN: tests/ci_must_run.txt
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      # quantem is left out: one legacy saver uses it, and its stack is heavy.
+      - run: python -m pip install -e ".[dev,analysis,companion,nxem,catalog,largetier,plot]"
+      - run: python -m pip list
+      - run: python -m pytest -q -rs --junitxml=pytest-full.xml
+      - name: Keep the result, including every skip and its reason
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: pytest-full
+          path: pytest-full.xml
+          retention-days: 14
+
+  server-bundle:
+    if: github.event_name != 'schedule'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Themis microscope PC: portable WinPython 3.8.9, nothing installable.
+          - vendor: tfs
+            python: "3.8"
+            pins: numpy==1.24.4 pyzmq==22.0.3
+          # F200 microscope PC: Miniconda 3.12. Its NumPy and pyzmq versions are
+          # not recorded yet; pin them here once read off the PC.
+          - vendor: jeol
+            python: "3.12"
+            pins: numpy pyzmq
+          # A legacy JEOL PC: Windows 7 runs no Python past 3.8 (2026-12-01).
+          # The JEOL bundle had only ever been run under 3.12, so a 3.9-only
+          # construct could have reached the server unnoticed. Same pins as
+          # the Themis, the oldest stack nimbus supports anywhere.
+          - vendor: jeol
+            python: "3.8"
+            pins: numpy==1.24.4 pyzmq==22.0.3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      # Stage with a current Python and nimbus installed, as the control PC does.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install -e .
+      - run: python -m nimbus.tools.stage_server --vendor ${{ matrix.vendor }} --dest "$env:RUNNER_TEMP\bundle"
+      # Then run the bundle the way the microscope PC does: its Python, its
+      # NumPy and pyzmq, and no nimbus on the path.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install ${{ matrix.pins }}
+      - name: Smoke-test the staged bundle
+        run: |
+          $revision = git rev-parse --short HEAD
+          python -I .github/scripts/bundle_smoke.py "$env:RUNNER_TEMP\bundle\nimbus" ${{ matrix.vendor }} $revision
+
+  next-deps:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install -e ".[dev,analysis,nxem,plot]"
+      # Past the pins on purpose: an early warning, as zarr 3.3 would have been.
+      - run: python -m pip install -U numpy zarr h5py pillow pynxtools
+      - run: python -m pip list
+      - run: python -m pytest -q -rs

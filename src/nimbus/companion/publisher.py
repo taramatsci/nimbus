@@ -84,7 +84,7 @@ def _warn_dropped(what: str, exc: BaseException) -> None:
 
 
 class CompanionView:
-    """A :class:`~nimbus.workflows.live_view.LiveView`-compatible sink that
+    """A :class:`~nimbus.procedures.live_view.LiveView`-compatible sink that
     publishes frames to the companion web app instead of the notebook.
 
     Drop-in for any routine that takes ``live=``::
@@ -93,7 +93,7 @@ class CompanionView:
         tracked_tilt_series(mic, ..., live=cv)
         cv.close()
 
-    or use it as a context manager. Because workflows call
+    or use it as a context manager. Because procedures call
     ``live.update(frame.image, ...)`` with a bare array, the pixel calibration
     cannot be inferred per frame — set :attr:`pixel_size_m` (and :attr:`unit`)
     once after you know it, or use :meth:`publish_frame` with the full

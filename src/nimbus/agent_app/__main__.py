@@ -32,10 +32,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         import httpx
         import httpx2
-        if sys.version_info >= (3, 11):
-            from builtins import ExceptionGroup
-        else:
-            from exceptiongroup import ExceptionGroup
         from mcp import ClientSession
         from mcp.client.streamable_http import streamable_http_client
 
