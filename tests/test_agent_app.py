@@ -412,9 +412,9 @@ def test_cli_connects_provider_and_mcp_without_sharing_credentials(monkeypatch, 
     provider = FakeProvider(reply(content="Simulator is ready."))
     configured = {}
 
-    def make_provider(client, url, model, key, *, host_model=False):
+    def make_provider(client, url, model, key, *, host_model=False, max_tokens=None):
         configured["provider"] = (url, model, key)
-        assert host_model is False
+        assert host_model is False and max_tokens == 1024
         assert "Authorization" not in client.headers
         return provider
 
@@ -463,7 +463,16 @@ def test_cli_connects_provider_and_mcp_without_sharing_credentials(monkeypatch, 
     key = "openshell:resolve:env:NIMBUS_MODEL_API_KEY" if sandbox else "provider-key"
     monkeypatch.setenv("NIMBUS_MCP_TOKEN", token)
     monkeypatch.setenv("NIMBUS_MODEL_API_KEY", key)
-    monkeypatch.setattr("builtins.input", lambda _: "Read state")
+    messages = iter(["Read state"])
+
+    def type_then_end(_):
+        # One message, then end of input: the conversation ends cleanly.
+        try:
+            return next(messages)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr("builtins.input", type_then_end)
     arguments = [
         "--model-url", "https://model.example/v1", "--model", "swappable-model",
         "--allow-remote-model",
@@ -539,3 +548,146 @@ def test_the_workflow_list_carries_how_to_request_and_why_withheld():
         {"id": "single_frame", "frames": 1, "simulation": True, "tools": ["acquire_single_frame"]},
         {"id": "point_ed", "available": False, "simulation": True, "reason": "diffraction"},
     ]}
+
+
+# --- the conversation (agent-chat) ---------------------------------------------------
+
+
+class StatusSession(FakeSession):
+    """A request that goes pending, then through ``statuses`` on each status read."""
+
+    def __init__(self, *statuses: str, results=None):
+        super().__init__()
+        self.statuses = list(statuses)
+        self.results = results or []
+
+    async def call_tool(self, name, arguments):
+        if name == "get_action_status" and self.statuses:
+            self.calls.append((name, arguments))
+            status = self.statuses.pop(0)
+            return CallToolResult(content=[], structured_content={
+                "action_id": "action-1", "status": status, "simulation": True,
+                "workflow": "single_frame", "frames": 1,
+                "results": self.results if status == "completed" else [],
+                "artifacts": ["file:///private/run/acquisition.nxs"]}, is_error=False)
+        return await super().call_tool(name, arguments)
+
+
+def chat(session, provider, **options):
+    from nimbus.agent_app.bridge import ChatSession
+
+    notes: list[str] = []
+    conversation = ChatSession(session, provider, allow_acquisition=True, wait=True,
+                               notify=notes.append, poll_s=0, **options)
+    asyncio.run(conversation.start())
+    return conversation, notes
+
+
+def test_a_request_is_followed_to_its_outcome_by_the_app_not_the_model():
+    session = StatusSession("running", "completed", results=[{"particle": 0, "patterns": 36}])
+    provider = FakeProvider(reply(proposal("acquire_single_frame", {"parameters": {}})),
+                            reply(content="Done: 36 patterns."))
+    conversation, notes = chat(session, provider)
+    assert asyncio.run(conversation.turn("Take a frame")) == "Done: 36 patterns."
+    outcome = json.loads(provider.requests[1][0][-1]["content"])
+    assert outcome["status"] == "completed" and outcome["results"] == [
+        {"particle": 0, "patterns": 36}]
+    assert "private" not in json.dumps(provider.requests)
+    assert [n.split(": ", 1)[1] for n in notes] == [
+        "waiting for the operator's approval", "approved, running"]
+    # The model was never asked to poll: the reads were the app's.
+    assert [name for name, _ in session.calls].count("get_action_status") == 2
+
+
+def test_an_unapproved_request_is_reported_still_pending():
+    session = StatusSession(*["pending"] * 5)
+    provider = FakeProvider(reply(proposal("acquire_single_frame", {"parameters": {}})),
+                            reply(content="Still waiting for the operator."))
+    conversation, _ = chat(session, provider, approval_wait_s=0)
+    asyncio.run(conversation.turn("Take a frame"))
+    assert json.loads(provider.requests[1][0][-1]["content"])["status"] == "pending"
+
+
+def test_turns_carry_text_history_and_fresh_state_never_tool_output():
+    session = FakeSession()
+    provider = FakeProvider(reply(proposal("list_approved_workflows")),
+                            reply(content="Four experiments."),
+                            reply(content="Yes, single_frame."))
+    conversation, _ = chat(session, provider)
+    asyncio.run(conversation.turn("What can you do?"))
+    asyncio.run(conversation.turn("Can you take one frame?"))
+    second = provider.requests[2][0]
+    assert {"role": "user", "content": "What can you do?"} in second
+    assert {"role": "assistant", "content": "Four experiments."} in second
+    assert not any(m["role"] == "tool" for m in second)
+    assert sum("Nimbus state now" in str(m["content"]) for m in second) == 1
+    assert [name for name, _ in session.calls].count("get_state") == 2
+
+
+def test_history_is_bounded():
+    session = FakeSession()
+    provider = FakeProvider(*[reply(content=f"answer {i}") for i in range(5)])
+    conversation, _ = chat(session, provider, history_turns=2)
+    for i in range(5):
+        asyncio.run(conversation.turn(f"question {i}"))
+    assert [m["content"] for m in conversation.history] == [
+        "question 3", "answer 3", "question 4", "answer 4"]
+
+
+def test_an_error_after_a_request_is_remembered_for_the_next_turn():
+    session = StatusSession("completed")
+    provider = FakeProvider(reply(proposal("acquire_single_frame", {"parameters": {}})),
+                            reply(proposal("vendor_call", {}, "call-2")))
+    conversation, _ = chat(session, provider)
+    with pytest.raises(BridgeError, match="unadvertised"):
+        asyncio.run(conversation.turn("Take a frame"))
+    assert "get_action_status" in conversation.history[-1]["content"]
+    assert "action-1" in conversation.owned_actions
+
+
+@pytest.mark.parametrize("fatal", [False, True])
+def test_the_terminal_conversation_goes_on_after_a_stopped_turn(monkeypatch, capsys, fatal):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    import mcp
+    import mcp.client.streamable_http
+    import nimbus.agent_app.bridge as bridge
+
+    session = FakeSession()
+    if fatal:
+        session.state["hardware_enabled"] = True
+    provider = FakeProvider(reply(proposal("vendor_call")), reply(content="Second answer."))
+
+    @asynccontextmanager
+    async def connection(url, *, http_client):
+        yield (None, None)
+
+    class SessionContext:
+        def __init__(self, read, write):
+            pass
+
+        async def __aenter__(self):
+            return session
+
+        async def __aexit__(self, *args):
+            pass
+
+    session.initialize = lambda: asyncio.sleep(0, SimpleNamespace(instructions=None))
+    monkeypatch.setattr(bridge, "OpenAICompatible", lambda *a, **k: provider)
+    monkeypatch.setattr(mcp.client.streamable_http, "streamable_http_client", connection)
+    monkeypatch.setattr(mcp, "ClientSession", SessionContext)
+    monkeypatch.setenv("NIMBUS_MCP_TOKEN", "agent-token")
+    monkeypatch.delenv("NIMBUS_MODEL_API_KEY", raising=False)
+    messages = iter(["first", "second", "/quit", "never read"])
+    monkeypatch.setattr("builtins.input", lambda _: next(messages))
+    result = main(["--model-url", "http://127.0.0.1:8000/v1", "--model", "m"])
+    out, err = capsys.readouterr()
+    if fatal:
+        assert result == 1 and "hardware-enabled endpoint refused" in err
+        assert next(messages) == "second"   # nothing after the fatal turn was read
+        return
+    assert result == 0
+    assert "this turn stopped: duplicate call ID or unadvertised tool" in err
+    assert "Second answer." in out
+    assert next(messages) == "never read"

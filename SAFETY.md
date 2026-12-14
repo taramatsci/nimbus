@@ -11,8 +11,11 @@ Adding a vendor does not create an exception to anything here.
 
 The `nimbus agent-simulator` command is **simulation only**. It constructs a
 mock client internally; it accepts no instrument address, vendor method,
-hardware client, Python expression or stage-movement parameter. Its artifacts
-are synthetic NumPy arrays, not NXem acquisitions from an instrument.
+hardware client, Python expression or stage-movement parameter. Its archives
+are NXem runs of a simulated microscope, never acquisitions from an instrument.
+An experiment that uses the camera (particle 4D-STEM) is marked simulator-only
+in the agent registry (`hardware_gate`); a hardware adapter must refuse it
+until the camera's safe dose is known and checked.
 
 Agents authenticate independently but share one coordinator, execution thread
 and session scan-time budget. Acquisition requires a separate local operator

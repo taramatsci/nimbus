@@ -76,7 +76,11 @@ approval and real hardware support are deliberately deferred.
 ```bash
 conda activate nimbus
 pip install -e ".[dev,mcp]"     # the MCP Python SDK v2 (mcp>=2.3,<3), Python >= 3.11
+pip install -e ".[analysis,plot]"   # particle requests: detection, and the operator's survey image
 ```
+
+Without `analysis` a particle request is refused with `capability_unavailable`;
+without `plot` the console prints the particle table but no image.
 
 Create a private credentials file **outside the repository**. Each agent gets
 a separate token generated with `secrets.token_urlsafe(32)`, never a sample
@@ -121,10 +125,13 @@ nimbus agent-simulator --credentials /private/path/nimbus-agents.json \
 ```
 
 The session directory must not exist. The audit log and the runs are placed
-there, under directory permissions `0700`: each approved frame is a real
-`run_single_frame` run on the simulated microscope, archived under
-`<session>/runs/` as a NeXus/NXem `acquisition.nxs` with its preview and
-manifest — the same record a script produces. A simulated run is never
+there, under directory permissions `0700`: each approved request runs the real
+experiment entry point (`run_single_frame`, `run_point_eds`, `run_lut_4dstem`
+…) on the simulated microscope, archived under `<session>/runs/` as a
+NeXus/NXem `acquisition.nxs` with its preview and manifest — the same record a
+script produces. The simulated microscope is a `DetectorMockMicroscope` (the
+HAADF moves in and out, as on the F200) over a phantom of particles, so a
+survey finds particles and 4D-STEM has a camera. A simulated run is never
 deposited into a catalogue configured on the machine.
 
 Each archive also says **why it exists**: a decision record under
@@ -143,6 +150,21 @@ into each of its runs, with the frame index. Read records back with
 Run in a local interactive terminal;
 unattended startup is refused. Exit the operator console with `quit` or EOF to
 stop the server. Do not pipe LLM output into the operator terminal.
+
+**Or approve in a pop-up window** (`--approval-window`), which frees the
+terminal: the server's log goes to `<session>/server.log`, so the simulator
+can run in the background of the terminal the chat runs in:
+
+```bash
+nimbus agent-simulator --credentials /private/path/nimbus-agents.json \
+    --directory /private/path/new-simulator-session --approval-window &
+nimbus agent-chat --allow-simulator-acquisition …
+```
+
+The window belongs to the simulator process, not the chat: nothing the model
+or the chat application can reach can press it. Quit stops the simulator. It
+needs a display and Python's tkinter; without one it refuses to start (before
+the session directory is created) and the console is the way to approve.
 
 Point each MCP client at `http://127.0.0.1:8765/mcp`, using Streamable HTTP and
 `Authorization: Bearer <that agent's token>`. These are pre-provisioned local
@@ -177,7 +199,11 @@ unchanged, defaults to read-only tools and has no operator approval authority.
 | `request_workflow` | `workflow` | Create a pending `single_frame` or two-frame `preview_pair` |
 | `request_point_eds` | `acquire` | Create a pending point EDS: survey, beam parked, one spectrum |
 | `request_eds_map` | `acquire` | Create a pending native EDS map over a rows x cols grid |
-| `get_action_status` | `read` | Read only that agent's action |
+| `request_particle_survey` | `acquire` | Create a pending survey that finds particles, for `4dstem` or `eds` |
+| `describe_survey` | `read` | Read one of that agent's surveys (the latest by default): its numbered particle table and whether it is still usable |
+| `request_particle_eds` | `acquire` | Create a pending EDS spectrum at each chosen particle of an `eds` survey |
+| `request_particle_4dstem` | `acquire` | Create a pending 4D-STEM scan over each chosen particle of a `4dstem` survey (simulator only) |
+| `get_action_status` | `read` | Read only that agent's action, with each run's result summary |
 | `cancel_action` | `read` | Cancel only that agent's unstarted action |
 
 Every agent requires `read` permission. Identity comes from the verified bearer
@@ -227,12 +253,48 @@ no vendor ceiling on scripts; this applies to agents only.
 Point EDS takes its position as fractions of the survey field from the centre
 (`row_fraction`, `col_fraction` in [-0.95, 0.95]). On the simulator they are
 converted with the mock's fixed 1 nm pixel; a hardware adapter will need the
-survey's real calibration. Diffraction, tilt series, the particle loop and the
-nanobeam alignment are withheld and listed with their reasons.
+survey's real calibration. Diffraction, tilt series, the closed particle loop
+and the nanobeam alignment are withheld and listed with their reasons.
+
+### Particle workflows
+
+The particle notebooks (`examples/particle_4dstem.ipynb`,
+`examples/particle_eds.ipynb`) as two requests, each approved:
+
+1. **`request_particle_survey`** (`sample_id`, `purpose` = `4dstem` or `eds`,
+   survey size and dwell, detection threshold). One archived HAADF survey,
+   then particles found on it. `purpose` sets the scan route: a `4dstem`
+   survey goes through the external scan controller, whose pixels a 4D-STEM
+   scan addresses; an `eds` survey through the microscope's own raster. The
+   result is a `survey_id` and a numbered particle table (position as field
+   fractions, radius, and for 4D-STEM the largest square scan each box takes).
+2. **`request_particle_eds`** (`survey_id`, `particles`, `eds_dwell_s`) or
+   **`request_particle_4dstem`** (`survey_id`, `particles`, `scan_points`,
+   `ed_exposure_s`): one archived run per chosen particle, at most 10.
+
+The coordinator keeps each survey for the agent that asked for it. A request
+naming a survey is refused if it is another agent's (`unknown_survey`), was
+taken before an ownership change or more than 30 minutes ago
+(`stale_survey`), is for the other purpose (`wrong_survey`), lacks a named
+particle (`invalid_parameters`), or a particle's box is smaller than the scan
+(`not_scannable`). Each per-particle run archives what the notebook's
+`decision` cell does — the survey's own run id, the detection settings, every
+particle found, the ones confirmed and its order — under `caller` in
+`entry/nimbus/run_parameters`, beside its decision record. A 4D-STEM particle
+that cannot be registered to the survey is skipped before any pattern and
+reported as `skipped: registration`, not as a failure.
+
+The model is told to show the scientist the table and let them choose; the
+operator then checks the choice on the survey image before approving (below).
+Particle 4D-STEM is **simulator only** (`hardware_gate`): the camera's safe
+dose is not yet checked on hardware.
 
 The session's beam-time budget defaults to 120 simulated seconds: a 16×16 map
 at the F200's 90 ms ceiling with four sweeps, plus a survey. Change it with
-`--max-scan-seconds`. It is a scan-time estimate, not a dose.
+`--max-scan-seconds`; particle 4D-STEM needs more (a 10×10 particle is about
+100 s at the F200's ~1 s per point). It is a scan-time estimate, not a dose.
+A request the remaining budget cannot cover is refused when it is made, before
+anyone is asked to approve it.
 
 ### What the model is told
 
@@ -257,22 +319,41 @@ every tool and refusal code it names is real. It describes the controls; it is
 not one of them. A model that ignores it is refused the same way.
 
 `describe_experiment` gives one entry in full when the model needs it, so
-the description itself stays short (about 3,000 characters).
+the description itself stays short (about 4,500 characters).
 
 ## Operator approval and deterministic controls
 
 1. Run `pending` in the local operator console.
 2. Run `approve <action_id>`. The console displays the exact normalized request.
+   For a particle request it also prints the survey's particle table with the
+   chosen particles (and their scan boxes at the requested size), and writes
+   the survey image with them marked to `<session>/overlays/`. This is where
+   the choice is confirmed, as the notebook's `CONFIRMED` cell did.
+   `--open-images` opens each image as it is written.
 3. Type its full ID again to confirm.
 4. The agent polls `get_action_status`; successful completion returns the
-   `file://` URIs of the archived `acquisition.nxs` files, never array data in
-   the model context.
+   `file://` URIs of the archived `acquisition.nxs` files and each run's result
+   summary, never array data in the model context. After a survey completes,
+   the console prints its table and image too.
+
+With `--approval-window` each request opens its own window instead: the
+exact request, its effects, its runs and beam time against what the session
+has left, the seconds before the approval expires, and for a particle request
+the survey image and table with the chosen particles marked. **Approve** can
+be pressed only after a moment and is never the default button, so a keypress
+meant for the chat approves nothing (the console's second typing of the ID
+does that job). **Reject** declines it; closing the window does too. After
+Approve the window shows the outcome: the runs, or why it did not run. A
+rejected request is final, audited as `rejected`, and the model is told so.
 
 Approval is bound to the immutable principal, parameters, workflow and ownership
 epoch. It expires 60 seconds after request creation and is consumed once.
 `invalidate` advances the ownership epoch and rejects all pending actions.
 Capability and prepared-state checks run immediately before execution.
-Whole workflows execute on one client thread without interleaving.
+Whole workflows execute on one client thread without interleaving. The
+coordinator's lock is not held while a run executes, so status and survey
+reads answer during a long run; anything that needs the instrument waits for
+the one execution thread.
 
 The shared session permits at most 20 frames and 120 seconds of **simulated scan
 time** (each experiment's estimate, e.g. `size * size * dwell_s` for a frame, summed across agents). These are not measured
@@ -298,7 +379,7 @@ proof of workflow completion. Synthetic arrays are not archived as NXem.
 ## Verification and next boundary
 
 ```bash
-pip install -e ".[dev,mcp,agent-app,nxem]"
+pip install -e ".[dev,mcp,agent-app,nxem,analysis,plot]"
 python -m pytest -q tests/test_agent*.py
 ```
 

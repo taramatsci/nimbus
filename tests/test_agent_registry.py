@@ -91,8 +91,9 @@ def test_the_point_eds_ceiling_is_not_the_map_ceiling():
 def test_every_entry_is_complete():
     for entry in EXPERIMENTS.values():
         assert entry.effects and entry.requires and entry.reversibility == "beam"
-        assert entry.params[0].name == "sample_id"
-        assert entry.runs >= 1
+        # The sample is named, or comes from the survey the request names.
+        assert entry.params[0].name == ("survey_id" if entry.survey else "sample_id")
+        assert callable(entry.runs) or entry.runs >= 1
     assert not set(EXCLUDED) & set(EXPERIMENTS)
 
 
@@ -139,9 +140,10 @@ def test_an_eds_map_runs_and_is_charged_its_beam_time(control):
 
 def test_the_default_session_budget_refuses_a_map_that_would_exceed_it(tmp_path):
     with SimulatorCoordinator(tmp_path / "s", (SCIENTIST,)) as control:
-        action = control.request_experiment(SCIENTIST, "eds_map", eds_map(sweeps=20))
-        with pytest.raises(AgentError, match="exposure_limit"):
-            control.approve(action["action_id"])
+        # Refused when it is asked for, before anyone is asked to approve it.
+        with pytest.raises(AgentError, match="exposure_limit.*~256 s.*120 s left"):
+            control.request_experiment(SCIENTIST, "eds_map", eds_map(sweeps=20))
+        assert not control.pending()
         assert not any(name == "acquire_eds_map" for name, _ in control._scope.calls)
 
 

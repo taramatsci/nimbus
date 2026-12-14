@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import socket
@@ -49,6 +50,111 @@ def test_missing_optional_dependency_has_explicit_error(tmp_path, monkeypatch, c
                  "--directory", str(tmp_path / "session")]) == 2
     assert "Install nimbus[mcp]" in capsys.readouterr().err
     assert not (tmp_path / "session").exists()
+
+
+def _credentials(tmp_path):
+    credentials = tmp_path / "credentials.json"
+    credentials.write_text(json.dumps({"agents": [
+        {"name": "scientist", "token": secrets.token_urlsafe(32),
+         "permissions": ["read", "acquire"]},
+    ]}))
+    credentials.chmod(0o600)
+    return credentials
+
+
+@pytest.mark.skipif(os.name != "posix", reason="simulator console requires POSIX")
+def test_a_window_that_cannot_open_is_reported_before_the_session_exists(
+        tmp_path, monkeypatch, capsys):
+    pytest.importorskip("mcp")
+    from nimbus.agent import __main__ as cli
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr(cli, "_window_problem", lambda: "no display here")
+    assert main(["--credentials", str(_credentials(tmp_path)),
+                 "--directory", str(tmp_path / "session"), "--approval-window"]) == 1
+    assert "no display here" in capsys.readouterr().err
+    assert not (tmp_path / "session").exists()   # the name is not used up
+
+
+@pytest.fixture
+def restore_logging():
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    yield
+    for handler in root.handlers[:]:
+        if handler not in handlers:
+            root.removeHandler(handler)
+            handler.close()
+    for handler in handlers:
+        if handler not in root.handlers:
+            root.addHandler(handler)
+    root.setLevel(level)
+    logging.captureWarnings(False)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="simulator console requires POSIX")
+def test_in_window_mode_the_server_log_stays_out_of_the_terminal(
+        tmp_path, monkeypatch, capsys, restore_logging):
+    """So the simulator can run in the background of the chat's terminal."""
+    pytest.importorskip("mcp")
+    import httpx
+
+    from nimbus.agent import __main__ as cli
+    from nimbus.agent import approval_window
+
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+    answered = {}
+
+    def window(coordinator, stop, **kwargs):  # the server is up on its thread
+        deadline = time.monotonic() + 15
+        with httpx.Client(timeout=0.3) as client:
+            while time.monotonic() < deadline and "status" not in answered:
+                try:
+                    answered["status"] = client.get(f"http://127.0.0.1:{port}/mcp").status_code
+                except httpx.TransportError:
+                    time.sleep(0.05)
+        stop.set()
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr(cli, "_window_problem", lambda: None)
+    monkeypatch.setattr(approval_window, "run_approval_window", window)
+    assert main(["--credentials", str(_credentials(tmp_path)), "--port", str(port),
+                 "--directory", str(tmp_path / "session"), "--approval-window"]) == 0
+    assert answered["status"] == 401
+    terminal = capsys.readouterr()
+    log = (tmp_path / "session" / cli.SERVER_LOG).read_text()
+    assert "GET /mcp" in log
+    assert "GET /mcp" not in terminal.out + terminal.err
+    assert "Uvicorn running" not in terminal.out + terminal.err
+    assert cli.SERVER_LOG in terminal.out
+
+
+@pytest.mark.skipif(os.name != "posix", reason="simulator console requires POSIX")
+def test_in_window_mode_a_server_that_cannot_start_closes_the_window(
+        tmp_path, monkeypatch, capsys, restore_logging):
+    pytest.importorskip("mcp")
+    from nimbus.agent import __main__ as cli
+    from nimbus.agent import approval_window
+
+    closed = {}
+
+    def window(coordinator, stop, **kwargs):
+        closed["by_server"] = stop.wait(15)
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr(cli, "_window_problem", lambda: None)
+    monkeypatch.setattr(approval_window, "run_approval_window", window)
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        assert main(["--credentials", str(_credentials(tmp_path)), "--port", str(port),
+                     "--directory", str(tmp_path / "session"), "--approval-window"]) == 1
+    assert closed["by_server"]
+    assert "did not start" in capsys.readouterr().err
+    assert "address already in use" in (tmp_path / "session" / cli.SERVER_LOG).read_text().lower()
 
 
 def test_operator_requires_exact_second_confirmation(tmp_path, monkeypatch):
@@ -121,7 +227,7 @@ def test_live_server_with_real_mcp_client_and_operator_approval(tmp_path):
                     async with ClientSession(read, write) as session:
                         initialized = await session.initialize()
                         tools = await session.list_tools()
-                        assert len(tools.tools) == 9
+                        assert len(tools.tools) == 13
                         from nimbus.agent_app.bridge import OpenAICompatible, run
 
                         model_requests = []
@@ -153,6 +259,7 @@ def test_live_server_with_real_mcp_client_and_operator_approval(tmp_path):
                         assert answer == "Simulator workflows available."
                         assert {t["function"]["name"] for t in model_requests[0]["tools"]} == {
                             "get_state", "list_approved_workflows", "describe_experiment",
+                            "describe_survey",
                         }
                         assert "preview_pair" in model_requests[1]["messages"][-1]["content"]
                         # The real server's generated description reached the model.

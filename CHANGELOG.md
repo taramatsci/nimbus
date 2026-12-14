@@ -50,6 +50,43 @@ no agent request reaches an instrument.
   and `run_eds_map` take `decisions` too.
 - **`nimbus agent-chat`** (`nimbus.agent_app`): connects a replaceable model
   provider to the simulator MCP server.
+- **`nimbus agent-chat` is a conversation**: one message per turn until
+  `/quit`, with the last six turns kept as text and Nimbus's state read fresh
+  each turn. A request that comes back pending is followed by the application
+  — it reports waiting for approval, then running — and the model gets the
+  outcome, so it never polls. A turn that goes wrong is stopped and reported,
+  not retried, and the conversation goes on; a hardware-enabled endpoint still
+  stops the application. `--max-tokens` for models that reason first;
+  `--max-rounds` defaults to 6.
+- **The particle workflows through the agent** (`request_particle_survey`,
+  `request_particle_eds`, `request_particle_4dstem`, `describe_survey`): the
+  particle notebooks as requests. A survey (for 4D-STEM through the external
+  scan controller, for EDS through the microscope's raster) is archived, finds
+  particles and returns a `survey_id` with a numbered table; a second request
+  names the survey and the chosen particles, at most 10, and makes one
+  archived run per particle with what the notebook's decision cell records
+  (`caller`: the survey's run id, detection, particles found and confirmed).
+  Surveys belong to the agent that asked for them and go stale after 30
+  minutes or an ownership change. Before approving, the operator console
+  prints the particle table with the chosen ones and writes the survey image
+  with them marked (`--open-images` opens it). Particle 4D-STEM is simulator
+  only until the camera's safe dose is checked on hardware. The simulator is
+  now a `DetectorMockMicroscope` over a phantom of particles.
+- **Approve in a pop-up window** (`nimbus agent-simulator --approval-window`,
+  `nimbus.agent.approval_window`): each request opens a window with the exact
+  request, its cost against the session budget, its expiry countdown and, for
+  a particle request, the survey with the chosen particles marked. Approve
+  arms after a moment and is never the default button; Reject or closing the
+  window declines the request (`rejected`, audited and final). The server's
+  log goes to `<session>/server.log`, so the simulator can run in the
+  background of the chat's terminal: one terminal instead of two. Without a
+  display it refuses before the session directory is created.
+- A request the session budget cannot cover is refused when it is made, not
+  after approval. Run results reach the model through an allow-list, with a
+  skipped particle or an unmeasured drift as a fixed code; diagnostics stay
+  in the audit log. The coordinator no longer holds its lock while a run
+  executes, so status reads answer during a long run.
+- `run_lut_4dstem(decisions=...)`: a 4D-STEM run can carry its decision record.
 - **A sandboxed deployment** (`deployment/openshell/`): the agent runs inside an
   OpenShell sandbox and reaches the coordinator only through a restricted TLS
   bridge; the coordinator, console, credentials and archives stay outside.

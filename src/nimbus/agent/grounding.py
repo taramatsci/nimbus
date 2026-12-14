@@ -29,6 +29,10 @@ REFUSALS: dict[str, str] = {
     "forbidden": "your credential lacks the permission",
     "unknown_experiment": "not registered, or withheld from agents",
     "capability_unavailable": "the instrument cannot do it now",
+    "unknown_survey": "no survey with that id from you in this session",
+    "stale_survey": "the survey is too old or predates an ownership change; a new one is needed",
+    "wrong_survey": "the survey was taken for the other purpose (4dstem or eds)",
+    "not_scannable": "a chosen particle's box is smaller than the scan",
 }
 
 
@@ -69,10 +73,23 @@ def server_instructions(
     ]
     for entry in experiments:
         lines.append(f"- {entry.id}, via {' or '.join(entry.tools)}: {entry.doc}")
+        if entry.hardware_gate:
+            lines.append(f"  Simulator only: {entry.hardware_gate}.")
         for limit in profile.for_experiment(entry.id):
             lines.append(
                 f"  On {profile.id}, {limit.parameter} is at most "
                 f"{_limit(limit.maximum)} {limit.unit} ({limit.source}).")
+    if any(entry.survey for entry in experiments):
+        lines += [
+            "",
+            "Particles: request a particle_survey first (purpose 4dstem or eds). Its "
+            "result is a survey_id and a numbered particle table (describe_survey "
+            "reads it again). Show the scientist the table and let them choose the "
+            "particles; propose some only if asked, and never choose for them. Then "
+            "request particle_eds or particle_4dstem with that survey_id and the "
+            "chosen numbers. The operator sees the survey with the chosen particles "
+            "marked before approving.",
+        ]
     lines += ["", "Withheld from agents (say why; do not offer a near miss):"]
     lines += [f"- {name}: {reason}" for name, reason in excluded.items()]
     lines += ["", "Refusals start with a code:"]

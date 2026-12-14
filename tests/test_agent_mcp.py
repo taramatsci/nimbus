@@ -11,6 +11,7 @@ from starlette.testclient import TestClient
 
 from nimbus.agent.control import SimulatorCoordinator
 from nimbus.agent.mcp import Credential, create_server, load_credentials
+from nimbus.agent.registry import EXPERIMENTS
 
 SAMPLE = "fkf-au-20261008-01"
 
@@ -77,13 +78,17 @@ def test_schema_is_small_strict_and_contains_no_approval_or_vendor_tools(service
         "get_state", "acquire_single_frame", "list_approved_workflows",
         "request_workflow", "get_action_status", "cancel_action",
         "request_point_eds", "request_eds_map", "describe_experiment",
+        "describe_survey", "request_particle_survey", "request_particle_eds",
+        "request_particle_4dstem",
     }
     for entry in tools:
         assert entry["inputSchema"]["additionalProperties"] is False
         # Hand-written tools stay terse. Generated experiment tools also carry
         # their physical effects and the instrument ceiling -- grounding the
         # model needs before it asks -- and are bounded separately.
-        limit = 400 if entry["name"] in {"request_point_eds", "request_eds_map"} else 140
+        # Generated from the registry, with effects and ceilings: up to 400.
+        generated = {e.tool for e in EXPERIMENTS.values() if e.id not in {"single_frame", "preview_pair"}}
+        limit = 400 if entry["name"] in generated else 140
         assert len(entry["description"]) < limit
     frame_schema = next(t for t in tools if t["name"] == "acquire_single_frame")["inputSchema"]
     assert frame_schema["$defs"]["FrameInput"]["additionalProperties"] is False

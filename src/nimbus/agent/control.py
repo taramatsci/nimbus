@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import math
@@ -9,9 +10,9 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Literal, NoReturn
+from typing import Any, Callable, Literal, NoReturn
 from uuid import uuid4
 
 
@@ -21,9 +22,10 @@ from ..runs.sink import new_run_id
 from ..runs.storage import ARCHIVE_NAME, run_directory
 from .decision import content_hash, llm_decision_record, utc_now
 from .grounding import server_instructions
-from .registry import EXCLUDED, EXPERIMENTS, PROFILES, Experiment, Refusal
+from .registry import EXCLUDED, EXPERIMENTS, PROFILES, Experiment, Refusal, RunOutcome
+from .surveys import MAX_AGE_S, Survey
 from ..metadata.conventions import canonical_sample_id
-from ..microscopes.mock import MockMicroscope
+from ..microscopes.mock import DetectorMockMicroscope
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +111,10 @@ class _Action:
     state_seen: dict[str, object] | None = None
     approved_at: str = ""
     approved_by: str | None = None
+    #: One plain summary per run, in order, as the runs report them.
+    results: list[dict[str, Any]] = field(default_factory=list)
+    #: The survey the request names, resolved when it was made. Never public.
+    survey: Survey | None = field(default=None, repr=False)
 
     def public(self) -> dict[str, object]:
         return {
@@ -121,6 +127,7 @@ class _Action:
             "frames": self.frames,
             "ownership_epoch": self.epoch,
             "artifacts": list(self.artifacts),
+            "results": [dict(r) for r in self.results],
             "error": self.error,
         }
 
@@ -128,9 +135,10 @@ class _Action:
 class SimulatorCoordinator:
     """One client and execution thread shared by all adapters in this process.
 
-    This class constructs its own exact MockMicroscope. It cannot accept a
-    hardware client or workflow callback. Limits are simulated scan-time
-    limits, NOT calibrated specimen-dose limits.
+    This class constructs its own mock -- a ``DetectorMockMicroscope`` with a
+    phantom particle specimen, so particle surveys find particles and 4D-STEM
+    has a camera. It cannot accept a hardware client or workflow callback.
+    Limits are simulated scan-time limits, NOT calibrated specimen-dose limits.
 
     What may be requested is the experiment registry (``registry.EXPERIMENTS``),
     validated against the bounds there and the ceilings of ``profile`` -- the
@@ -206,6 +214,11 @@ class SimulatorCoordinator:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
         self._audit = (self.directory / "audit.jsonl").open("x", encoding="utf-8")
         self._lock = threading.RLock()
+        # Audit lines come from the execution thread too, which runs without
+        # ``_lock`` (see ``approve``); this keeps each line whole.
+        self._audit_lock = threading.Lock()
+        # Signalled whenever an action leaves "running", for ``close``.
+        self._idle = threading.Condition(self._lock)
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nimbus-simulator")
         self._clock = clock
         self._actions: dict[str, _Action] = {}
@@ -219,7 +232,9 @@ class SimulatorCoordinator:
         # when it asked. Captured into the request, not re-read at approval.
         self._last_state: dict[str, dict[str, object]] = {}
         self._capabilities = {"haadf": True, "beam_blank": True}
-        self._scope = self._executor.submit(MockMicroscope).result()
+        #: Particle surveys by id, for requests that name one.
+        self._surveys: dict[str, Survey] = {}
+        self._scope = self._executor.submit(self._simulator).result()
         self._executor.submit(self._scope.set_beam_blanked, True).result()
         try:
             self._record("started", "operator", simulation=True)
@@ -228,14 +243,25 @@ class SimulatorCoordinator:
             self._audit.close()
             raise
 
+    @staticmethod
+    def _simulator() -> DetectorMockMicroscope:
+        """The mock this session drives: HAADF in, a phantom of particles under it."""
+        from ..microscopes.specimen_sim import SpecimenPhantom
+
+        scope = DetectorMockMicroscope(haadf_inserted=True)
+        scope.specimen = SpecimenPhantom()
+        return scope
+
     def _record(self, event: str, actor: str, **fields: object) -> None:
+        line = json.dumps({
+            "time_ns": time.time_ns(), "event": event, "actor": actor,
+            "ownership_epoch": self._epoch, **fields,
+        }, allow_nan=False) + "\n"
         try:
-            self._audit.write(json.dumps({
-                "time_ns": time.time_ns(), "event": event, "actor": actor,
-                "ownership_epoch": self._epoch, **fields,
-            }, allow_nan=False) + "\n")
-            self._audit.flush()
-            os.fsync(self._audit.fileno())
+            with self._audit_lock:
+                self._audit.write(line)
+                self._audit.flush()
+                os.fsync(self._audit.fileno())
         except OSError:
             self._faulted = True
             logger.exception("Agent audit failed; coordinator is disabled")
@@ -271,17 +297,21 @@ class SimulatorCoordinator:
     def get_state(self, principal: Principal) -> dict[str, object]:
         with self._lock:
             self._authorize(principal, "read")
-            state = self._executor.submit(self._state).result()
+        # Read on the execution thread, so after any run in progress -- but
+        # without holding the lock, so status reads answer meanwhile.
+        state = self._executor.submit(self._state).result()
+        with self._lock:
             self._record("state_read", principal.name)
             self._last_state[principal.name] = dict(state)
-            return state
+        return state
 
     def list_workflows(self, principal: Principal) -> list[dict[str, object]]:
         """What this principal may request, and what nimbus has but withholds."""
         with self._lock:
             self._authorize(principal, "read")
             offered = [
-                {"id": e.id, "frames": e.runs, "simulation": True, **e.public(self.profile)}
+                {"id": e.id, "frames": e.public(self.profile)["runs"], "simulation": True,
+                 **e.public(self.profile)}
                 for e in EXPERIMENTS.values() if e.permission in principal.permissions
             ]
             withheld = [{"id": name, "available": False, "reason": reason, "simulation": True}
@@ -302,6 +332,60 @@ class SimulatorCoordinator:
                 return {"simulation": True, "id": experiment, "available": False,
                         "reason": EXCLUDED[experiment]}
             self._deny(principal.name, "unknown_experiment", "experiment is not registered")
+
+    def describe_survey(self, principal: Principal, survey_id: str = "") -> dict[str, object]:
+        """One of this principal's particle surveys -- the latest when no id is
+        given -- as a table of numbers, and whether a request may still name it."""
+        with self._lock:
+            self._authorize(principal, "read")
+            owned = [s for s in self._surveys.values() if s.principal == principal.name]
+            if not survey_id:
+                if not owned:
+                    self._deny(principal.name, "unknown_survey",
+                               "no particle survey in this session yet")
+                survey = owned[-1]
+            else:
+                survey = self._surveys.get(survey_id) if isinstance(survey_id, str) else None
+                if survey is None or survey.principal != principal.name:
+                    self._deny(principal.name, "unknown_survey",
+                               "no survey with that id from this agent in this session")
+            reason = self._stale(survey)
+            return {"simulation": True, **survey.public(self._clock()),
+                    "usable": reason is None, "reason": reason,
+                    "surveys_in_session": [s.survey_id for s in owned][-8:]}
+
+    def _stale(self, survey: Survey) -> str | None:
+        if survey.epoch != self._epoch:
+            return "taken before an ownership change; take a new survey"
+        if self._clock() - survey.created > MAX_AGE_S:
+            return (f"older than {MAX_AGE_S / 60:g} min; the field may have drifted, "
+                    "take a new survey")
+        return None
+
+    def _survey_for(self, principal: Principal, survey_id: object, purpose: str) -> Survey:
+        """The survey a request names, if it may still be used. Lock held."""
+        survey = self._surveys.get(survey_id) if isinstance(survey_id, str) else None
+        if survey is None or survey.principal != principal.name:
+            self._deny(principal.name, "unknown_survey",
+                       "no survey with that id from this agent in this session")
+        reason = self._stale(survey)
+        if reason:
+            self._deny(principal.name, "stale_survey", reason)
+        if survey.purpose != purpose:
+            self._deny(principal.name, "wrong_survey",
+                       f"survey {survey.survey_id} was taken for {survey.purpose}; "
+                       f"this needs a survey for {purpose} (a different scan route)")
+        return survey
+
+    def _run_seconds(self, entry: Experiment, arguments: dict[str, object],
+                     survey: Survey | None) -> float:
+        """Beam seconds one run of ``entry`` is charged; a run against a survey
+        re-scans its field once."""
+        seconds = float(entry.beam_seconds(arguments))
+        if survey is not None:
+            rows, cols = survey.shape
+            seconds += rows * cols * survey.dwell_s
+        return seconds
 
     def request(
         self, principal: Principal, parameters: FrameParameters,
@@ -344,6 +428,29 @@ class SimulatorCoordinator:
         if missing:
             self._deny(principal.name, "capability_unavailable",
                        f"this instrument cannot {', '.join(missing)}")
+        absent = [module for module in entry.imports if importlib.util.find_spec(module) is None]
+        if absent:
+            self._deny(principal.name, "capability_unavailable",
+                       f"this nimbus install lacks {', '.join(absent)} "
+                       "(install nimbus[analysis])")
+        survey = None
+        if entry.survey is not None:
+            survey = self._survey_for(principal, validated.get("survey_id"), entry.survey)
+            if entry.check is not None:
+                try:
+                    entry.check(validated, survey)
+                except Refusal as refusal:
+                    self._deny(principal.name, refusal.code, str(refusal))
+        runs = entry.run_count(validated)
+        # The budget is charged at execution; a request it cannot cover is
+        # refused now, before anyone is asked to approve it.
+        seconds = self._run_seconds(entry, validated, survey) * runs
+        if (self._frames_used + runs > self.MAX_FRAMES
+                or self._scan_seconds_used + seconds > self.max_scan_seconds):
+            self._deny(principal.name, "exposure_limit",
+                       f"needs {runs} run(s) and ~{seconds:.0f} s of beam; the session has "
+                       f"{self.MAX_FRAMES - self._frames_used} run(s) and "
+                       f"{self.max_scan_seconds - self._scan_seconds_used:.0f} s left")
         self._expire()
         if len(self._actions) >= self.MAX_ACTIONS:
             self._deny(principal.name, "session_limit", "start a new simulator session")
@@ -351,12 +458,13 @@ class SimulatorCoordinator:
             self._deny(principal.name, "queue_full", "pending action limit reached")
         action = _Action(
             uuid4().hex, principal, validated, entry.id,
-            entry.runs, self._epoch,
+            runs, self._epoch,
             self._clock() + self.APPROVAL_TTL_S,
             requested_at=utc_now(),
             tool=tool,
             options=self._options(principal),
             state_seen=self._last_state.get(principal.name),
+            survey=survey,
         )
         self._record("requested", principal.name, **action.public())
         self._actions[action.action_id] = action
@@ -405,6 +513,47 @@ class SimulatorCoordinator:
                     action.status = "rejected"
                     action.error = "ownership_changed"
 
+    def reject(self, action_id: str) -> dict[str, object]:
+        """The operator declines one pending request. Audited; the agent sees
+        ``rejected`` and nothing ran."""
+        with self._lock:
+            self._expire()
+            action = self._actions.get(action_id)
+            if action is None:
+                self._deny("operator", "not_found", "unknown action")
+            if action.status != "pending":
+                self._deny("operator", "not_pending", "only a pending request can be rejected")
+            action.status = "rejected"
+            action.error = "rejected by the operator"
+            self._record("rejected", "operator", action_id=action_id)
+            return action.public()
+
+    def approval_view(self, action_id: str) -> dict[str, Any] | None:
+        """Everything the operator should see to decide on one action: the
+        request, what it does, what it costs against the budget, how long the
+        approval stays open, and its outcome once run. Trusted; never a tool."""
+        with self._lock:
+            self._expire()
+            action = self._actions.get(action_id)
+            if action is None:
+                return None
+            entry = EXPERIMENTS[action.workflow]
+            model = action.principal.model.public() if action.principal.model else {}
+            return {
+                **action.public(),
+                "experiment": action.workflow,
+                "model": model,
+                "effects": list(entry.effects),
+                "reversibility": entry.reversibility,
+                "hardware_gate": entry.hardware_gate,
+                "beam_seconds": self._run_seconds(entry, action.arguments, action.survey)
+                * action.frames,
+                "budget_seconds_left": self.max_scan_seconds - self._scan_seconds_used,
+                "runs_left": self.MAX_FRAMES - self._frames_used,
+                "expires_in_s": (max(action.deadline - self._clock(), 0.0)
+                                 if action.status == "pending" else None),
+            }
+
     def approve(self, action_id: str) -> dict[str, object]:
         with self._lock:
             if self._closed or self._faulted:
@@ -422,21 +571,36 @@ class SimulatorCoordinator:
             self._record("approved", "operator", decision_id=action.action_id,
                          approved_by=action.approved_by, **action.public())
             action.status = "running"
+            future = self._executor.submit(self._execute, action)
+        # The lock is released while the run executes: status and survey reads
+        # answer during a long run, and anything that needs the instrument
+        # waits for the one execution thread, as before.
+        try:
             try:
-                artifacts = self._executor.submit(self._execute, action).result()
-                self._record("completed", action.principal.name,
-                             action_id=action_id, artifacts=list(artifacts))
+                artifacts = future.result()
+                with self._lock:
+                    self._record("completed", action.principal.name,
+                                 action_id=action_id, artifacts=list(artifacts),
+                                 results=[dict(r) for r in action.results])
             except (OSError, RuntimeError, ValueError, TypeError) as exc:
-                action.status = "failed"
-                action.error = str(exc)
-                logger.exception("Simulator action %s failed", action_id)
-                if not self._faulted:
-                    self._record("failed", action.principal.name,
-                                 action_id=action_id, error=action.error)
+                with self._lock:
+                    action.status = "failed"
+                    action.error = str(exc)
+                    logger.exception("Simulator action %s failed", action_id)
+                    if not self._faulted:
+                        self._record("failed", action.principal.name,
+                                     action_id=action_id, error=action.error)
                 raise
-            action.artifacts = artifacts
-            action.status = "completed"
-            return action.public()
+            with self._lock:
+                action.artifacts = artifacts
+                action.status = "completed"
+                return action.public()
+        finally:
+            with self._lock:
+                if action.status == "running":  # left by an unexpected exception
+                    action.status = "failed"
+                    action.error = action.error or "execution ended unexpectedly"
+                self._idle.notify_all()
 
     def _execute(self, action: _Action) -> tuple[str, ...]:
         if action.epoch != self._epoch or self._clock() >= action.deadline:
@@ -448,7 +612,7 @@ class SimulatorCoordinator:
             raise AgentError("not_prepared", "simulator must be in STEM with beam blanked")
         entry = EXPERIMENTS[action.workflow]
         arguments = action.arguments
-        scan_seconds = entry.beam_seconds(arguments) * action.frames
+        scan_seconds = self._run_seconds(entry, arguments, action.survey) * action.frames
         if (self._frames_used + action.frames > self.MAX_FRAMES
                 or self._scan_seconds_used + scan_seconds > self.max_scan_seconds):
             raise AgentError("exposure_limit", "session frame or simulated scan-time budget exceeded")
@@ -459,6 +623,8 @@ class SimulatorCoordinator:
         self._frames_used += action.frames
         self._scan_seconds_used += scan_seconds
         artifacts: list[str] = []
+        # A survey-based request archives under the survey's sample.
+        sample_id = str(arguments.get("sample_id") or action.survey.sample_id)
         try:
             self._scope.set_beam_blanked(False)
             data_root = self.directory / "runs"
@@ -471,15 +637,29 @@ class SimulatorCoordinator:
                 # (``runs.storage.deposit_run``). The run id is chosen here so
                 # the archive can be found whatever the experiment returns.
                 run_id = new_run_id()
-                entry.runner(
+                outcome = entry.runner(
                     self._scope, arguments, index, data_root=data_root, run_id=run_id,
-                    decisions=[self._decision(action, index)],
+                    decisions=[self._decision(action, index)], survey=action.survey,
                 )
-                archive = run_directory(
-                    str(arguments["sample_id"]), run_id, root=data_root) / ARCHIVE_NAME
-                if not archive.is_file():
-                    raise RuntimeError("the run finished without an archive")
-                artifacts.append(archive.as_uri())
+                if not isinstance(outcome, RunOutcome):
+                    outcome = RunOutcome()
+                summary = dict(outcome.summary)
+                if outcome.archived:
+                    archive = run_directory(sample_id, run_id, root=data_root) / ARCHIVE_NAME
+                    if not archive.is_file():
+                        raise RuntimeError("the run finished without an archive")
+                    artifacts.append(archive.as_uri())
+                if outcome.survey is not None:
+                    survey = Survey.from_draft(
+                        outcome.survey, survey_id=self._new_survey_id(),
+                        principal=action.principal.name, run_id=run_id,
+                        epoch=self._epoch, created=self._clock())
+                    self._surveys[survey.survey_id] = survey
+                    self._record("survey_created", action.principal.name,
+                                 action_id=action.action_id, survey_id=survey.survey_id,
+                                 run_id=run_id, particles_found=len(survey.targets))
+                    summary = {**survey.public(self._clock()), **summary}
+                action.results.append(summary)
         finally:
             try:
                 self._scope.set_beam_blanked(True)
@@ -490,6 +670,31 @@ class SimulatorCoordinator:
                 logger.exception("Blanking failed; simulator coordinator is disabled")
                 raise
         return tuple(artifacts)
+
+    def _new_survey_id(self) -> str:
+        """Short enough for a model to repeat back; unique in the session."""
+        while True:
+            survey_id = "s" + uuid4().hex[:8]
+            if survey_id not in self._surveys:
+                return survey_id
+
+    # Trusted operator API, never an MCP tool: what the operator console shows.
+    def operator_survey(self, action_id: str) -> dict[str, Any] | None:
+        """The survey an action names (with its chosen particles), or the one a
+        completed survey action made; None for any other action."""
+        with self._lock:
+            action = self._actions.get(action_id)
+            if action is None:
+                return None
+            if action.survey is not None:
+                return {"survey": action.survey,
+                        "chosen": list(action.arguments.get("particles") or []),
+                        "scan_points": action.arguments.get("scan_points")}
+            made = [r.get("survey_id") for r in action.results if r.get("survey_id")]
+            if made and made[-1] in self._surveys:
+                return {"survey": self._surveys[made[-1]], "chosen": None,
+                        "scan_points": None}
+            return None
 
     def _decision(self, action: _Action, index: int) -> dict[str, object]:
         """The ``llm`` decision record for frame ``index`` of an approved action."""
@@ -515,6 +720,9 @@ class SimulatorCoordinator:
         with self._lock:
             if self._closed:
                 return
+            # A run in progress finishes and records its outcome first.
+            while any(a.status == "running" for a in self._actions.values()):
+                self._idle.wait()
             try:
                 self._executor.submit(self._scope.set_beam_blanked, True).result()
                 if self._executor.submit(self._scope.get_beam_blanked).result() is not True:

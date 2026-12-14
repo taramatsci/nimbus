@@ -24,7 +24,7 @@ import logging
 import os
 import stat
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import jsonschema
 
@@ -93,6 +93,18 @@ class FrameInput(BaseModel):
 
 def _field(param: Param) -> tuple[Any, Any]:
     """One registry parameter as a strict pydantic field, bounds included."""
+    if param.kind == "integers":
+        bounds: dict[str, Any] = {}
+        if param.minimum is not None:
+            bounds["ge"] = param.minimum
+        if param.maximum is not None:
+            bounds["le"] = param.maximum
+        items: dict[str, Any] = {"min_length": 1, "json_schema_extra": {"uniqueItems": True}}
+        if param.max_items is not None:
+            items["max_length"] = param.max_items
+        default = ... if param.required else param.default
+        return (list[Annotated[int, Field(**bounds)]],
+                Field(default, description=param.describe(), **items))
     if param.choices:
         kind: Any = Literal[param.choices]  # type: ignore[valid-type]
     else:
@@ -297,8 +309,16 @@ def create_server(
                         name=entry.tool, description=entry.describe(coordinator.profile))
 
     @server.tool()
+    async def describe_survey(survey_id: str = Field(default="", max_length=16)) -> dict[str, object]:
+        """Read your particle survey (latest if survey_id is empty): its numbered
+        particle table, and whether it is still usable."""
+        with _refusals():
+            return await asyncio.to_thread(coordinator.describe_survey, principal(), survey_id)
+
+    @server.tool()
     async def get_action_status(action_id: str) -> dict[str, object]:
-        """Read only your own action status and the archive URIs of its runs."""
+        """Read only your own action status, the archive URIs of its runs and
+        each run's result summary."""
         with _refusals():
             return await asyncio.to_thread(coordinator.get_action, principal(), action_id)
 

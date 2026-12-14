@@ -45,7 +45,7 @@ import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -881,6 +881,7 @@ def run_lut_4dstem(
     discard_frames: int = 1,
     stop_requested: Callable[[], bool] | None = None,
     deposit_incomplete: bool | Callable[[Any], bool] = True,
+    decisions: Sequence[Mapping[str, Any]] = (),
 ) -> LUT4DResult:
     """One MDP survey, a targeting check, the HAADF out once, a pattern per point.
 
@@ -905,6 +906,10 @@ def run_lut_4dstem(
     the ordinary way out -- hold released, HAADF back, after-check, cube
     described -- and the run is marked incomplete. ``deposit_incomplete`` goes
     to ``archived_run``: whether such a run is deposited, or who is asked.
+
+    ``decisions`` are records of why the run exists (an agent request and its
+    approval; ``nimbus.agent.decision``), written when the run opens, so a run
+    that ends early still carries them.
 
     ``reference_survey`` (2026-12-13): an earlier MDP survey of the same field,
     the one ``region_px`` was picked on (by eye, or by particle finding). The
@@ -969,7 +974,8 @@ def run_lut_4dstem(
 
     with archived_run("lut_4dstem", sample_id=sample_id, run_id=stored_run_id or run_id,
                       data_root=data_root, sink=sink, resume_from=resume_from,
-                      deposit_incomplete=deposit_incomplete) as run_files:
+                      deposit_incomplete=deposit_incomplete,
+                      decisions=decisions) as run_files:
         with run_context("lut_4dstem", sink=run_files.sink, run_id=run_files.run_id,
                          sample_id=sample_id, microscope=microscope) as run:
             haadf = _HaadfPath(microscope, enabled=move_haadf, settle_s=detector_settle_s)

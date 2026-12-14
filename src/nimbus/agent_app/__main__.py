@@ -1,4 +1,9 @@
-"""CLI model connector. Secrets are read from the environment, not arguments."""
+"""``nimbus agent-chat``: talk to Nimbus through a model, in a terminal.
+
+A conversation, one scientist message per turn, until ``/quit`` or end of
+input. Secrets are read from the environment, never from arguments or the
+conversation.
+"""
 
 from __future__ import annotations
 
@@ -11,7 +16,8 @@ import sys
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(
-        "Connect an OpenAI-compatible model to unchanged Nimbus MCP. Read-only by default."
+        "Talk to Nimbus in plain language through an OpenAI-compatible model, over "
+        "unchanged Nimbus MCP. Read-only by default. One message per turn; /quit to leave."
     ))
     parser.add_argument("--model-url", required=True, help="API base URL including /v1 if required")
     parser.add_argument("--model", required=True, help="provider's exact tool-capable model ID")
@@ -25,8 +31,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-remote-model", action="store_true",
                         help="consent to sending prompts, tool schemas and filtered results off this PC")
     parser.add_argument("--allow-simulator-acquisition", action="store_true",
-                        help="allow one request per run; independent operator approval still required")
-    parser.add_argument("--max-rounds", type=int, default=4)
+                        help="allow one acquisition request per turn; independent operator "
+                             "approval still required")
+    parser.add_argument("--max-rounds", type=int, default=6,
+                        help="model replies per turn (1-8)")
+    parser.add_argument("--max-tokens", type=int, default=1024,
+                        help="longest model reply, in tokens (256-8192); raise it for "
+                             "models that reason before answering")
     args = parser.parse_args(argv)
     phase = "configuration"
     try:
@@ -35,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
         from mcp import ClientSession
         from mcp.client.streamable_http import streamable_http_client
 
-        from .bridge import BridgeError, OpenAICompatible, run, validate_endpoint
+        from .bridge import FATAL, BridgeError, ChatSession, OpenAICompatible, validate_endpoint
     except ImportError:
         print("Install nimbus[agent-app] to use this command.", file=sys.stderr)
         return 2
@@ -75,17 +86,31 @@ def main(argv: list[str] | None = None) -> int:
 
         mcp_tls = tls_context(args.mcp_ca_bundle)
         model_tls = tls_context(args.model_ca_bundle)
-        prompt = input("Scientist request (sent to selected model)> ")
-        if token in prompt or key and key in prompt:
-            raise BridgeError("request contains a configured credential; not sent")
 
-        async def exercise() -> str:
+        def ask(label: str) -> str:
+            message = input(label)
+            if token in message or key and key in message:
+                raise BridgeError("request contains a configured credential; not sent")
+            return message
+
+        def say(message: str) -> None:
+            print(f"[nimbus] {message}", file=sys.stderr, flush=True)
+
+        # The first message is read before anything is connected, so a
+        # credential pasted into it is refused before any connection exists.
+        print("Talk to Nimbus (simulator). Messages go to the selected model; "
+              "the operator approves every acquisition. /quit to leave.",
+              file=sys.stderr, flush=True)
+        prompt = ask("you> ")
+
+        async def exercise() -> None:
             nonlocal phase
             async with httpx.AsyncClient(
                 timeout=60, trust_env=False, verify=model_tls,
             ) as model_client:
                 provider = OpenAICompatible(
                     model_client, args.model_url, args.model, key, host_model=args.host_model,
+                    max_tokens=args.max_tokens,
                 )
                 # The MCP SDK v2 client speaks httpx2 (H-3); the model
                 # client stays on httpx.
@@ -101,14 +126,29 @@ def main(argv: list[str] | None = None) -> int:
                             phase = "local Nimbus MCP initialization"
                             initialized = await session.initialize()
                             phase = "model/tool conversation"
-                            return await run(
-                                session, provider, prompt,
-                                instructions=initialized.instructions,
+                            chat = ChatSession(
+                                session, provider, instructions=initialized.instructions,
                                 allow_acquisition=args.allow_simulator_acquisition,
-                                max_rounds=args.max_rounds,
+                                max_rounds=args.max_rounds, wait=True, notify=say,
                             )
+                            await chat.start()
+                            message = prompt
+                            while message.strip() not in {"/quit", "/exit"}:
+                                if message.strip():
+                                    try:
+                                        print(await chat.turn(message), flush=True)
+                                    except BridgeError as exc:
+                                        if str(exc).startswith(FATAL):
+                                            raise
+                                        # Reported, not retried: the next message is
+                                        # the scientist's to write.
+                                        say(f"this turn stopped: {exc}. Nothing was retried.")
+                                try:
+                                    message = ask("you> ")
+                                except EOFError:
+                                    return
 
-        print(asyncio.run(exercise()))
+        asyncio.run(exercise())
         return 0
     except BridgeError as exc:
         print(f"Agent application stopped: {exc}", file=sys.stderr)

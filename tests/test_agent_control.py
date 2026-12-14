@@ -193,14 +193,19 @@ def test_workflow_is_fixed_and_whole_workflow_is_reserved(coordinator):
 
 def test_scan_time_limit_is_cumulative_across_agents(coordinator):
     coordinator._scan_seconds_used = coordinator.MAX_SCAN_SECONDS - 0.1
+    # Each fits what is left when it is made; together they do not, so the
+    # second is refused where the budget is charged, at execution.
     first = request(coordinator, size=256, dwell_s=1e-6)
-    coordinator.approve(first)
     second = request(coordinator, SECOND, size=256, dwell_s=1e-6)
+    coordinator.approve(first)
     with pytest.raises(AgentError, match="exposure_limit"):
         coordinator.approve(second)
     assert coordinator._frames_used == 1
     assert coordinator._scan_seconds_used == pytest.approx(
         coordinator.MAX_SCAN_SECONDS - 0.1 + 256**2 * 1e-6)
+    # With the budget spent, a request is refused before anyone is asked to approve it.
+    with pytest.raises(AgentError, match="exposure_limit"):
+        request(coordinator, SECOND, size=256, dwell_s=1e-6)
 
 
 def test_frame_count_limit_is_cumulative(coordinator):
@@ -430,7 +435,7 @@ def test_every_archive_says_which_request_and_approval_produced_it(coordinator, 
                                 "arguments": {"sample_id": SAMPLE, "size": 64, "dwell_s": 2e-6}}
     assert record["options"] == ["acquire_single_frame", "request_workflow:single_frame",
                                  "request_workflow:preview_pair", "request_point_eds",
-                                 "request_eds_map"]
+                                 "request_eds_map", "request_particle_survey", "request_particle_eds", "request_particle_4dstem"]
     # What the agent had in front of it, by content -- not re-read at approval.
     assert record["inputs"]["state_read_by_principal"]["sha256"] == content_hash(seen)
     assert record["approval"]["by"] == "Test Operator"
@@ -470,7 +475,8 @@ def test_the_declared_model_is_recorded_as_declared(tmp_path):
     assert decider["model_id"] == "local-model-7b" and decider["prompt_version"] == "nimbus-chat-1"
     assert decider["weights_sha256"]["value"] == "unavailable"
     # A principal without the workflow permission was offered no workflows.
-    assert record["options"] == ["acquire_single_frame", "request_point_eds", "request_eds_map"]
+    assert record["options"] == ["acquire_single_frame", "request_point_eds", "request_eds_map",
+                                 "request_particle_survey", "request_particle_eds", "request_particle_4dstem"]
 
 
 def test_a_workflow_writes_the_same_decision_into_each_of_its_runs(coordinator):
