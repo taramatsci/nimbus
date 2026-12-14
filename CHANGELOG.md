@@ -1,6 +1,11 @@
 # Changelog
 
-## 2.2.0 — Unreleased
+## 2.2.0 — 2026-12-13
+
+The JEOL and TFS servers behave as in 2.1.0: only their comments changed.
+A server staged for 2.1.0 still works, but the client warns at connect that
+its revision differs; re-stage to clear the warning. Nothing new in this
+version has run on an instrument yet.
 
 ### Changed
 
