@@ -409,6 +409,11 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
     the camera live, as the scan would run it, alternates A, B, A, B: a frame
     that lags its point by one scores -0.5 instead of +0.5. Nothing here is
     stored in the cube; the result is archived with the run.
+
+    ``a["discard_frames"]`` is a count, or ``"auto"`` (2026-12-15): nimbus
+    then chooses it, see ``AUTO_DISCARD_FRAMES``. The templates are taken
+    once and the live part is repeated per candidate count, so the check at
+    0 discards scores exactly the frame a discard of 1 would throw away.
     """
     held_mdp = getattr(microscope, "held_mdp", None)
     if held_mdp is None:
@@ -426,26 +431,71 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
             template[k].append(np.asarray(
                 microscope.acquire_ed_at(lut[k], **a["ed_kwargs"]).frame.image))
     labels = ["A", "B"] * int(pairs)
-    frames = []
-    # The live hold runs as the scan will, offset stepping included: the
-    # templates were placed by a table per point, so a beam the offset failed
-    # to move gives A and B the same frame, and the check fails too.
-    with held_mdp(lease, camera_live=True, discard_frames=int(a.get("discard_frames", 1)),
-                  lut_offset_stepping=bool(a.get("lut_offset_stepping", False)),
-                  **common) as held:
-        reply = getattr(microscope, "mdp_hold_reply", None) or {}
-        if not held or not reply.get("camera_live"):
-            return {"verdict": "inconclusive",
-                    "why": "the server did not run the camera live (predates the option)"}
-        for label in labels:
-            frames.append(np.asarray(microscope.acquire_ed_at(lut[label],
-                                                              **a["ed_kwargs"]).frame.image))
-    scores = carry_over_scores(template["A"], template["B"], labels, frames)
-    return {"verdict": judge_carry_over(scores), "scores": [round(v, 3) for v in scores],
+    auto = a.get("discard_frames", 1) == "auto"
+    candidates = AUTO_DISCARD_FRAMES if auto else (int(a.get("discard_frames", 1)),)
+    attempts: list[dict[str, Any]] = []
+    for discard in candidates:
+        frames = []
+        # The live hold runs as the scan will, offset stepping included: the
+        # templates were placed by a table per point, so a beam the offset
+        # failed to move gives A and B the same frame, and the check fails too.
+        with held_mdp(lease, camera_live=True, discard_frames=int(discard),
+                      lut_offset_stepping=bool(a.get("lut_offset_stepping", False)),
+                      **common) as held:
+            reply = getattr(microscope, "mdp_hold_reply", None) or {}
+            if not held or not reply.get("camera_live"):
+                return {"verdict": "inconclusive", "chosen_by": "auto" if auto else "operator",
+                        "attempts": attempts,
+                        "why": "the server did not run the camera live (predates the option)"}
+            for label in labels:
+                frames.append(np.asarray(microscope.acquire_ed_at(
+                    lut[label], **a["ed_kwargs"]).frame.image))
+        scores = carry_over_scores(template["A"], template["B"], labels, frames)
+        attempts.append({"discard_frames": int(discard), "verdict": judge_carry_over(scores),
+                         "scores": [round(v, 3) for v in scores],
+                         "residual_ratio": [round(v, 3) for v in residual_ratios(
+                             template["A"], template["B"], labels, frames)]})
+        if attempts[-1]["verdict"] == "pass":
+            break
+    last = attempts[-1]
+    return {"verdict": last["verdict"], "scores": last["scores"],
+            "residual_ratio": last["residual_ratio"],
             "labels": labels, "min_score": CARRY_OVER_MIN_SCORE,
-            "discard_frames": int(a.get("discard_frames", 1)),
+            "discard_frames": last["discard_frames"] if last["verdict"] == "pass" else None,
+            "chosen_by": "auto" if auto else "operator", "attempts": attempts,
             "a_grid_index": targets["bright"]["grid_index"],
             "b_grid_index": targets["dark"]["grid_index"]}
+
+
+#: The discard counts ``discard_frames="auto"`` tries, smallest first; the
+#: first whose carry-over check passes is used (2026-12-15). Not beyond 2: on
+#: the F200 a live frame costs ~0.2 s and the per-point camera ~0.68 s
+#: (snapshot 0.535 + start 0.095 + stop 0.052, 12-15 run A), so three
+#: discards would cost more than the fallback.
+AUTO_DISCARD_FRAMES = (0, 1, 2)
+
+
+def residual_ratios(templates_a: list[np.ndarray], templates_b: list[np.ndarray],
+                    labels: list[str], frames: list[np.ndarray]) -> list[float]:
+    """How far each frame is from its own point's templates, in units of their noise.
+
+    ``|frame - mean(own templates)|^2 / (0.75 |T1 - T2|^2)``: the expected
+    value is 1 for a frame of that point with the templates' shot noise
+    (the frame contributes sigma^2, the two-template mean sigma^2/2, and
+    ``|T1 - T2|^2`` is 2 sigma^2 per pixel). Well above 1, something else is
+    in the frame. Unlike the score, this also sees signal from a *third*
+    position (such as the beam parked between points), which the projection
+    on A - B does not. Recorded to characterise the discarded frame, not
+    used to decide: what "well above" means has not been measured.
+    """
+    out = []
+    for label, frame in zip(labels, frames):
+        own = templates_a if label == "A" else templates_b
+        t1, t2 = (np.asarray(t, dtype=float) for t in own[:2])
+        noise = 0.75 * float(np.sum((t1 - t2) ** 2))
+        dev = float(np.sum((np.asarray(frame, dtype=float) - (t1 + t2) / 2.0) ** 2))
+        out.append(dev / noise if noise > 0 else float("nan"))
+    return out
 
 
 def hold_correlation(survey: np.ndarray, rows: np.ndarray, cols: np.ndarray,
@@ -888,7 +938,7 @@ def run_lut_4dstem(
     setup_once: bool = True,
     cache_reads: bool = False,
     camera_live: bool = False,
-    discard_frames: int = 1,
+    discard_frames: int | str = "auto",
     lut_offset_stepping: bool = False,
     stop_requested: Callable[[], bool] | None = None,
     deposit_incomplete: bool | Callable[[Any], bool] = True,
@@ -916,6 +966,13 @@ def run_lut_4dstem(
     the ordinary way out -- hold released, HAADF back, after-check, cube
     described -- and the run is marked incomplete. ``deposit_incomplete`` goes
     to ``archived_run``: whether such a run is deposited, or who is asked.
+
+    ``discard_frames`` (with ``camera_live``): frames thrown away at each
+    point before the one kept, 0 to 5, or ``"auto"`` (the default since
+    2026-12-15): the carry-over check tries ``AUTO_DISCARD_FRAMES`` (0, 1, 2)
+    and the scan uses the first that passes, else the per-point camera. Every
+    attempt's scores and residual ratios are archived in
+    ``carry_over_check``, and the choice is in the run's notes.
 
     ``lut_offset_stepping`` (2026-12-14, off by default, unverified on the
     column): inside the hold the point table is loaded once at the centre and
@@ -957,6 +1014,9 @@ def run_lut_4dstem(
         raise ValueError(f"targeting_test must be one of {TARGETING_TESTS}")
     if not 0.0 < min_targeting_r <= 1.0:
         raise ValueError("min_targeting_r must be in (0, 1]")
+    if discard_frames != "auto" and not (isinstance(discard_frames, int)
+                                         and 0 <= discard_frames <= 5):
+        raise ValueError(f"discard_frames must be 0 to 5 or 'auto', got {discard_frames!r}")
 
     parameters = {
         "scan_shape": list(scan_shape), "region_px": list(region_px) if region_px else None,
@@ -1079,6 +1139,15 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
                          f"({carry_over.get('why') or carry_over.get('scores')}); the "
                          "camera was started and stopped per point.")
             a["camera_live"] = False
+        else:
+            a["discard_frames"] = int(carry_over["discard_frames"])
+        if carry_over.get("chosen_by") == "auto" and carry_over.get("attempts"):
+            tried = "; ".join(
+                f"{t['discard_frames']}: {t['verdict']}, scores {min(t['scores']):+.2f}.."
+                f"{max(t['scores']):+.2f}" for t in carry_over["attempts"])
+            chosen = (f"{carry_over['discard_frames']} frame(s) discarded per point"
+                      if carry_over["verdict"] == "pass" else "none passed")
+            notes.append(f"discard frames chosen by nimbus: {chosen} (tried {tried}).")
     taken = 0
     after = r_hold = r_bf = None
     mdp_held = False
@@ -1195,7 +1264,10 @@ def _mdp_hold(microscope: Any, a: dict):
                   setup_once=bool(a.get("setup_once", False)),
                   cache_reads=bool(a.get("cache_reads", False)),
                   camera_live=bool(a.get("camera_live", False)),
-                  discard_frames=int(a.get("discard_frames", 1)),
+                  # "auto" is resolved by the carry-over check before a live
+                  # hold; without the live camera the count is ignored.
+                  discard_frames=(int(a["discard_frames"]) if a.get("camera_live")
+                                  and a.get("discard_frames", 1) != "auto" else 1),
                   lut_offset_stepping=bool(a.get("lut_offset_stepping", False))) as held:
         yield bool(held)
 

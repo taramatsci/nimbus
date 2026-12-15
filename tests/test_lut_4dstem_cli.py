@@ -187,3 +187,22 @@ def test_lut_offset_without_a_hold_is_refused(capsys):
     assert cli.main(ARGS + ["--lut-offset", "--no-mdp-hold"], microscope=scope,
                     ask=lambda prompt: "scan") == 2
     assert "--lut-offset" in capsys.readouterr().out and scope.calls == []
+
+
+def test_discard_frames_defaults_to_auto_and_accepts_a_number():
+    from nimbus.tools import lut_4dstem as cli
+
+    parser = cli.build_parser()
+    base = ["--sample-id", "fkf-au-20261119-01", "--exposure", "0.05"]
+    assert parser.parse_args(base).discard_frames == "auto"
+    assert parser.parse_args(base + ["--discard-frames", "AUTO"]).discard_frames == "auto"
+    assert parser.parse_args(base + ["--discard-frames", "0"]).discard_frames == 0
+    with pytest.raises(SystemExit):
+        parser.parse_args(base + ["--discard-frames", "some"])
+
+
+def test_the_plan_says_nimbus_chooses_the_discards(capsys):
+    from nimbus.tools import lut_4dstem as cli
+
+    cli.main(ARGS + ["--camera-live"], microscope=_scope(), ask=lambda prompt: "no")
+    assert "chosen by the carry-over check (auto)" in capsys.readouterr().out

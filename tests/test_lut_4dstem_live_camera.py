@@ -311,3 +311,73 @@ def test_an_offset_that_changed_during_the_exposure_marks_the_point_moved(tmp_pa
     result = _run(scope, tmp_path, lut_offset_stepping=True)
     assert int(result.lut_moved.sum()) == 1
     assert any("LUT read-back changed during 1" in n for n in result.notes)
+
+
+# --- discard frames chosen by nimbus (2026-12-15) -------------------------------------
+
+
+def test_auto_uses_no_discard_when_the_first_frame_is_clean(tmp_path):
+    scope = _scope(lag=0)
+    result = _run(scope, tmp_path, camera_live=True, cache_reads=True)
+    co = result.carry_over
+    assert co["chosen_by"] == "auto" and co["verdict"] == "pass"
+    assert co["discard_frames"] == 0 and len(co["attempts"]) == 1
+    assert str(_acq(tmp_path)("camera_mode")) == "live across the hold, 0 frame(s) discarded per point"
+    assert any("chosen by nimbus: 0 frame(s)" in n for n in result.notes)
+
+
+def test_auto_tries_the_next_count_when_the_first_frame_lags(tmp_path):
+    scope = _scope(lag=1)
+    result = _run(scope, tmp_path, camera_live=True)
+    co = result.carry_over
+    assert [t["discard_frames"] for t in co["attempts"]] == [0, 1]
+    assert co["attempts"][0]["verdict"] == "carry-over"
+    assert co["verdict"] == "pass" and co["discard_frames"] == 1
+    # templates, one live check per count tried, then the scan (live)
+    assert [h["camera_live"] for h in _holds(scope)] == [False, True, True, True]
+    assert [h.get("discard_frames") for h in _holds(scope)][1:] == [0, 1, 1]
+    assert json.loads(str(_acq(tmp_path)("carry_over_check")))["attempts"][0]["verdict"] \
+        == "carry-over"
+
+
+def test_auto_falls_back_to_the_per_point_camera_when_no_count_passes(tmp_path):
+    scope = _scope(lag=3)
+    result = _run(scope, tmp_path, camera_live=True)
+    co = result.carry_over
+    assert [t["discard_frames"] for t in co["attempts"]] == [0, 1, 2]
+    assert co["verdict"] != "pass" and co["discard_frames"] is None
+    assert any("live camera NOT used" in n for n in result.notes)
+    assert any("none passed" in n for n in result.notes)
+    assert str(_acq(tmp_path)("camera_mode")) == "started and stopped per point"
+
+
+def test_an_operator_count_is_checked_alone(tmp_path):
+    scope = _scope(lag=1)
+    result = _run(scope, tmp_path, camera_live=True, discard_frames=2)
+    co = result.carry_over
+    assert co["chosen_by"] == "operator" and [t["discard_frames"] for t in co["attempts"]] == [2]
+    assert co["discard_frames"] == 2
+
+
+@pytest.mark.parametrize("bad", [-1, 6, "two", 1.5])
+def test_a_bad_discard_count_is_refused(tmp_path, bad):
+    with pytest.raises(ValueError, match="discard_frames"):
+        _run(_scope(), tmp_path, camera_live=True, discard_frames=bad)
+
+
+def test_the_residual_ratio_is_one_for_a_clean_frame_and_large_for_a_mixed_one():
+    from nimbus.experiments.lut_4dstem.lut_4dstem import residual_ratios
+
+    rng = np.random.default_rng(1)
+    shape = (64, 64)
+    a, b, parked = (rng.uniform(50, 150, shape) for _ in range(3))
+
+    def shot(mean):
+        return rng.poisson(mean).astype(float)
+
+    ta, tb = [shot(a), shot(a)], [shot(b), shot(b)]
+    clean = [shot(a) for _ in range(20)]
+    assert abs(np.mean(residual_ratios(ta, tb, ["A"] * 20, clean)) - 1.0) < 0.1
+    # a frame half exposed at a third position, which the A/B score cannot see
+    mixed = [shot(0.5 * a + 0.5 * parked)]
+    assert residual_ratios(ta, tb, ["A"], mixed)[0] > 2
