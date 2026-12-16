@@ -26,7 +26,6 @@ import argparse
 import contextlib
 import faulthandler
 import os
-import pickle
 import signal
 import sys
 
@@ -35,6 +34,7 @@ import zmq
 from ..lutscan import point_lut
 from ..watch import ALLOWED_WHILE_STOPPED, ServerWatch, start_watch_thread
 from ..runlock import RunLock, dispatch_routes, server_build, wire_info
+from ..wirecodec import receive_request, send_reply
 
 
 @contextlib.contextmanager
@@ -3807,7 +3807,8 @@ class JEOLControl:
             "positioning": "lut_offset" if offset is not None else "lut_table",
             "lut_offset_before": readback.get("offset_before"),
             "lut_offset_after": readback.get("offset_after"),
-            "camera_call_s": float(timings.get("camera_s", float("nan"))),
+            "camera_call_s": (None if timings.get("camera_s") is None
+                              else float(timings["camera_s"])),
             "held_session": hold is not None,
             "timings_s": {k: float(v) for k, v in timings.items()},
             # Every PyJEM call of the point on its own, in order (2026-11-27),
@@ -6366,12 +6367,12 @@ def main(model, port=7002, offline=False, bind="*", ed_camera=None,
         if not socket.poll(1000):
             last_sample = idle_tick(microscope, watch, last_sample)
             continue
-        message = pickle.loads(socket.recv())
-        reply = serve_one(microscope, message, lock, watch)
-        # Protocol 4 is the newest every supported Python can read; PyJEM
-        # documents 3.5-3.12, and an unpinned default would emit protocol 5
-        # from a modern client that an older server cannot load.
-        socket.send(pickle.dumps(reply, protocol=4))
+        message, reply = receive_request(socket)
+        if message is None:
+            print("[WARN] %s" % (reply["reply_message"],))
+        else:
+            reply = serve_one(microscope, message, lock, watch)
+        send_reply(socket, reply)
 
 
 if __name__ == "__main__":

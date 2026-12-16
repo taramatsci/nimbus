@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import pickle
 import signal
 import sys
 
@@ -60,6 +59,7 @@ except ImportError:  # pragma: no cover — server is Windows-only
 import zmq
 
 from ..runlock import RunLock, dispatch_routes, server_build, wire_info
+from ..wirecodec import receive_request, send_reply
 
 
 # --- Instrument-state field set ------------------------------------------
@@ -379,7 +379,7 @@ class TIAControl:
         ``set_stem_magnification`` writes — not ``Projection.Magnification``
         (the TEM-mode imaging mag), which reads meaninglessly in STEM.
 
-        The ``float()`` cast is load-bearing: the reply is pickled to a client
+        The ``float()`` cast is load-bearing: the reply is sent to a client
         running numpy 2.x while this server runs numpy<2, so only plain Python
         scalars may go on the wire.
         """
@@ -425,7 +425,7 @@ class TIAControl:
             whether the final state is confirmed blanked or unknown.
 
         Returns the confirmed read-back state as a plain Python bool (never a
-        COM VARIANT_BOOL or numpy bool_ — the wire is pickle and the client
+        COM VARIANT_BOOL or numpy bool_ — the client
         runs a different numpy major version).
         """
         if not isinstance(on, bool):
@@ -1086,13 +1086,14 @@ def _dispatch(microscope: TIAControl, msg: dict, lock=None) -> dict:
         }
 
 
-def main(port: int = 7001) -> None:
+def main(port: int = 7001, bind: str = "*") -> None:
+    """Serve the Themis. ``bind`` is the interface address to listen on."""
     microscope = TIAControl()
     lock = RunLock()
     ctx = zmq.Context()
     socket = ctx.socket(zmq.REP)
     socket.setsockopt(zmq.LINGER, 0)
-    address = f"tcp://*:{port}"
+    address = f"tcp://{bind}:{port}"
     try:
         socket.bind(address)
     except zmq.ZMQError as exc:
@@ -1117,7 +1118,11 @@ def main(port: int = 7001) -> None:
     signal.signal(signal.SIGTERM, shutdown)
 
     while True:
-        message = pickle.loads(socket.recv())
+        message, refusal = receive_request(socket)
+        if message is None:
+            print(f"[WARN] {refusal['reply_message']}")
+            send_reply(socket, refusal)
+            continue
         instruction = message.get("type")
         print(f"[INFO] {instruction}")
         try:
@@ -1125,7 +1130,7 @@ def main(port: int = 7001) -> None:
         except Exception as exc:  # noqa: BLE001 — wrap any COM error into reply
             reply = {"reply_message": f"error: {exc!r}", "reply_data": None}
             print(f"[ERROR] {instruction}: {exc!r}")
-        socket.send(pickle.dumps(reply))
+        send_reply(socket, reply)
 
 
 if __name__ == "__main__":
@@ -1133,5 +1138,14 @@ if __name__ == "__main__":
         description="TFS Themis microscope server (ZMQ + COM)."
     )
     parser.add_argument("--port", type=int, default=7001, help="ZMQ REP port")
+    parser.add_argument(
+        "--bind",
+        default="*",
+        help=(
+            "interface address to listen on. Default '*' is every interface; "
+            "give the address facing the control network so the server is not "
+            "offered on the others."
+        ),
+    )
     args = parser.parse_args()
-    main(args.port)
+    main(args.port, bind=args.bind)

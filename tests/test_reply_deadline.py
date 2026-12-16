@@ -8,13 +8,13 @@ socket (binding a port is not allowed everywhere the suite runs).
 
 from __future__ import annotations
 
-import pickle
 
 import pytest
 
 zmq = pytest.importorskip("zmq")
 
 from nimbus.microscopes.tfs.transport import ServerReplyTimeout, ZMQTransport  # noqa: E402
+from nimbus.servers.wirecodec import decode, encode  # noqa: E402
 
 
 class _Socket:
@@ -30,15 +30,15 @@ class _Socket:
         if opt == zmq.RCVTIMEO:
             self.timeouts.append(value)
 
-    def send(self, data):
-        self.sent.append(pickle.loads(data))
+    def send_multipart(self, frames):
+        self.sent.append(decode(frames))
 
-    def recv(self):
+    def recv_multipart(self):
         if not self.replies or self.replies[0] is None:
             if self.replies:
                 self.replies.pop(0)
             raise zmq.error.Again()
-        return pickle.dumps(self.replies.pop(0))
+        return encode(self.replies.pop(0))
 
     def close(self, linger=0):
         self.closed = True

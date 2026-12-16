@@ -8,7 +8,6 @@ socket — the failures it exists to diagnose all live at that layer.
 
 from __future__ import annotations
 
-import pickle
 import threading
 
 import pytest
@@ -18,6 +17,7 @@ from .portutils import closed_port
 zmq = pytest.importorskip("zmq")
 
 from nimbus.metadata.provenance import program_version
+from nimbus.servers.wirecodec import decode, encode
 from nimbus.tools.check_link import Check, format_report, run_checks
 
 #: The client's revision, pinned. The real one carries ``-dirty`` whenever the
@@ -82,7 +82,7 @@ class _Server:
         try:
             while not self._stop.is_set():
                 if sock in dict(poller.poll(timeout=50)):
-                    message = pickle.loads(sock.recv())
+                    message = decode(sock.recv_multipart())
                     kind = message.get("type")
                     if kind == "ping":
                         reply = {"reply_message": "pinged", "reply_data": None}
@@ -94,7 +94,7 @@ class _Server:
                         reply = {"reply_message": "ok", "reply_data": dict(self.state)}
                     else:
                         reply = {"reply_message": "unknown", "reply_data": None}
-                    sock.send(pickle.dumps(reply, protocol=4))
+                    sock.send_multipart(encode(reply))
         finally:
             sock.close(0)
 

@@ -98,8 +98,10 @@ def _rpc(host: str, port: int, timeout_ms: int) -> tuple[Check, Any]:
                 False,
                 str(exc),
                 "The port accepted a connection but nothing answered the "
-                "ping. Something else may be listening on this port, or the "
-                "server is wedged — check its console on the microscope PC.",
+                "ping in this client's format. The server may be from before "
+                "wire 2.0 (re-stage it), something else may be listening on "
+                "this port, or the server is wedged — check its console on the "
+                "microscope PC.",
             ),
             None,
         )

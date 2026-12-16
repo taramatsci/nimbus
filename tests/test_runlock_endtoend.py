@@ -12,7 +12,6 @@ actually used. That gap is what this file closes.
 
 from __future__ import annotations
 
-import pickle
 import threading
 import time
 
@@ -23,6 +22,7 @@ zmq = pytest.importorskip("zmq")
 from nimbus.microscopes.jeol import F200Microscope
 from nimbus.servers.jeol.server import _dispatch
 from nimbus.servers.runlock import RunLock
+from nimbus.servers.wirecodec import decode, encode
 
 
 class _FakeInstrument:
@@ -72,7 +72,7 @@ class _Server:
         try:
             while not self._stop.is_set():
                 if sock in dict(poller.poll(timeout=25)):
-                    message = pickle.loads(sock.recv())
+                    message = decode(sock.recv_multipart())
                     try:
                         reply = _dispatch(_FakeInstrument(), message, self.lock)
                     except Exception as exc:  # the server's own error envelope
@@ -81,7 +81,7 @@ class _Server:
                             % (type(exc).__name__, exc),
                             "reply_data": None,
                         }
-                    sock.send(pickle.dumps(reply, protocol=4))
+                    sock.send_multipart(encode(reply))
         finally:
             sock.close(0)
 

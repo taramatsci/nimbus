@@ -258,6 +258,8 @@ nimbus/
 │       ├── servers/
 │       │   ├── __init__.py
 │       │   ├── runlock.py             <- stdlib only, both vendors
+│       │   ├── wirecodec.py           <- the message format, both vendors
+│       │   ├── wire_schema.json       <- the message shapes, both vendors
 │       │   ├── lutscan.py             <- JEOL only: MDP scan positions
 │       │   ├── jeol/server.py         <- with --vendor jeol
 │       │   └── tfs/themis_server.py   <- with --vendor tfs
@@ -266,9 +268,10 @@ nimbus/
 ```
 
 A handful of Python files; the rest are package markers that import nothing.
-**Each server imports exactly one internal module** (`servers.runlock`), which
-is what makes a copied bundle work at all — and a test asserts it stays that
-way, because a second internal import would break the deployment silently.
+**Both servers import only from `servers/`** (`runlock` and `wirecodec`), which
+is what makes a copied bundle work at all — and a test stages each bundle and
+imports it on its own, because an import that is not staged would break the
+deployment silently.
 `lutscan` travels with JEOL only: it carries MDP beam positions and the TFS
 server has no MDP.
 
@@ -276,6 +279,16 @@ A test also parses every staged file at **Python 3.8**, the oldest interpreter
 on either microscope PC. `requires-python = ">=3.10"` governs the pip install
 and never applies to a bundle, so nothing else would catch a `match` statement
 until it failed on the instrument.
+
+**Wire 2.0 (the release after 2.3.0) needs the whole bundle on every microscope
+PC.** Messages are no longer pickles, so an older server and a newer client
+refuse each other and say to re-stage. Copying `server.py` alone is not enough:
+`wirecodec.py` is new.
+
+**Choose who can reach the server.** It listens on every interface unless it is
+started with `--bind <address>` (both vendors). Give the address facing the
+control network, and allow the server's ports only from the nimbus PC in the
+firewall: the server does not check who is sending an instruction.
 
 **Copying a single file is enough when only that file changed.** `server.py`
 alone is the common case, and the bundle is only needed when `SERVER_FILES`

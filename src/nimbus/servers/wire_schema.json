@@ -1,6 +1,6 @@
 {
-  "wire_version": "1.5",
-  "about": "H-4: the client-server message shapes, staged with the server bundle. The client checks requests and replies against it; the server only reports its version and hash. Types: number, integer, string, boolean, null, any, ndarray, array (items, length), object (properties, required; extra fields allowed unless closed). A list of types means any of them. A route both servers handle has one entry; where the shapes differ, by_vendor: {vendor: {request?, reply?}} overrides for that vendor. Edit -> bump wire_version (minor: additive; major: incompatible) and update tests/wire_schema.sha256.",
+  "wire_version": "2.0",
+  "about": "H-4: the client-server message shapes, staged with the server bundle. The client checks requests and replies against it; the server only reports its version and hash. Types: number, integer, string, boolean, null, any, ndarray, array (items, length), object (properties, required; extra fields allowed unless closed). A list of types means any of them. Messages travel as JSON plus raw array frames (wirecodec.py), so a tuple arrives as an array and numbers are finite. A route both servers handle has one entry; where the shapes differ, by_vendor: {vendor: {request?, reply?}} overrides for that vendor. Edit -> bump wire_version (minor: additive; major: incompatible) and update tests/wire_schema.sha256.",
   "routes": {
     "ping": {"vendors": ["jeol", "tfs"], "request": {}, "reply": {"type": "null"}},
     "identify": {

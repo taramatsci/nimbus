@@ -83,9 +83,9 @@ def watch_request(host: str, port: int, message: dict[str, Any],
     A fresh socket each time: a REQ socket that timed out owes a reply, and the
     next poll must not inherit that.
     """
-    import pickle
-
     import zmq
+
+    from ..servers.wirecodec import WireFormatError, decode, encode
 
     ctx = zmq.Context.instance()
     sock = ctx.socket(zmq.REQ)
@@ -93,10 +93,14 @@ def watch_request(host: str, port: int, message: dict[str, Any],
     sock.setsockopt(zmq.RCVTIMEO, max(1, int(timeout_s * 1000)))
     try:
         sock.connect(f"tcp://{host}:{port}")
-        sock.send(pickle.dumps({"by": "watchdog", **message}, protocol=4))
-        return pickle.loads(sock.recv())
+        sock.send_multipart(encode({"by": "watchdog", **message}))
+        return decode(sock.recv_multipart())
     except zmq.error.Again:
         return None
+    except WireFormatError as exc:
+        # Answered, but not in this format: a server from before wire 2.0. Not
+        # "no answer", which would read as a dead process.
+        return {"reply_message": f"error: WireFormatError: {exc}", "reply_data": None}
     finally:
         sock.close(0)
 

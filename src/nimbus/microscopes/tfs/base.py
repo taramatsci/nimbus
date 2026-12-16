@@ -194,8 +194,8 @@ class TFSMicroscopeBase:
         ``Illumination.StemMagnification``)."""
         data = self._call("get_stem_magnification")
         # No float() coercion: the wire contract is a plain Python float, and
-        # anything else (None from a stale server, a numpy scalar that would
-        # not survive the numpy<2/2.x pickle boundary) is a protocol error we
+        # anything else (None from a stale server, anything else
+        # the route does not promise) is a protocol error we
         # must surface rather than launder into a number.
         if type(data) is not float:
             raise RuntimeError(
@@ -213,7 +213,7 @@ class TFSMicroscopeBase:
 
         Dose-safety constraints: ``blanked`` must be a real ``bool`` (``None`` must
         never coerce to ``False`` and silently unblank), and the reply must be
-        a plain ``bool`` (also keeps numpy scalars off the pickle wire — the
+        a plain ``bool`` (also keeps numpy scalars off the wire — the
         scope-side server runs numpy<2; see the numpy-wire-version-mismatch
         note).
         """
@@ -553,7 +553,7 @@ class TFSMicroscopeBase:
         return self._call("BeamShift", new_shift=None)
 
     def set_beam_shift(self, x: float, y: float) -> dict[str, float]:
-        # float() casts strip numpy scalars so the numpy<2 server can unpickle
+        # float() casts strip numpy scalars so the numpy<2 server can read
         # (see the numpy-wire-version-mismatch note).
         return self._call("BeamShift", new_shift=(float(x), float(y)))
 

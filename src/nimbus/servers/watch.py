@@ -17,7 +17,7 @@ checks it between PyJEM calls in the long waits (EDS, stage), ends an MDP hold,
 blanks the beam, and refuses anything that would expose the specimen until
 ``clear_stop`` arrives. Reads stay allowed, so the state can be inspected.
 
-Python 3.8-compatible and stdlib + pyzmq only: this file is staged onto the
+Python 3.8-compatible; stdlib, pyzmq and ``wirecodec`` only: this file is staged onto the
 microscope PCs with the server.
 """
 
@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import threading
 import time
+
+from .wirecodec import receive_request, send_reply
 
 #: Instructions still served while a stop is in force: reads, lock and hold
 #: bookkeeping, and the blanker (the safe state is reached through it).
@@ -142,8 +144,6 @@ def handle(watch, message):
 
 def start_watch_thread(ctx, address, watch):
     """Serve ``handle`` on ``address`` from a daemon thread; returns (thread, stop event)."""
-    import pickle
-
     import zmq
 
     halt = threading.Event()
@@ -157,12 +157,13 @@ def start_watch_thread(ctx, address, watch):
                 if not sock.poll(500):
                     continue
                 try:
-                    message = pickle.loads(sock.recv())
-                    reply = handle(watch, message)
+                    message, reply = receive_request(sock)
+                    if message is not None:
+                        reply = handle(watch, message)
                 except Exception as exc:  # a malformed request must not end the thread
                     reply = {"reply_message": "error: %s: %s" % (type(exc).__name__, exc),
                              "reply_data": None}
-                sock.send(pickle.dumps(reply, protocol=4))
+                send_reply(sock, reply)
         finally:
             sock.close(0)
 

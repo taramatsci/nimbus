@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import getpass
 import os
-import pickle
 import socket
 import uuid
 from typing import Any
 
 import zmq
+
+from ...servers.wirecodec import WireFormatError, decode, encode
 
 
 class InstrumentBusyError(RuntimeError):
@@ -40,12 +41,10 @@ class ZMQTransport:
     """ZMQ REQ-socket transport, paired with a per-instrument TFS server
     (``themis_server.py`` etc.) on the microscope PC.
 
-    Wire format: pickled dict ``{"type": str, ...kwargs}`` request,
-    pickled dict ``{"reply_message": str, "reply_data": Any}`` reply.
-
-    Pickle is retained for now to match the existing server protocol; a
-    schema-based replacement (msgpack + versioned envelope) is on the
-    sprintboard as deferred work.
+    A request is ``{"type": str, "client_id": str, ...kwargs}``, a reply
+    ``{"reply_message": str, "reply_data": Any}``. Both travel as JSON plus raw
+    array frames (``servers/wirecodec.py``, wire 2.0); never as pickle, which
+    would let either side run code on the other. Tuples arrive as lists.
     """
 
     def __init__(
@@ -77,13 +76,18 @@ class ZMQTransport:
     def _ping(self) -> None:
         """Verify the server is reachable. Raises ConnectionError on timeout."""
         self._socket.setsockopt(zmq.RCVTIMEO, self._connect_timeout_ms)
-        self._socket.send(pickle.dumps({"type": "ping"}))
+        self._socket.send_multipart(encode({"type": "ping"}))
         try:
-            reply = pickle.loads(self._socket.recv())
+            reply = decode(self._socket.recv_multipart())
         except zmq.error.Again as exc:
             raise ConnectionError(
                 f"No reply from server at {self.host}:{self.port} within "
                 f"{self._connect_timeout_ms} ms — is the server running?"
+            ) from exc
+        except WireFormatError as exc:
+            raise ConnectionError(
+                f"The server at {self.host}:{self.port} answered in a format this "
+                f"client does not speak: {exc}"
             ) from exc
         if reply.get("reply_message") != "pinged":
             raise ConnectionError(
@@ -108,18 +112,17 @@ class ZMQTransport:
         """
         if self._awaiting_reply:
             self._recover()
-        # Protocol 4 is the newest every supported Python can read. PyJEM
-        # documents 3.5-3.12, and leaving the default would emit protocol 5
-        # from a modern client that an older server cannot load.
-        payload = {"client_id": self.client_id, **message}
+        # Encoded first: a value that cannot be sent raises here, with nothing
+        # sent and no reply owed.
+        frames = encode({"client_id": self.client_id, **message})
         self._awaiting_reply = True
-        self._socket.send(pickle.dumps(payload, protocol=4))
+        self._socket.send_multipart(frames)
         if timeout_s is None:
-            raw = self._socket.recv()
+            raw = self._socket.recv_multipart()
         else:
             self._socket.setsockopt(zmq.RCVTIMEO, max(1, int(float(timeout_s) * 1000)))
             try:
-                raw = self._socket.recv()
+                raw = self._socket.recv_multipart()
             except zmq.error.Again as exc:
                 raise ServerReplyTimeout(
                     f"no reply to {message.get('type')!r} from {self.host}:{self.port} "
@@ -128,8 +131,8 @@ class ZMQTransport:
                 ) from exc
             finally:
                 self._socket.setsockopt(zmq.RCVTIMEO, self._send_timeout_ms)
-        reply = pickle.loads(raw)
         self._awaiting_reply = False
+        reply = decode(raw)
         message_text = reply.get("reply_message", "")
         if isinstance(message_text, str) and message_text.startswith("error: LockError"):
             raise InstrumentBusyError(message_text[len("error: ") :])
@@ -148,7 +151,7 @@ class ZMQTransport:
         """
         self._socket.setsockopt(zmq.RCVTIMEO, self._recover_timeout_ms)
         try:
-            self._socket.recv()  # discard the orphaned reply
+            self._socket.recv_multipart()  # discard the orphaned reply
         except zmq.error.ZMQError:
             # Again: reply not ready (server still processing) — or EFSM:
             # the abort landed before the request went out. Rebuild either way.

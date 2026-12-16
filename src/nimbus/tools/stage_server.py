@@ -50,6 +50,8 @@ COMMON_FILES = (
     "__init__.py",
     "servers/__init__.py",
     "servers/runlock.py",
+    # How every message is written and read (wire 2.0): JSON and raw arrays.
+    "servers/wirecodec.py",
     # The client-server message shapes (H-4): the server reports its version
     # and hash; the client checks replies against the same file.
     "servers/wire_schema.json",
@@ -60,10 +62,10 @@ class Vendor:
     """What differs between one instrument vendor's bundle and another's.
 
     **The list is short on purpose, and that is the property worth protecting.**
-    Both servers import exactly one internal module (``servers.runlock``);
-    everything else they need is stdlib or lives in the microscope PC's own
-    environment. A server that grew a second internal import would silently
-    stop working as copied files, so the difference between vendors stays a
+    Both servers import the same two internal modules (``servers.runlock`` and
+    ``servers.wirecodec``); everything else they need is stdlib, numpy and pyzmq
+    or lives in the microscope PC's own environment. A server that imported
+    anything not staged would stop working as copied files, so the difference between vendors stays a
     handful of names rather than a dependency graph.
     """
 

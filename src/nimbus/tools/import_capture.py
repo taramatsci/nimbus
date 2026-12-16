@@ -23,7 +23,7 @@ So the frame is real, the metadata is real, and the ``.nxs`` is a real JEOL
 archive. The only thing simulated is the transport, and it is replaying
 recorded traffic rather than inventing any.
 
-**What this does not prove.** The wire itself — pickle over ZMQ — is not
+**What this does not prove.** The wire itself — JSON and array frames over ZMQ — is not
 exercised, and neither is the server's PyJEM code, since its replies were
 recorded by hand rather than produced by it. What it does prove is that the
 client conversions, the snapshot, the sink contract and the NXem writer all

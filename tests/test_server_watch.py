@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pickle
 import time
 
 import pytest
@@ -16,6 +15,8 @@ from nimbus.servers.watch import (  # noqa: E402
     handle,
     start_watch_thread,
 )
+
+from nimbus.servers.wirecodec import decode, encode  # noqa: E402
 
 # --- the shared state ------------------------------------------------------------------
 
@@ -63,11 +64,11 @@ def test_the_watch_thread_answers_while_the_main_thread_is_busy():
     req.setsockopt(zmq.RCVTIMEO, 2000)
     req.connect("inproc://watch-test")
     try:
-        req.send(pickle.dumps({"type": "status"}))
-        status = pickle.loads(req.recv())["reply_data"]
+        req.send_multipart(encode({"type": "status"}))
+        status = decode(req.recv_multipart())["reply_data"]
         assert status["busy"] == "acquire_eds_map"
-        req.send(pickle.dumps({"type": "stop", "reason": "over 30 min"}))
-        pickle.loads(req.recv())
+        req.send_multipart(encode({"type": "stop", "reason": "over 30 min"}))
+        decode(req.recv_multipart())
         assert w.stop_reason() == "watchdog: over 30 min"
     finally:
         req.close(0)

@@ -34,6 +34,8 @@ def test_the_bundle_has_exactly_the_files_the_server_needs(tmp_path):
         "server.py",
         # The watchdog's status/stop port, on its own thread (2026-12-01).
         "watch.py",
+        # The message format both ends share (wire 2.0).
+        "wirecodec.py",
     ]
     assert (bundle / LAUNCHER_NAME).exists()
     assert (bundle / "deps").is_dir()
@@ -188,7 +190,7 @@ def test_omitting_ed_camera_leaves_the_launcher_as_it_was(tmp_path):
 #
 # stage-server was JEOL-only: it staged servers/jeol, checked for PyJEM and ran
 # the wrong module. The Themis server has the same property that makes a copied
-# bundle work — exactly one internal import, servers.runlock — so the only real
+# bundle work — the same two internal imports, servers.runlock and wirecodec — so the only real
 # differences are which files travel and what the launcher checks.
 
 
@@ -201,7 +203,7 @@ def test_the_tfs_bundle_carries_the_themis_server_and_not_the_jeol_one(tmp_path)
         for p in (tmp_path / "nimbus" / "server").rglob("*.py")
     }
     assert "servers/tfs/themis_server.py" in staged
-    assert "servers/runlock.py" in staged, "the one internal import both need"
+    assert {"servers/runlock.py", "servers/wirecodec.py"} <= staged, "what both import"
     assert not any("jeol" in p for p in staged)
     # lutscan carries MDP beam positions. JEOL only — the TFS server has no MDP
     # and never imports it, so shipping it would be cargo.

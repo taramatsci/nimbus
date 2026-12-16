@@ -939,7 +939,7 @@ def _restore_bookmark(
                 "not resolve the bookmark"
             )
         # float() is load-bearing on the wire to the scope PC: its server runs
-        # numpy<2 and cannot unpickle a numpy 2.x scalar.
+        # numpy<2 and gets plain numbers only.
         pose[field] = float(value)
 
     bookmark = StageBookmark(
@@ -970,7 +970,7 @@ def _axis(params: dict[str, Any], key: str) -> float:
     and a safe one, because :func:`validate_params` has already refused a
     *present* value that is not a finite number. The ``float()`` cast is
     load-bearing on the wire to the scope PC: its server runs numpy<2 and
-    cannot unpickle a numpy 2.x scalar (see the numpy wire-version note).
+    gets plain numbers only.
     """
     value = params.get(key)
     return 0.0 if value is None else float(value)

@@ -11,7 +11,8 @@ Checks, in order:
 1. every file in the bundle compiles under this Python;
 2. the server module imports with the vendor library absent (PyJEM and
    comtypes are guarded, as on a development machine);
-3. it reports a non-empty route table and the staged build stamp, so the
+3. the message format writes the bytes a client expects;
+4. it reports a non-empty route table and the staged build stamp, so the
    stale-server check a client relies on works on this interpreter too.
 
 Kept to the standard library and Python 3.8 syntax, because it runs there.
@@ -63,6 +64,21 @@ def main(argv):
 
     import numpy
     import zmq
+    from nimbus.servers.wirecodec import decode, encode
+
+    # The message format under this NumPy: what a 2.x client reads must be what
+    # a 1.24 server wrote, so the header bytes are pinned, not only a round trip.
+    image = numpy.arange(6, dtype="<u2").reshape(2, 3)
+    frames = encode({"reply_message": "ok", "reply_data": [image, numpy.float32(0.5)]})
+    expected = (b'}.nimbus-wire-2\n{"body":{"reply_message":"ok","reply_data":'
+                b'[{"__ndarray__":0},0.5]},"arrays":[{"dtype":"<u2","shape":[2,3]}]}')
+    if frames != [expected, image.tobytes()]:
+        print(f"FAIL: unexpected message bytes: {frames!r}")
+        return 1
+    back = decode(frames)["reply_data"][0]
+    if back.dtype != image.dtype or not (back == image).all():
+        print("FAIL: an array changed on the wire")
+        return 1
 
     print(f"numpy {numpy.__version__}, pyzmq {zmq.__version__}: OK")
     return 0

@@ -12,13 +12,10 @@ Four layers are covered:
 The blanker is a dose guard, so the theme throughout is: never report a state
 that was not read back. Unknown is an error, not ``False``.
 
-The type assertions are not pedantry: the scope-side server runs numpy<2 and
-the wire is pickle, so a numpy scalar crossing in either direction unpickles
-into ``numpy._core`` on the numpy 2.x client and blows up.
+The type assertions are not pedantry: the client refuses a reply that is not
+exactly the plain type the route promises.
 """
 from __future__ import annotations
-
-import pickle
 
 import numpy as np
 import pytest
@@ -27,6 +24,7 @@ from nimbus.microscopes.capabilities import BeamBlanker, MagnificationReadable
 from nimbus.microscopes.mock import MockMicroscope
 from nimbus.microscopes.tfs.base import TFSMicroscopeBase
 from nimbus.servers.tfs.themis_server import TIAControl, _dispatch, _variant_bool
+from nimbus.servers.wirecodec import decode, encode
 
 
 # --- mock layer -----------------------------------------------------------
@@ -124,7 +122,7 @@ def test_client_set_beam_blank_sends_route_and_plain_bool():
     (msg,) = mic._transport.sent
     assert msg["type"] == "blank_beam"
     assert msg["on"] is True
-    assert type(msg["on"]) is bool  # never a numpy bool_ on the pickle wire
+    assert type(msg["on"]) is bool  # never a numpy bool_ on the wire
 
 
 def test_client_unblank_reply_is_not_treated_as_an_error():
@@ -135,7 +133,7 @@ def test_client_unblank_reply_is_not_treated_as_an_error():
 @pytest.mark.parametrize("bad", [None, 1, 0, "True", np.bool_(True)])
 def test_client_set_beam_blank_requires_a_real_bool(bad):
     """None must never coerce to False (= unblank). numpy bools are rejected
-    too: they do not survive the numpy<2 pickle boundary."""
+    too."""
     mic = _client({"blank_beam": {"reply_message": "ok", "reply_data": True}})
     with pytest.raises(TypeError):
         mic.set_beam_blanked(bad)
@@ -448,7 +446,7 @@ def test_dispatch_round_trips_through_the_client_call_path():
     assert mic.probe_stem_magnification() is True
 
 
-# --- pickle wire contract -------------------------------------------------
+# --- the wire contract -------------------------------------------------
 
 _BUILTIN_WIRE_TYPES = (dict, str, bool, float, type(None))
 
@@ -461,21 +459,19 @@ def _assert_builtin_only(obj):
             _assert_builtin_only(value)
 
 
-def test_pickle_round_trip_keeps_the_three_routes_on_builtin_types():
-    """The scope PC runs numpy<2 and the client numpy 2.x; a numpy scalar in
-    either direction unpickles into ``numpy._core`` and blows up. Both the
-    request and the reply dicts must be builtins only."""
+def test_the_wire_round_trip_keeps_the_three_routes_on_builtin_types():
+    """Request and reply are builtins before the codec and after it."""
     scope = _tia()
 
-    class _PickleTransport:
+    class _WireTransport:
         def send(self, message):
             _assert_builtin_only(message)
-            request = pickle.loads(pickle.dumps(message))
+            request = decode(encode(message))
             reply = _dispatch(scope, request)
             _assert_builtin_only(reply)
-            return pickle.loads(pickle.dumps(reply))
+            return decode(encode(reply))
 
-    mic = TFSMicroscopeBase(_PickleTransport())
+    mic = TFSMicroscopeBase(_WireTransport())
     assert mic.set_beam_blanked(True) is True
     assert mic.get_beam_blanked() is True
     assert type(mic.get_stem_magnification()) is float

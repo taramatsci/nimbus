@@ -2,8 +2,29 @@
 
 ## Unreleased
 
-**The JEOL server changed: re-stage it** (wire schema 1.4) to use the new
-option. Nothing changes without it. The TFS server is unchanged.
+**Both servers changed: re-stage every microscope PC, the whole bundle** (wire
+schema 2.0). An older server and this client refuse each other and say so.
+
+### Security
+
+- **Messages between client and server are no longer pickles.** Unpickling runs
+  whatever code the sender put in the message, so anyone who could reach a
+  server port could run code on the microscope PC, and a compromised server
+  could run code on the control PC. Messages are now JSON plus raw array bytes
+  (`servers/wirecodec.py`), on the main ports and the watchdog's port. No new
+  dependency. Tested on the simulated servers only, not on a microscope.
+  - Bytes that are not a nimbus message get an error reply; before, they ended
+    the server's loop.
+  - Tuples arrive as lists, and NaN or infinity outside an array is refused.
+  - Clients are still not authenticated: whoever can reach the port can send
+    valid instructions. Restrict it with `--bind` and a firewall rule.
+
+### Changed
+
+- The Themis server takes `--bind`, as the JEOL server does. Both still listen
+  on every interface by default.
+- The Thermo Fisher client checks its requests and replies against the wire
+  schema, which now describes every Themis route.
 
 ### Added
 

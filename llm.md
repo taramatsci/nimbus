@@ -45,7 +45,7 @@ Two consequences shape the codebase:
    │ experiments/              │            │ servers/jeol/server.py   │
    │ procedures/ alignments/   │            │ servers/tfs/themis_...   │
    │ microscopes/<vendor>/     │──ZMQ──────▶│ servers/runlock.py       │
-   │ nxem/  metadata/  runs/   │  pickle    │                          │
+   │ nxem/  metadata/  runs/   │ JSON+arrays│                          │
    │ catalog/  tools/          │            │ + vendor SDK (PyJEM,     │
    └───────────────────────────┘            │   comtypes/TIA)          │
                                             └──────────────────────────┘
@@ -55,7 +55,7 @@ The instrument computer frequently cannot have this package installed — it is
 locked down, offline, or not yours. So the server travels there as **a handful
 of copied files** (`nimbus stage-server` builds the bundle from the *installed*
 package, never from a checked-in copy). The servers import only from
-`servers/`: both use `runlock.py`, and the JEOL server also `lutscan.py` and
+`servers/`: both use `runlock.py` and `wirecodec.py`, and the JEOL server also `lutscan.py` and
 `watch.py`; the bundle carries `wire_schema.json` too. `tests/test_stage_server.py`
 stages the bundle and imports it on its own, and parses every staged file with
 the Python 3.8 grammar (Windows 7 tops out at 3.8); CI runs the JEOL bundle
@@ -63,8 +63,14 @@ under 3.8 with numpy 1.24 and pyzmq 22. Everything
 else — schema knowledge, unit conversion, experiment logic — lives on the
 control side, which is the half you are permitted to change.
 
-The transports are ZMQ REQ/REP with pickled payloads. JEOL defaults to port
-7002, TFS to 7001.
+The transports are ZMQ REQ/REP. JEOL defaults to port 7002, TFS to 7001.
+Messages are JSON plus raw array frames (`servers/wirecodec.py`, wire 2.0),
+used by both ends and by the watchdog's port. **Never pickle**: unpickling runs
+the sender's code, and until 2.0 that meant anyone who could reach a port could
+run code on the microscope PC. `tests/test_wirecodec.py` fails if `pickle` comes
+back. Consequences to know: tuples arrive as lists, a scalar NaN is refused
+(send `None`), dictionary keys are strings. Nothing authenticates a client, so
+anyone who can reach the port can still send valid instructions.
 
 **A copied server can go stale**, and until 2026-11-12 nothing noticed: a fix
 touching both halves reached the control PC with `git pull` and never reached

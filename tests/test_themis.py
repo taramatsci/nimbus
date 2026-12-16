@@ -12,7 +12,6 @@ it runs on the Themis PC against the real server.
 
 from __future__ import annotations
 
-import pickle
 import threading
 import time
 
@@ -26,6 +25,7 @@ from nimbus.microscopes.tfs.themis import ThemisMicroscope
 from nimbus.microscopes.tfs.transport import ZMQTransport
 from nimbus.microscopes.transport import InProcessTransport
 from nimbus.microscopes.types import HAADFFrame, StagePosition
+from nimbus.servers.wirecodec import decode, encode
 
 
 # --- ThemisMicroscope basics ----------------------------------------------
@@ -204,7 +204,7 @@ def _fake_server_loop(port: int, handlers: dict, stop_event: threading.Event) ->
         while not stop_event.is_set():
             events = dict(poller.poll(timeout=100))
             if sock in events:
-                msg = pickle.loads(sock.recv())
+                msg = decode(sock.recv_multipart())
                 kind = msg.get("type")
                 if kind == "ping":
                     reply = {"reply_message": "pinged", "reply_data": None}
@@ -212,7 +212,7 @@ def _fake_server_loop(port: int, handlers: dict, stop_event: threading.Event) ->
                     reply = {"reply_message": "ok", "reply_data": handlers[kind](msg)}
                 else:
                     reply = {"reply_message": "unknown", "reply_data": None}
-                sock.send(pickle.dumps(reply))
+                sock.send_multipart(encode(reply))
     finally:
         sock.close(0)
 
@@ -256,7 +256,7 @@ def test_zmq_transport_ping_succeeds(fake_server):
     transport = ZMQTransport("127.0.0.1", fake_server)
     try:
         reply = transport.send({"type": "get_stage_pos"})
-        assert reply["reply_data"] == (1e-6, 2e-6, 3e-6, 0.1, -0.1)
+        assert reply["reply_data"] == [1e-6, 2e-6, 3e-6, 0.1, -0.1]
     finally:
         transport.close()
 
@@ -292,10 +292,10 @@ def test_zmq_transport_recovers_from_interrupt_during_recv(fake_server):
     try:
         # Simulate the interrupt: request sent, reply never collected.
         transport._awaiting_reply = True
-        transport._socket.send(pickle.dumps({"type": "get_stage_pos"}))
+        transport._socket.send_multipart(encode({"type": "get_stage_pos"}))
         time.sleep(0.1)  # let the orphaned reply arrive
         reply = transport.send({"type": "get_stage_pos"})
-        assert reply["reply_data"] == (1e-6, 2e-6, 3e-6, 0.1, -0.1)
+        assert reply["reply_data"] == [1e-6, 2e-6, 3e-6, 0.1, -0.1]
     finally:
         transport.close()
 
@@ -307,7 +307,7 @@ def test_zmq_transport_recovers_from_interrupt_before_send(fake_server):
     try:
         transport._awaiting_reply = True  # flag set, nothing actually sent
         reply = transport.send({"type": "get_stage_pos"})
-        assert reply["reply_data"] == (1e-6, 2e-6, 3e-6, 0.1, -0.1)
+        assert reply["reply_data"] == [1e-6, 2e-6, 3e-6, 0.1, -0.1]
     finally:
         transport.close()
 
@@ -330,10 +330,10 @@ def test_zmq_transport_recovers_when_server_still_busy():
     transport = ZMQTransport("127.0.0.1", port, recover_timeout_ms=100)
     try:
         transport._awaiting_reply = True
-        transport._socket.send(pickle.dumps({"type": "slow"}))
+        transport._socket.send_multipart(encode({"type": "slow"}))
         # Server sleeps 0.6 s; drain (100 ms) must give up and rebuild.
         reply = transport.send({"type": "get_stage_pos"})
-        assert reply["reply_data"] == (1e-6, 2e-6, 3e-6, 0.1, -0.1)
+        assert reply["reply_data"] == [1e-6, 2e-6, 3e-6, 0.1, -0.1]
     finally:
         transport.close()
         stop.set()
