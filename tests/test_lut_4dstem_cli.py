@@ -165,3 +165,44 @@ def test_a_scan_over_the_size_limit_is_refused_after_the_first_pattern(tmp_path,
     with pytest.raises(ValueError, match="raise the limit \\(--max-gb\\)"):
         cli.main(ARGS + ["--max-gb", "1e-9"], microscope=scope, ask=lambda prompt: "scan")
     assert [n for n, _ in scope.calls].count("acquire_ed_at") == 1
+
+
+def test_the_plan_says_how_the_beam_is_placed(capsys):
+    cli.main(ARGS, microscope=_scope(), ask=lambda prompt: "no")
+    assert "lookup table per point" in capsys.readouterr().out
+    cli.main(ARGS + ["--lut-offset"], microscope=_scope(), ask=lambda prompt: "no")
+    assert "centre table once, LUT offset per point" in capsys.readouterr().out
+
+
+def test_lut_offset_reaches_the_hold(tmp_path, monkeypatch):
+    monkeypatch.setenv("NIMBUS_DATA_ROOT", str(tmp_path))
+    scope = _scope()
+    cli.main(ARGS + ["--lut-offset"], microscope=scope, ask=lambda prompt: "scan")
+    (begin,) = [kw for name, kw in scope.calls if name == "mdp_hold_begin"]
+    assert begin["lut_offset_stepping"] is True
+
+
+def test_lut_offset_without_a_hold_is_refused(capsys):
+    scope = _scope()
+    assert cli.main(ARGS + ["--lut-offset", "--no-mdp-hold"], microscope=scope,
+                    ask=lambda prompt: "scan") == 2
+    assert "--lut-offset" in capsys.readouterr().out and scope.calls == []
+
+
+def test_discard_frames_defaults_to_auto_and_accepts_a_number():
+    from nimbus.tools import lut_4dstem as cli
+
+    parser = cli.build_parser()
+    base = ["--sample-id", "fkf-au-20261119-01", "--exposure", "0.05"]
+    assert parser.parse_args(base).discard_frames == "auto"
+    assert parser.parse_args(base + ["--discard-frames", "AUTO"]).discard_frames == "auto"
+    assert parser.parse_args(base + ["--discard-frames", "0"]).discard_frames == 0
+    with pytest.raises(SystemExit):
+        parser.parse_args(base + ["--discard-frames", "some"])
+
+
+def test_the_plan_says_nimbus_chooses_the_discards(capsys):
+    from nimbus.tools import lut_4dstem as cli
+
+    cli.main(ARGS + ["--camera-live"], microscope=_scope(), ask=lambda prompt: "no")
+    assert "chosen by the carry-over check (auto)" in capsys.readouterr().out

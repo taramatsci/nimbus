@@ -5,7 +5,7 @@ magnification, unmarked. On the F200 that scale is 8-10 % off in normal STEM,
 and with CM under free lens control it is wrong by up to 1.7x and ignores the
 scan rotation CM adds (2026-12-11). The archive now says which scale it is, and
 says so loudly when CM is under free lens control. Nothing here changes where
-the beam goes: that waits for the scan-calibration store (2.3.0).
+the beam goes: that waits for the scan-calibration store (2.4.0).
 """
 
 from __future__ import annotations

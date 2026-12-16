@@ -236,3 +236,148 @@ def test_a_live_scan_reports_its_carry_over_check(tmp_path, monkeypatch, capsys)
     assert cli.main(ARGS + ["--camera-live"], microscope=_scope(lag=1),
                     ask=lambda prompt: "scan") == 0
     assert "carry-over check: pass" in capsys.readouterr().out
+
+
+# --- LUT offset stepping (2026-12-14) ------------------------------------------------
+
+
+def test_by_default_each_point_loads_its_own_table(tmp_path):
+    scope = _scope()
+    _run(scope, tmp_path)
+    assert [h["lut_offset_stepping"] for h in _holds(scope)] == [False]
+    assert str(_acq(tmp_path)("mdp_beam_positioning")) == "lookup table per point"
+
+
+def test_offset_stepping_is_asked_of_the_hold_and_archived(tmp_path):
+    scope = _scope()
+    result = _run(scope, tmp_path, lut_offset_stepping=True)
+    assert result.done.all()
+    assert [h["lut_offset_stepping"] for h in _holds(scope)] == [True]
+    field = _acq(tmp_path)
+    assert str(field("mdp_beam_positioning")) == "centre table once, LUT offset per point"
+    assert not result.lut_moved.any()
+
+
+def test_the_carry_over_check_runs_its_live_hold_with_offset_stepping(tmp_path):
+    """The templates are placed by a table per point; the live hold as the scan runs."""
+    scope = _scope(lag=1)
+    result = _run(scope, tmp_path, camera_live=True, discard_frames=1,
+                  lut_offset_stepping=True)
+    assert result.carry_over["verdict"] == "pass"
+    assert [(h["camera_live"], h["lut_offset_stepping"]) for h in _holds(scope)] == [
+        (False, False), (True, True), (True, True)]
+
+
+def test_a_refused_offset_stepping_is_archived_with_the_reason(tmp_path):
+    scope = _scope()
+    scope.lut_offset_refusal = "the controller's LUT read-back has no LUTOffset"
+    with pytest.warns(RuntimeWarning, match="refused LUT offset stepping"):
+        result = _run(scope, tmp_path, lut_offset_stepping=True)
+    assert result.done.all()
+    field = _acq(tmp_path)
+    assert str(field("mdp_beam_positioning")) == "lookup table per point"
+    assert "no LUTOffset" in str(field("mdp_lut_offset_refused"))
+
+
+def test_a_server_older_than_offset_stepping_warns_and_loads_tables(tmp_path):
+    scope = _scope()
+    scope.supports_lut_offset_stepping = False
+    with pytest.warns(RuntimeWarning, match="ignored LUT offset stepping"):
+        result = _run(scope, tmp_path, lut_offset_stepping=True)
+    assert result.done.all()
+    field = _acq(tmp_path)
+    assert str(field("mdp_beam_positioning")) == "lookup table per point"
+    assert "predates" in str(field("mdp_lut_offset_refused"))
+
+
+
+def test_an_offset_that_changed_during_the_exposure_marks_the_point_moved(tmp_path):
+    """With offset stepping the Position is the centre table's and never changes:
+    only the offset read-back can show a beam that moved during the pattern."""
+    scope = _scope()
+    original = scope.acquire_ed_at
+    count = {"n": 0}
+
+    def drifting(position, *args, **kwargs):
+        held = original(position, *args, **kwargs)
+        if held.beam.get("positioning") == "lut_offset":
+            count["n"] += 1
+            if count["n"] == 3:
+                x, y = held.beam["lut_offset_before"]
+                held.beam["lut_offset_after"] = [x + 0.05, y]
+        return held
+
+    scope.acquire_ed_at = drifting
+    result = _run(scope, tmp_path, lut_offset_stepping=True)
+    assert int(result.lut_moved.sum()) == 1
+    assert any("LUT read-back changed during 1" in n for n in result.notes)
+
+
+# --- discard frames chosen by nimbus (2026-12-15) -------------------------------------
+
+
+def test_auto_uses_no_discard_when_the_first_frame_is_clean(tmp_path):
+    scope = _scope(lag=0)
+    result = _run(scope, tmp_path, camera_live=True, cache_reads=True)
+    co = result.carry_over
+    assert co["chosen_by"] == "auto" and co["verdict"] == "pass"
+    assert co["discard_frames"] == 0 and len(co["attempts"]) == 1
+    assert str(_acq(tmp_path)("camera_mode")) == "live across the hold, 0 frame(s) discarded per point"
+    assert any("chosen by nimbus: 0 frame(s)" in n for n in result.notes)
+
+
+def test_auto_tries_the_next_count_when_the_first_frame_lags(tmp_path):
+    scope = _scope(lag=1)
+    result = _run(scope, tmp_path, camera_live=True)
+    co = result.carry_over
+    assert [t["discard_frames"] for t in co["attempts"]] == [0, 1]
+    assert co["attempts"][0]["verdict"] == "carry-over"
+    assert co["verdict"] == "pass" and co["discard_frames"] == 1
+    # templates, one live check per count tried, then the scan (live)
+    assert [h["camera_live"] for h in _holds(scope)] == [False, True, True, True]
+    assert [h.get("discard_frames") for h in _holds(scope)][1:] == [0, 1, 1]
+    assert json.loads(str(_acq(tmp_path)("carry_over_check")))["attempts"][0]["verdict"] \
+        == "carry-over"
+
+
+def test_auto_falls_back_to_the_per_point_camera_when_no_count_passes(tmp_path):
+    scope = _scope(lag=3)
+    result = _run(scope, tmp_path, camera_live=True)
+    co = result.carry_over
+    assert [t["discard_frames"] for t in co["attempts"]] == [0, 1, 2]
+    assert co["verdict"] != "pass" and co["discard_frames"] is None
+    assert any("live camera NOT used" in n for n in result.notes)
+    assert any("none passed" in n for n in result.notes)
+    assert str(_acq(tmp_path)("camera_mode")) == "started and stopped per point"
+
+
+def test_an_operator_count_is_checked_alone(tmp_path):
+    scope = _scope(lag=1)
+    result = _run(scope, tmp_path, camera_live=True, discard_frames=2)
+    co = result.carry_over
+    assert co["chosen_by"] == "operator" and [t["discard_frames"] for t in co["attempts"]] == [2]
+    assert co["discard_frames"] == 2
+
+
+@pytest.mark.parametrize("bad", [-1, 6, "two", 1.5])
+def test_a_bad_discard_count_is_refused(tmp_path, bad):
+    with pytest.raises(ValueError, match="discard_frames"):
+        _run(_scope(), tmp_path, camera_live=True, discard_frames=bad)
+
+
+def test_the_residual_ratio_is_one_for_a_clean_frame_and_large_for_a_mixed_one():
+    from nimbus.experiments.lut_4dstem.lut_4dstem import residual_ratios
+
+    rng = np.random.default_rng(1)
+    shape = (64, 64)
+    a, b, parked = (rng.uniform(50, 150, shape) for _ in range(3))
+
+    def shot(mean):
+        return rng.poisson(mean).astype(float)
+
+    ta, tb = [shot(a), shot(a)], [shot(b), shot(b)]
+    clean = [shot(a) for _ in range(20)]
+    assert abs(np.mean(residual_ratios(ta, tb, ["A"] * 20, clean)) - 1.0) < 0.1
+    # a frame half exposed at a third position, which the A/B score cannot see
+    mixed = [shot(0.5 * a + 0.5 * parked)]
+    assert residual_ratios(ta, tb, ["A"], mixed)[0] > 2

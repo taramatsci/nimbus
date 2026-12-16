@@ -23,18 +23,32 @@ class _Ext:
         self.table = None
         self.moves = moves
         self.reads = 0
+        #: The controller's LUT offset (2026-12-14). ``reports_offset`` False:
+        #: a read-back without LUTOffset; ``offset_scale``: one in other units.
+        self.offset = (0.0, 0.0)
+        self.reports_offset = True
+        self.offset_scale = 1.0
 
     def set_LUTscansetting(self, body):
         self.table = body["LUTScanSetting"]["LookUpTable"]
         self.log.append(f"lut({len(self.table)})")
         return {"status": "OK"}
 
+    def set_LUT_offset(self, x, y):
+        self.offset = (x, y)
+        self.log.append(f"offset({x:g},{y:g})")
+        return {"status": "OK"}
+
     def get_LUTscansetting(self):
         self.reads += 1
-        x, y = self.table[0]
+        x, y = self.table[0] if self.table else (0.0, 0.0)
         if self.moves and self.reads > 1:
             x += 0.1
-        return {"LUTScanSetting": {"Position": [[x, y], [x, y]]}}
+        reply = {"LUTScanSetting": {"Position": [[x, y], [x, y]]}}
+        if self.reports_offset:
+            reply["LUTOffset"] = [self.offset[0] * self.offset_scale,
+                                  self.offset[1] * self.offset_scale]
+        return reply
 
 
 class _Det:
@@ -511,4 +525,101 @@ def test_dispatch_passes_the_new_hold_options():
                               "camera_live": True, "discard_frames": 3})
     data = out["reply_data"]
     assert data["cache_reads"] and data["camera_live"] and data["discard_frames"] == 3
+    control.mdp_hold_end()
+
+
+# --- LUT offset stepping (2026-12-14) ---------------------------------------
+
+
+def test_offset_stepping_loads_the_centre_table_once_and_offsets_each_point():
+    control = _control()
+    reply = control.mdp_hold_begin(lease_s=60, lut_offset_stepping=True)
+    assert reply["lut_offset_stepping"] is True and reply["lut_offset_refused"] is None
+    assert reply["lut_offset_original"] == [0.0, 0.0]
+    beams = [control.acquire_ed_at(x, -0.5, 0.05, samples=4)["beam"] for x in (0.1, 0.2, 0.3)]
+    log = control.log
+    assert log.count("lut(4)") == 1 and control.ext.table == [[0.0, 0.0]] * 4
+    assert [e for e in log if e.startswith("offset(")] == [
+        "offset(0.1,-0.5)", "offset(0.2,-0.5)", "offset(0.3,-0.5)"]
+    # The offset is set before the scan of its point runs.
+    assert log.index("offset(0.1,-0.5)") < log.index("livestart")
+    for x, beam in zip((0.1, 0.2, 0.3), beams):
+        assert beam["positioning"] == "lut_offset" and beam["requested"] == [x, -0.5]
+        assert beam["lut_offset_before"] == beam["lut_offset_after"] == [x, -0.5]
+    names = [n for n, _ in beams[1]["calls_s"]]
+    assert "mdp.set_lut_offset" in names and "mdp.set_lut" not in names
+
+
+def test_offset_stepping_restores_the_original_offset_when_the_hold_ends():
+    control = _control()
+    control.ext.offset = (0.02, -0.01)   # e.g. left by someone's drift correction
+    control.mdp_hold_begin(lease_s=60, lut_offset_stepping=True)
+    control.acquire_ed_at(0.5, 0.5, 0.05, samples=2)
+    control.mdp_hold_end()
+    assert control.ext.offset == (0.02, -0.01)
+    assert control.log.index("offset(0.02,-0.01)") < control.log.index("mdp_off")
+
+
+def test_offset_stepping_restores_the_offset_when_the_lease_expires():
+    import time
+
+    control = _control()
+    control.mdp_hold_begin(lease_s=5, lut_offset_stepping=True)
+    control.acquire_ed_at(0.5, 0.5, 0.05, samples=2)
+    control.expire_mdp_hold(now=time.monotonic() + 6)
+    assert control.ext.offset == (0.0, 0.0) and control._mdp_hold is None
+
+
+def test_offset_stepping_is_refused_when_the_controller_reads_back_no_offset():
+    control = _control()
+    control.ext.reports_offset = False
+    reply = control.mdp_hold_begin(lease_s=60, lut_offset_stepping=True)
+    assert reply["lut_offset_stepping"] is False
+    assert "no LUTOffset" in reply["lut_offset_refused"]
+    beam = control.acquire_ed_at(0.25, -0.5, 0.05, samples=4)["beam"]
+    assert beam["positioning"] == "lut_table" and control.ext.table == [[0.25, -0.5]] * 4
+    assert not any(e.startswith("offset(") for e in control.log)
+
+
+def test_an_offset_that_reads_back_wrong_stops_before_the_frame_and_releases_the_hold():
+    control = _control()
+    control.ext.offset_scale = 2048.0   # read back in pixels, not normalised units
+    control.mdp_hold_begin(lease_s=60, lut_offset_stepping=True)
+    with pytest.raises(RuntimeError, match="LUT offset reads"):
+        control.acquire_ed_at(0.25, -0.5, 0.05, samples=4)
+    log = control.log
+    assert "camera" not in log                       # no pattern under a wrong label
+    assert "livestop" in log and log[-1] == "mdp_off"
+    assert control._mdp_hold is None and control.ext.offset == (0.0, 0.0)
+
+
+def test_without_offset_stepping_no_offset_is_set():
+    control = _control()
+    reply = control.mdp_hold_begin(lease_s=60)
+    assert reply["lut_offset_stepping"] is False and reply["lut_offset_refused"] is None
+    beam = control.acquire_ed_at(0.25, -0.5, 0.05, samples=4)["beam"]
+    assert beam["positioning"] == "lut_table"
+    assert beam["lut_offset_before"] == [0.0, 0.0]      # read, recorded, not set
+    control.mdp_hold_end()
+    assert not any(e.startswith("offset(") for e in control.log)
+
+
+@pytest.mark.parametrize("setting, expected", [
+    ({"LUTOffset": [0.1, -0.2]}, (0.1, -0.2)),
+    ({"LUTOffset": {"X": 0.1, "Y": -0.2}}, (0.1, -0.2)),
+    ({"LUTScanSetting": {"LUTOffset": {"x": 0.1, "y": -0.2}}}, (0.1, -0.2)),
+    ({"LUTOffset": [0.1]}, None),
+    ({"LUTOffset": "0.1,0.2"}, None),
+    ({}, None),
+    (None, None),
+])
+def test_the_offset_read_back_is_parsed_or_none(setting, expected):
+    assert JEOLControl._parse_lut_offset(setting) == expected
+
+
+def test_dispatch_passes_lut_offset_stepping():
+    control = _control()
+    out = _dispatch(control, {"type": "mdp_hold_begin", "lease_s": 60,
+                              "lut_offset_stepping": True})
+    assert out["reply_data"]["lut_offset_stepping"] is True
     control.mdp_hold_end()

@@ -1,6 +1,61 @@
 # Changelog
 
-## 2.2.1 — unreleased
+## 2.3.0 — 2026-12-16
+
+Held 4D-STEM scans on the F200 take 0.71 s per point instead of 1.64 s, with
+three opt-in options on. **The JEOL server changed: re-stage it** (wire schema
+1.3). With an older server the client warns and the scan loads a table per
+point, as before. The TFS server is unchanged.
+
+### Added
+
+- **LUT offset stepping for held 4D-STEM scans (`nimbus lut-4dstem
+  --lut-offset`, `run_lut_4dstem(lut_offset_stepping=True)`), off by
+  default.** Loading a one-point table per point (`set_LUTscansetting`) took
+  ~300 ms of every point. With the option, the table is loaded once at the
+  centre and each point moves it with PyJEM's `set_LUT_offset` (~23 ms). The
+  server reads the offset back at every point, before the frame; a mismatch
+  ends the hold and the scan. A controller whose read-back has no `LUTOffset`
+  refuses the mode with a reason and the scan loads a table per point. The
+  offset found when the hold opened is restored on every exit path. Each
+  pattern records how the beam was placed (`positioning`) and the offset read
+  before and after the frame; a change counts as a beam that moved. The run
+  archives `mdp_beam_positioning`, and `mdp_lut_offset_refused` when refused.
+  The carry-over check's live hold runs with offset stepping too, so a beam
+  the offset failed to move fails it.
+
+  Run on the F200 on 2026-12-15, the same 8x8 grid on the same spot (median
+  per point):
+
+  | Options | s/point |
+  |---|---|
+  | none (a table per point) | 1.64 |
+  | `--lut-offset` | 1.37 |
+  | `--lut-offset --cache-reads --camera-live` | 0.71 |
+
+  The beam went to the same places: the correlation of the virtual images with
+  the survey matches the table-per-point run (dark field -0.82 and -0.85,
+  against -0.89), and no offset read back wrong. The virtual images of the
+  three runs have not been compared directly. The camera's known ~30 s stalls
+  hit 8 of the 353 patterns taken with offset stepping and none of the 64
+  without; they were seen before this option existed, and these are too few to
+  say whether it matters.
+- **`examples/region_4dstem.ipynb`:** one HAADF survey, a box typed or drawn on
+  it, and one 4D-STEM scan of that box, registered to the survey so drift since
+  then is corrected. Used on the F200 on 2026-12-15.
+
+### Changed
+
+- **With `--camera-live`, nimbus chooses how many frames to discard after each
+  beam move.** `--discard-frames` (`discard_frames=`) now defaults to `auto`
+  instead of 1: the carry-over check tries 0, 1 and 2 and the scan uses the
+  first that passes. If none does, the camera is started and stopped per point,
+  as before. A number is still accepted and is checked alone. Every attempt is
+  archived in `carry_over_check.attempts`, with its scores and a residual ratio
+  (how far a frame is from its own point's templates, about 1 when clean).
+  **Mock-tested only:** the F200 runs above discarded 1 frame.
+
+## 2.2.1 — 2026-12-14
 
 A calibration fix: the archive no longer passes off a scale measured under one
 condenser setting as true under another. The JEOL and TFS servers are
@@ -38,7 +93,7 @@ unchanged (no re-stage). Mock-tested only.
   A LUT 4D-STEM archive's `scan_axes_note` says the same, and
   `scan_axes_scale_source` names the source. The metres themselves, and where
   the beam goes, are unchanged. A scan-calibration store that measures the
-  scale and moves the beam by it is planned for 2.3.0.
+  scale and moves the beam by it is planned for 2.4.0.
 
 ## 2.2.0 — 2026-12-13
 
