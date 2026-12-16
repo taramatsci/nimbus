@@ -59,7 +59,8 @@ def _discard(text: str) -> int | str:
 
 def _discard_text(args: argparse.Namespace) -> str:
     n = getattr(args, "discard_frames", "auto")
-    return ("0-2 frame(s), chosen by the carry-over check (auto)" if n == "auto"
+    span = "1-3" if getattr(args, "camera_cache", False) else "0-2"
+    return (f"{span} frame(s), chosen by the carry-over check (auto)" if n == "auto"
             else f"{n} frame(s)")
 
 
@@ -129,6 +130,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "with set_LUT_offset at each point, instead of loading a table "
                              "per point (~0.3 s). The offset is read back at every point and "
                              "a mismatch stops the scan. Held session only; off by default")
+    parser.add_argument("--camera-cache", action="store_true",
+                        help="take the live camera's frames from SightX's image cache, "
+                             "which avoids the snapshot call and its ~30 s stalls (implies "
+                             "--camera-live). SightX must be open on the microscope PC; if "
+                             "it is not, the scan is refused before anything moves. Not yet "
+                             "run on the column. Off by default")
     parser.add_argument("--note", default=None)
     return parser
 
@@ -157,7 +164,11 @@ def plan_text(args: argparse.Namespace) -> str:
         *([] if getattr(args, "no_mdp_hold", False) else [
             "  reads       : " + ("once per hold, refreshed every 25 points"
                                   if getattr(args, "cache_reads", False) else "every point"),
-            "  camera      : " + (f"LIVE across the hold, {_discard_text(args)} "
+            "  camera      : " + (f"SIGHTX LIVE CACHE (keep SightX open and untouched), "
+                                  f"{_discard_text(args)} skipped per point, if the "
+                                  "carry-over check passes; not yet run on the column"
+                                  if getattr(args, "camera_cache", False)
+                                  else f"LIVE across the hold, {_discard_text(args)} "
                                   "discarded per point, if the carry-over check "
                                   "passes" if getattr(args, "camera_live", False)
                                   else "started and stopped per point"),
@@ -309,6 +320,10 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
             and not 0 <= args.discard_frames <= 5):
         print(f"refused: --discard-frames must be 0 to 5, got {args.discard_frames}")
         return 2
+    if args.camera_cache and (args.no_mdp_hold or args.discard_frames == 0):
+        print("refused: --camera-cache needs the MDP hold and at least one frame discarded "
+              "per point (drop --no-mdp-hold / --discard-frames 0)")
+        return 2
     if getattr(args, "lut_offset", False) and args.no_mdp_hold:
         print("refused: --lut-offset loads the table once per MDP hold, and --no-mdp-hold "
               "turns the hold off")
@@ -322,7 +337,11 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
         print("nothing moved")
         return 1
 
-    from ..experiments.lut_4dstem import describe_targeting, run_lut_4dstem
+    from ..experiments.lut_4dstem import (
+        CameraCacheUnavailable,
+        describe_targeting,
+        run_lut_4dstem,
+    )
 
     progress: dict = {}
 
@@ -351,10 +370,13 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
                 hold_mdp=not args.no_mdp_hold, point_settle_s=args.point_settle,
                 setup_once=not args.setup_every_point, cache_reads=args.cache_reads,
                 camera_live=args.camera_live, discard_frames=args.discard_frames,
-                lut_offset_stepping=args.lut_offset,
+                lut_offset_stepping=args.lut_offset, camera_cache=args.camera_cache,
                 stop_requested=stop,
                 deposit_incomplete=_ask_to_deposit(ask, progress),
             )
+    except CameraCacheUnavailable as exc:
+        print(f"refused: {exc}")
+        return 2
     finally:
         if own:
             microscope.close()
@@ -387,9 +409,13 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
             print(f"  {t['discard_frames']} discard(s): {t['verdict']}, scores "
                   f"{min(t['scores']):+.2f} to {max(t['scores']):+.2f}"
                   + (f", residual ratio {min(rr):.2f} to {max(rr):.2f} (1 = clean)"
-                     if rr else ""))
+                     if rr else "")
+                  + (f", counts x{t['counts_ratio']:g} of a snapshot's"
+                     if "counts_ratio" in t else ""))
         if co.get("verdict") == "pass":
-            print(f"  live camera used with {co['discard_frames']} discard(s) per point"
+            route = ("SightX live cache" if co.get("camera_route") == "sightx_cache"
+                     else "live camera")
+            print(f"  {route} used with {co['discard_frames']} discard(s) per point"
                   + (" (chosen by nimbus)" if co.get("chosen_by") == "auto" else ""))
     if seconds.size:
         print(f"time per point  : median {np.median(seconds):.2f} s, max {seconds.max():.2f} s")

@@ -321,7 +321,7 @@ class JEOLControl:
     """Thin wrapper over PyJEM. One instance per server process."""
 
     def __init__(self, model, offline=False, ed_camera=None, beam_camera=None,
-                 beam_camera_package="detector"):
+                 beam_camera_package="detector", sightx_camera=None):
         # Checked first: a typo in a startup flag should be the error the
         # operator sees, not whatever fails after it.
         if beam_camera_package not in ("detector", "detectorext", "sightx"):
@@ -352,6 +352,12 @@ class JEOLControl:
         #: the server runs on is the only place that knows. Reported in
         #: ``identify()`` so the client never holds one.
         self.ed_camera_name = ed_camera
+        #: The **same** camera's name in ``PyJEM.sightx`` (``bottomCCD`` on the
+        #: F200), declared with ``--sightx-camera``. Only for the live image
+        #: cache (``camera_cache``), which ``detectorext`` does not have.
+        #: Patterns are still filed under ``ed_camera_name``, which is what
+        #: the ED calibrations are keyed by.
+        self.sightx_camera_name = sightx_camera
         #: The camera that watches the fluorescent screen, used for **all** of
         #: the nanobeam alignment -- the probe in ALIGN and the disc in MAG
         #: (operator, 2026-11-11). The bottom camera (``ed_camera``, TVCAM_B)
@@ -407,6 +413,7 @@ class JEOLControl:
             # constant in the client would be right on one microscope and
             # quietly wrong on the next.
             "ed_camera_name": self.ed_camera_name,
+            "sightx_camera_name": getattr(self, "sightx_camera_name", None),
             "beam_camera_name": getattr(self, "beam_camera_name", None),
             "beam_camera_package": getattr(self, "beam_camera_package", None),
             # Which build this is, and what it can do, so a current client can
@@ -2101,6 +2108,48 @@ class JEOLControl:
         )
         return ext.Detector(first), first
 
+    @staticmethod
+    def _import_sightx():
+        from PyJEM import sightx
+
+        return sightx
+
+    def _sightx_for_cache(self):
+        """``(module, camera name)`` for the live image cache, or raise with why not."""
+        if getattr(self, "offline", False):
+            raise RuntimeError("the server runs --offline, which has no SightX")
+        name = getattr(self, "sightx_camera_name", None)
+        if not name:
+            raise RuntimeError(
+                "no SightX camera is declared. Start the server with --sightx-camera "
+                "<name> (bottomCCD on the F200)")
+        try:
+            module = self._import_sightx()
+        except ImportError as exc:
+            raise RuntimeError("PyJEM.sightx is not importable: %s" % (exc,)) from exc
+        missing = [f for f in ("start_accumulate_image_cache", "stop_accumulate_image_cache")
+                   if not hasattr(module, f)]
+        if missing:
+            raise RuntimeError("this PyJEM's sightx has no live image cache (%s)"
+                               % ", ".join(missing))
+        if not module.check_connection():
+            raise RuntimeError("SightX does not answer. Open SightX on the microscope PC "
+                               "and leave it open during the scan")
+        return module, name
+
+    def check_camera_cache(self):
+        """Whether ``camera_cache`` can be used now. Starts and changes nothing.
+
+        Asked before a scan moves anything, because SightX is a program
+        somebody opens and closes: an answer from connect time would be stale.
+        """
+        try:
+            _, name = self._sightx_for_cache()
+        except Exception as exc:
+            return {"available": False, "reason": str(exc),
+                    "camera_name": getattr(self, "sightx_camera_name", None)}
+        return {"available": True, "reason": None, "camera_name": name}
+
     def _beam_camera(self):
         """The screen camera's handle, from the package it was declared in."""
         if not getattr(self, "beam_camera_name", None):
@@ -3771,8 +3820,13 @@ class JEOLControl:
             "camera_live": bool(hold is not None and hold.get("camera_live")),
             "frames_discarded": int(hold.get("discard_frames", 0))
             if hold is not None and hold.get("camera_live") else 0,
+            # Which call the frame came from (2026-12-16).
+            "camera_route": "sightx_cache" if hold is not None and hold.get("camera_cache")
+            else "snapshot",
             "handler_s": float(_time.perf_counter() - t_handler),
         }
+        if hold is not None and hold.get("camera_cache"):
+            reply["beam"]["sightx_camera_name"] = hold["cache_camera"]["name"]
         if hold is not None:
             # What this point did, so a run's archive can say which way it ran.
             reply["beam"]["point_setup"] = hold.get("last_setup")
@@ -3870,7 +3924,10 @@ class JEOLControl:
             if offset is not None:
                 self._check_lut_offset(offset, offset_before)
             t = _time.perf_counter()
-            if hold is not None and hold.get("camera_live"):
+            if hold is not None and hold.get("camera_cache"):
+                image, settings, actual_us, output = self._read_cached_camera_frame(
+                    hold, exposure_s, image_size=image_size, binning=binning, calls=calls)
+            elif hold is not None and hold.get("camera_live"):
                 image, settings, actual_us, output = self._read_live_camera_frame(
                     hold, cam, cam_name, exposure_s, image_size=image_size,
                     binning=binning, calls=calls)
@@ -3991,6 +4048,120 @@ class JEOLControl:
             image = self._decode_camera_frame(raw, width, height)
         return image, settings, live["actual_us"], {**output, "frame_geometry_source": source}
 
+    #: How long a frame may fail to appear in SightX's cache before the scan is
+    #: ended, on top of ten exposures. The longest wait in 6003 frames was 0.15 s
+    #: (F200, 2026-12-16); the snapshot route's stall, which this must not
+    #: imitate, is 30 s.
+    CAMERA_CACHE_WAIT_S = 3.0
+
+    #: Pause between two looks at the cache. One look transfers the whole frame
+    #: (~30 ms at 1024x1024), so this only keeps the loop from spinning.
+    CAMERA_CACHE_POLL_S = 0.005
+
+    def _read_cached_camera_frame(self, hold, exposure_s, image_size=None, binning=None,
+                                  calls=None):
+        """A frame from SightX's raw live image cache (2026-12-16, opt-in).
+
+        **Why:** ``snapshot_rawdata()`` takes four exposures and stalls for 30 s
+        about once in 200 calls; the cache gives every frame the camera takes
+        and did not stall in 6003 (F200, standalone test, no MDP held).
+        **Not yet run with the MDP held.**
+
+        The cache holds the *latest* frame, with no number or timestamp, so a
+        frame is new when its bytes differ from the one before. At each point
+        the frame cached on arrival is only a reference; ``discard_frames`` new
+        ones are then thrown away and the next is kept. The first new frame
+        may have begun before the request, the second cannot have, which is
+        why ``mdp_hold_begin`` refuses 0.
+
+        Camera started and cache switched on at the hold's first point; both
+        undone when the hold is released, on every path.
+        """
+        state = hold["cache_camera"]
+        module, name = state["module"], state["name"]
+        if state["det"] is None:
+            with _timed(calls, "camera.open_handle"):
+                det = module.Detector(name)
+
+            # Registered before each call, not after: one that started the
+            # camera and then raised must be undone too.
+            def stop(det=det):
+                try:
+                    det.livestop()
+                except Exception as exc:
+                    print("[ERROR] livestop() failed for SightX %r: %s: %s -- the camera "
+                          "may still be running" % (name, type(exc).__name__, exc))
+
+            def cache_off(module=module):
+                try:
+                    module.stop_accumulate_image_cache()
+                except Exception as exc:
+                    print("[ERROR] switching SightX's image cache off failed: %s: %s"
+                          % (type(exc).__name__, exc))
+
+            hold["stack"].callback(stop)
+            with _timed(calls, "camera.livestart"):
+                self._require_ok(det.livestart(), "SightX livestart() for %r" % (name,))
+            hold["stack"].callback(cache_off)
+            with _timed(calls, "camera.cache_on"):
+                self._require_ok(module.start_accumulate_image_cache(),
+                                 "start_accumulate_image_cache()")
+            state["det"] = det
+        det = state["det"]
+        skip = int(hold["discard_frames"])
+        key = (float(exposure_s), image_size, binning)
+        if state["key"] != key:
+            if binning is not None:
+                with _timed(calls, "camera.binning"):
+                    self._set_binning_or_refuse(det, name, int(binning))
+            if image_size is not None:
+                with _timed(calls, "camera.set_imaging_area"):
+                    self._require_ok(
+                        det.set_imaging_area(Width=int(image_size), Height=int(image_size)),
+                        "set_imaging_area(%d) for %r" % (int(image_size), name))
+            with _timed(calls, "camera.set_exposure"):
+                det.set_exposuretime_value(float(exposure_s) * 1e6)
+            with _timed(calls, "camera.get_settings"):
+                settings = det.get_detectorsetting() or {}
+            state.update(key=key, settings=settings,
+                         actual_us=self._exposure_readback_us(settings, name),
+                         output=settings.get("OutputImageInformation") or {})
+            # Frames taken with the old settings may still be on their way.
+            skip += 2
+        limit = self.CAMERA_CACHE_WAIT_S + 10.0 * float(state["actual_us"]) / 1e6
+        with _timed(calls, "camera.cache_wait"):
+            last = self._cached_bytes(det, name, limit)
+            for _ in range(skip + 1):
+                last = self._next_cached_frame(det, name, last, limit)
+        settings = state["settings"]
+        width, height, source = self._camera_frame_geometry(last, settings)
+        with _timed(calls, "camera.decode"):
+            image = self._decode_camera_frame(last, width, height)
+        return image, settings, state["actual_us"], {
+            **state["output"], "frame_geometry_source": source}
+
+    def _cached_bytes(self, det, name, limit_s):
+        """The frame in the cache now; waits for a first one, up to ``limit_s``."""
+        return self._next_cached_frame(det, name, None, limit_s)
+
+    def _next_cached_frame(self, det, name, last, limit_s):
+        """The first cached frame whose bytes are not ``last``'s, or raise."""
+        import time as _time
+
+        deadline = _time.monotonic() + limit_s
+        while True:
+            raw = det.get_image_cache()
+            good = isinstance(raw, (bytes, bytearray, memoryview)) and len(raw) > 0
+            if good and (last is None or raw != last):
+                return raw
+            if _time.monotonic() > deadline:
+                raise RuntimeError(
+                    "no new frame from SightX's live image of %r in %.1f s%s. Is SightX "
+                    "still open, with its live image running? The scan stops here; the "
+                    "patterns already taken are kept."
+                    % (name, limit_s, "" if good else " (it answered %r)" % (raw,)))
+            _time.sleep(self.CAMERA_CACHE_POLL_S)
+
     def _check_held_dwell(self, hold, settings, dwell_us):
         """With ``setup_once``: is the MDP dwell still the one set at the start?
 
@@ -4025,7 +4196,7 @@ class JEOLControl:
 
     def mdp_hold_begin(self, lease_s=None, point_settle_s=None, setup_once=False,
                        cache_reads=False, camera_live=False, discard_frames=1,
-                       lut_offset_stepping=False):
+                       lut_offset_stepping=False, camera_cache=False):
         """Open ONE MDP session for the points that follow, with a lease.
 
         ``point_settle_s`` and ``setup_once`` speed up each held point (see
@@ -4043,6 +4214,11 @@ class JEOLControl:
 
         ``lut_offset_stepping`` (2026-12-14, opt-in, run on the F200 2026-12-15):
         see ``_begin_lut_offset_stepping``.
+
+        ``camera_cache`` (2026-12-16, opt-in, not yet run with the MDP held):
+        with ``camera_live``, frames come from SightX's live image cache, see
+        ``_read_cached_camera_frame``. Refused before the session opens when
+        SightX cannot provide it; never swapped for the snapshot route here.
         """
         import contextlib as _contextlib
         import time as _time
@@ -4059,6 +4235,15 @@ class JEOLControl:
         if camera_live and not (0 <= discard <= self.MDP_DISCARD_FRAMES_MAX):
             raise ValueError("discard_frames must be between 0 and %d, got %r"
                              % (self.MDP_DISCARD_FRAMES_MAX, discard_frames))
+        cache_camera = None
+        if camera_cache:
+            if not camera_live:
+                raise ValueError("camera_cache needs camera_live: the cache is of the live image")
+            if discard < 1:
+                raise ValueError("camera_cache needs discard_frames of at least 1: the first new "
+                                 "frame may have begun before the beam was in place")
+            module, sightx_name = self._sightx_for_cache()
+            cache_camera = {"module": module, "name": sightx_name, "det": None, "key": None}
         stack = _contextlib.ExitStack()
         t = _time.perf_counter()
         try:
@@ -4074,6 +4259,7 @@ class JEOLControl:
                           "setup_once": bool(setup_once), "setup_dwell_us": None,
                           "last_setup": None, "cache_reads": bool(cache_reads),
                           "camera_live": bool(camera_live),
+                          "camera_cache": bool(camera_cache), "cache_camera": cache_camera,
                           "discard_frames": discard if camera_live else 0,
                           "lut_offset": None}
         offset_reply = (self._begin_lut_offset_stepping(self._mdp_hold, stack)
@@ -4088,7 +4274,8 @@ class JEOLControl:
             print("[INFO]   reads %s; camera %s" % (
                 "cached (refreshed every %d points)" % self.MDP_CACHE_REFRESH_POINTS
                 if cache_reads else "every point",
-                "live across the hold, %d frame(s) discarded per point" % discard
+                "%s across the hold, %d frame(s) discarded per point"
+                % ("SightX live cache" if camera_cache else "live", discard)
                 if camera_live else "started per point"))
         return {"held": True, "lease_s": lease, "session_open_s": opened_s,
                 "point_settle_s": applied_settle, "setup_once": bool(setup_once),
@@ -4096,6 +4283,8 @@ class JEOLControl:
                 "cache_refresh_points": self.MDP_CACHE_REFRESH_POINTS,
                 "camera_live": bool(camera_live),
                 "discard_frames": discard if camera_live else 0,
+                "camera_cache": bool(camera_cache),
+                "sightx_camera_name": cache_camera["name"] if cache_camera else None,
                 **offset_reply}
 
     #: How far the LUT offset read back may sit from the one set, in the
@@ -5751,6 +5940,7 @@ _READ_ONLY = frozenset(
         "get_optics_state",
         "get_beam_camera_settings",
         "get_aperture",
+        "check_camera_cache",
         "discover_currents",
         "discover_vacuum",
         "lock_status",
@@ -5841,7 +6031,10 @@ def _dispatch(microscope, msg, lock=None):
                     cache_reads=bool(msg.get("cache_reads", False)),
                     camera_live=bool(msg.get("camera_live", False)),
                     discard_frames=int(msg.get("discard_frames", 1)),
-                    lut_offset_stepping=bool(msg.get("lut_offset_stepping", False)))}
+                    lut_offset_stepping=bool(msg.get("lut_offset_stepping", False)),
+                    camera_cache=bool(msg.get("camera_cache", False)))}
+    elif instruction == "check_camera_cache":
+        return {"reply_message": "ok", "reply_data": microscope.check_camera_cache()}
     elif instruction == "mdp_hold_end":
         return {"reply_message": "ok", "reply_data": microscope.mdp_hold_end()}
     elif instruction == "release_mdp":
@@ -6077,7 +6270,7 @@ def idle_tick(microscope, watch, last_sample):
 
 def main(model, port=7002, offline=False, bind="*", ed_camera=None,
          beam_camera=None, beam_camera_package="detector", watch_port=None,
-         watch_reads=()):
+         watch_reads=(), sightx_camera=None):
     """Serve one instrument.
 
     ``bind`` is the interface to listen on. It defaults to ``*`` (every
@@ -6096,6 +6289,7 @@ def main(model, port=7002, offline=False, bind="*", ed_camera=None,
     microscope = JEOLControl(
         model, offline=offline, ed_camera=ed_camera,
         beam_camera=beam_camera, beam_camera_package=beam_camera_package,
+        sightx_camera=sightx_camera,
     )
 
     # Clear a stranded MDP before serving anything. If a previous run exited
@@ -6228,6 +6422,15 @@ if __name__ == "__main__":
         ),
     )
     parser.add_argument(
+        "--sightx-camera",
+        default=None,
+        help=(
+            "the same diffraction camera's name in SightX (bottomCCD on the F200, "
+            "where --ed-camera is TVCAM_B). Only needed for lut-4dstem "
+            "--camera-cache, which also needs SightX open."
+        ),
+    )
+    parser.add_argument(
         "--beam-camera",
         default=None,
         help=(
@@ -6259,4 +6462,5 @@ if __name__ == "__main__":
         beam_camera_package=args.beam_camera_package,
         watch_port=args.watch_port,
         watch_reads=args.watch_read,
+        sightx_camera=args.sightx_camera,
     )

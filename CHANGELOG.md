@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+**The JEOL server changed: re-stage it** (wire schema 1.4) to use the new
+option. Nothing changes without it. The TFS server is unchanged.
+
+### Added
+
+- **SightX's live image cache as a camera route for held 4D-STEM scans
+  (`nimbus lut-4dstem --camera-cache`, `run_lut_4dstem(camera_cache=True)`), off
+  by default. Mock-tested only.** PyJEM's `snapshot_rawdata()` takes four
+  exposures per frame and, on the F200, stalled for 30 s in 8 of 1792 calls
+  (2026-12-16, a standalone script without nimbus or the MDP). SightX's cache
+  delivered 6003 frames without a stall, one per exposure.
+  - SightX must be open and the server started with `--sightx-camera`
+    (`nimbus stage-server --sightx-camera bottomCCD`). Otherwise the scan is
+    refused before anything moves (`CameraCacheUnavailable`).
+  - The cache gives the latest frame, without a number or timestamp. At each
+    point nimbus skips at least one new frame and keeps a later one. The
+    carry-over check chooses 1, 2 or 3, and also compares the counts with a
+    snapshot's. If it fails, the scan uses the per-point snapshot camera.
+  - If no new frame arrives within 3 s plus ten exposures, the scan ends, the
+    patterns taken are kept and the run can be resumed.
+  - Patterns are still filed under the `--ed-camera` name, so diffraction
+    calibrations apply. The archive records the route.
+
 ## 2.3.0 — 2026-12-16
 
 Held 4D-STEM scans on the F200 take 0.71 s per point instead of 1.64 s, with

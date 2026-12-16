@@ -333,7 +333,16 @@ column; not yet run on the microscope.**
   the scan, the original offset is restored on every exit), `cache_reads`, and
   `camera_live` (guarded by the carry-over check, which with
   `discard_frames="auto"` also picks the discard count; the automatic choice is
-  mock-tested only).
+  mock-tested only). A fourth, `camera_cache` (2026-12-16, **mock-tested only**),
+  reads the live camera's frames from SightX's raw image cache
+  (`sightx.get_image_cache`) because `snapshot_rawdata()` takes four exposures
+  and stalls for 30 s about once in 200 calls on the F200 (8 in 1792; cache 0 in
+  6003). The cache returns the latest frame with no number, so a frame is new
+  when its bytes changed, at least one new frame is skipped per point, and the
+  carry-over check also compares its counts with a snapshot's. SightX closed =
+  `CameraCacheUnavailable` before anything moves, never a silent fallback.
+  Patterns stay filed under `--ed-camera`'s name (the calibration key);
+  `--sightx-camera` is the same camera's name in SightX.
   No drift correction *during* a scan: `drift_every` is refused.
   Before it, `reference_survey=` registers the run's own survey to an earlier
   one (the one a region was picked on), shifts the grid by the measured drift
