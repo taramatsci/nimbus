@@ -1232,8 +1232,8 @@ class JEOLMicroscopeBase:
         point before the one kept) are the 2026-11-29 options, off by default
         and checked the same way.
 
-        ``lut_offset_stepping`` (2026-12-14, off by default, unverified on the
-        column): the point table is loaded once at the centre and each point
+        ``lut_offset_stepping`` (2026-12-14, off by default, run on the F200
+        2026-12-15): the point table is loaded once at the centre and each point
         is a ``set_LUT_offset``. The server refuses it, with a reason, when it
         cannot read the offset back; ``lut_offset_stepping`` in the reply is
         what it applied.

@@ -327,7 +327,14 @@ column; not yet run on the microscope.**
   virtual dark field correlated with the survey. Per point it archives the
   timings, camera stalls, byte-identical (stale) frames and peak counts per
   second; `nimbus check-points` judges the stalled points against their
-  neighbours. No drift correction *during* a scan: `drift_every` is refused.
+  neighbours. Three opt-in speed options for the held session, 1.64 → 0.71 s
+  per point on the column (2026-12-15): `lut_offset_stepping` (one centre table,
+  then `set_LUT_offset` per point, read back before every frame; a mismatch ends
+  the scan, the original offset is restored on every exit), `cache_reads`, and
+  `camera_live` (guarded by the carry-over check, which with
+  `discard_frames="auto"` also picks the discard count; the automatic choice is
+  mock-tested only).
+  No drift correction *during* a scan: `drift_every` is refused.
   Before it, `reference_survey=` registers the run's own survey to an earlier
   one (the one a region was picked on), shifts the grid by the measured drift
   and refuses below `drift_min_confidence`; the shift and the reference image

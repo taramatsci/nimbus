@@ -845,7 +845,7 @@ def pixel_size_caveat(source: str, optics_state: dict | None) -> str | None:
     the true scale and the scan rotation. On the F200 at 600k: 0.59 to 1.02
     nm/px and −4.42° per 0x1000 from CM 0 to 0x8000, while the instrument
     reported 0.65 nm/px throughout (2026-12-11). The scan-calibration store
-    that would supply a measured scale is planned for 2.3.0.
+    that would supply a measured scale is planned for 2.4.0.
     """
     if source == "measured":
         return None

@@ -261,6 +261,20 @@ survey (offset- and gain-free), and the scan refuses if the beam does not land
 where the survey says. Ctrl-C stops after the pattern in hand and keeps the
 data.
 
+Three options make each point faster, all off by default. Together they took a
+point from 1.64 s to 0.71 s on the F200 (2026-12-15):
+
+- `--lut-offset` loads the lookup table once and moves the beam with an offset,
+  read back at every point;
+- `--cache-reads` reads the settings that cannot change between points once,
+  and again every 25 points;
+- `--camera-live` keeps the camera running between points. A check before the
+  scan makes sure no frame carries over from the previous point, chooses how
+  many frames to discard, and goes back to the per-point camera if it fails.
+
+To scan a box you draw on a survey image, use the notebook
+[`examples/region_4dstem.ipynb`](examples/region_4dstem.ipynb).
+
 To scan particles found in a survey, one 4D-STEM run per particle, use the
 notebook [`examples/particle_4dstem.ipynb`](examples/particle_4dstem.ipynb).
 The program proposes particles and the operator confirms them. Each run is

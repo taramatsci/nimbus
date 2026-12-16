@@ -3945,7 +3945,7 @@ class JEOLControl:
         point then throws away ``discard_frames`` snapshots before keeping one:
         a live camera may hand back a frame exposed before the beam moved, and
         whether one discard is enough is what the carry-over check measures.
-        Unverified on the column; the per-point start/stop stays the default.
+        Run on the F200 since 2026-12-10; the per-point start/stop stays the default.
         """
         key = (name, float(exposure_s), image_size, binning)
         live = hold.get("live_camera")
@@ -4041,7 +4041,7 @@ class JEOLControl:
         arriving (``_dispatch`` ends the hold first, so a TEM-side
         acquisition never meets an enabled MDP); lock release; shutdown.
 
-        ``lut_offset_stepping`` (2026-12-14, opt-in, unverified on the column):
+        ``lut_offset_stepping`` (2026-12-14, opt-in, run on the F200 2026-12-15):
         see ``_begin_lut_offset_stepping``.
         """
         import contextlib as _contextlib
@@ -4132,8 +4132,8 @@ class JEOLControl:
         ~300 ms of a ~0.8 s point. PyJEM documents ``set_LUT_offset(x, y)``,
         "an offset to LUTScan image positions (e.g. for drift correction)":
         with it, the one-point table is loaded at the centre once and each
-        point is an offset. Whether that is faster, and whether the offset is
-        in the table's normalised units, is what the first column run answers.
+        point is an offset. On the F200 (2026-12-15) the offset is in the
+        table's normalised units and sign, and setting it takes ~23 ms.
 
         **Refused, not guessed:** without an ``LUTOffset`` in the controller's
         read-back a point could not be checked, so the hold keeps loading a

@@ -974,10 +974,11 @@ def run_lut_4dstem(
     attempt's scores and residual ratios are archived in
     ``carry_over_check``, and the choice is in the run's notes.
 
-    ``lut_offset_stepping`` (2026-12-14, off by default, unverified on the
-    column): inside the hold the point table is loaded once at the centre and
-    each point moves it with ``set_LUT_offset``, instead of loading a table
-    per point (~300 ms on the F200, 2026-11-30). The server reads the offset
+    ``lut_offset_stepping`` (2026-12-14, off by default; run on the F200
+    2026-12-15, where it placed the beam as a table per point does): inside
+    the hold the point table is loaded once at the centre and each point moves
+    it with ``set_LUT_offset`` (~23 ms), instead of loading a table per point
+    (~300 ms). The server reads the offset
     back at every point and ends the scan on a mismatch; the hold correlation
     is the check that the beam really moved. What the server applied is
     archived.

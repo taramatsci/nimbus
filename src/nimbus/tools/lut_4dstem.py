@@ -119,7 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "--discard-frames per point, instead of starting and stopping "
                              "it per point. A carry-over check runs first and the scan "
                              "falls back to the per-point camera unless it passes. Off by "
-                             "default; unverified on the column")
+                             "default")
     parser.add_argument("--discard-frames", type=_discard, default="auto", metavar="N|auto",
                         help="with --camera-live: frames thrown away at each point before "
                              "the one kept, 0 to 5, or 'auto' (default): the carry-over "
@@ -128,8 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="load the point table once at the centre and move the beam "
                              "with set_LUT_offset at each point, instead of loading a table "
                              "per point (~0.3 s). The offset is read back at every point and "
-                             "a mismatch stops the scan. Held session only; off by default; "
-                             "unverified on the column")
+                             "a mismatch stops the scan. Held session only; off by default")
     parser.add_argument("--note", default=None)
     return parser
 
