@@ -64,13 +64,27 @@ class TFSMicroscopeBase:
         message = str(reply.get("reply_message") or "")
         info = reply.get("reply_data") if message == "ok" else None
         self.server_build = read_server_build(info)
-        return warn_if_stale(self.server_build)
+        stale = warn_if_stale(self.server_build)
+        # The message shapes (H-4, wire 1.2): checked from here on when the
+        # server declares a compatible wire version; a major mismatch refuses,
+        # a server without the schema is warned about once and not checked.
+        from ...wire import WireContract
+
+        self.wire = WireContract((info or {}).get("wire") if isinstance(info, dict) else None,
+                                 vendor="tfs")
+        self.wire.check_connect()
+        if info is not None:
+            self.wire.check_reply("identify", info)
+        return stale
 
     def _call(self, msg_type: str, **kwargs: Any) -> Any:
         # Refused before sending when the server does not handle it.
         build = getattr(self, "server_build", None)
         if build is not None:
             build.require(msg_type)
+        wire = getattr(self, "wire", None)
+        if wire is not None:
+            wire.check_request(msg_type, kwargs)
         reply = self._transport.send({"type": msg_type, **kwargs})
         message = reply.get("reply_message", "")
         # The server wraps any handler exception as {"reply_message": "error: ...",
@@ -81,7 +95,10 @@ class TFSMicroscopeBase:
             message.startswith("error:") or message.startswith("Unknown instruction")
         ):
             raise RuntimeError(f"instrument server rejected {msg_type!r}: {message}")
-        return reply.get("reply_data")
+        data = reply.get("reply_data")
+        if wire is not None:
+            wire.check_reply(msg_type, data)
+        return data
 
     def get_stage_position(self) -> StagePosition:
         data = self._call("get_stage_pos")

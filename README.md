@@ -125,8 +125,8 @@ reported with both revisions; the client also refuses, before sending, any
 instruction the server does not handle. Re-stage with `nimbus stage-server`.
 
 Both halves also share a versioned **wire schema** (`servers/wire_schema.json`):
-the JEOL client checks every request it sends and every reply it gets against
-it, and names the field when they disagree. Run the first session after a
+the JEOL and Thermo Fisher clients check every request they send and every
+reply they get against it, and name the field when they disagree. Run the first session after a
 re-stage with `NIMBUS_WIRE_CHECK=warn`, which reports a mismatch instead of
 stopping on it.
 

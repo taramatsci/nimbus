@@ -81,10 +81,12 @@ statically that every instruction each client sends is handled by its server.
 **The message shapes are a versioned contract (H-4, 2026-12-01).**
 `servers/wire_schema.json` describes, per route, the request parameters and
 the reply's shape; the server reports its version and hash in `identify`, and
-the JEOL client (`wire/`, `WireContract`) checks every request before sending
-and every reply, naming the field on a mismatch (`acquire_ed_at
-reply.beam.calls_s[1][1]: expected number`). A server a major version apart is
-refused at connect; one that predates the schema is warned about once and not
+both clients (`wire/`, `WireContract`) check every request before sending and
+every reply, naming the field on a mismatch (`acquire_ed_at
+reply.beam.calls_s[1][1]: expected number`). A route both servers handle has
+one entry; where their shapes differ (`identify`, `get_screen_position`,
+`get_instrument_state`), `by_vendor` overrides it for one vendor. A server a
+major version apart is refused at connect; one that predates the schema is warned about once and not
 checked. `NIMBUS_WIRE_CHECK=refuse|warn|off`; use `warn` for a first session
 against real replies. Editing the schema means bumping its version: the hash
 per version is pinned in `tests/wire_schema.sha256`. This exists because of the

@@ -1,10 +1,10 @@
 {
-  "wire_version": "1.4",
-  "about": "H-4: the client-server message shapes, staged with the server bundle. The client checks requests and replies against it; the server only reports its version and hash. Types: number, integer, string, boolean, null, any, ndarray, array (items, length), object (properties, required; extra fields allowed unless closed). A list of types means any of them. Edit -> bump wire_version (minor: additive; major: incompatible) and update tests/wire_schema.sha256.",
+  "wire_version": "1.5",
+  "about": "H-4: the client-server message shapes, staged with the server bundle. The client checks requests and replies against it; the server only reports its version and hash. Types: number, integer, string, boolean, null, any, ndarray, array (items, length), object (properties, required; extra fields allowed unless closed). A list of types means any of them. A route both servers handle has one entry; where the shapes differ, by_vendor: {vendor: {request?, reply?}} overrides for that vendor. Edit -> bump wire_version (minor: additive; major: incompatible) and update tests/wire_schema.sha256.",
   "routes": {
     "ping": {"vendors": ["jeol", "tfs"], "request": {}, "reply": {"type": "null"}},
     "identify": {
-      "vendors": ["jeol"],
+      "vendors": ["jeol", "tfs"],
       "request": {},
       "reply": {
         "type": "object",
@@ -25,6 +25,27 @@
             "type": "object",
             "required": ["version", "hash"],
             "properties": {"version": {"type": "string"}, "hash": {"type": ["string", "null"]}}
+          }
+        }
+      },
+      "by_vendor": {
+        "tfs": {
+          "reply": {
+            "type": "object",
+            "required": ["vendor", "server_build", "routes"],
+            "properties": {
+              "vendor": {"type": "string", "enum": ["tfs"]},
+              "server_build": {"type": "object"},
+              "routes": {"type": ["array", "null"], "items": {"type": "string"}},
+              "wire": {
+                "type": "object",
+                "required": ["version", "hash"],
+                "properties": {
+                  "version": {"type": "string"},
+                  "hash": {"type": ["string", "null"]}
+                }
+              }
+            }
           }
         }
       }
@@ -206,9 +227,12 @@
       "reply": {"type": "boolean"}
     },
     "get_screen_position": {
-      "vendors": ["jeol"],
+      "vendors": ["jeol", "tfs"],
       "request": {},
-      "reply": {"type": ["integer", "null"]}
+      "reply": {"type": ["integer", "null"]},
+      "by_vendor": {
+        "tfs": {"reply": {"type": "string", "enum": ["up", "down", "moving", "unknown"]}}
+      }
     },
     "get_function_mode": {
       "vendors": ["jeol"],
@@ -348,7 +372,7 @@
       }
     },
     "acquire_lock": {
-      "vendors": ["jeol"],
+      "vendors": ["jeol", "tfs"],
       "request": {"client_id": {"type": "string"}, "info": {"type": ["object", "null"]}},
       "reply": {
         "type": "object",
@@ -443,7 +467,7 @@
       }
     },
     "get_instrument_state": {
-      "vendors": ["jeol"],
+      "vendors": ["jeol", "tfs"],
       "request": {},
       "reply": {
         "type": "object",
@@ -460,6 +484,27 @@
           "condenser_flc_raw": {"type": ["object", "null"]},
           "probe_mode_raw": {"type": "any"},
           "unavailable": {"type": "object"}
+        }
+      },
+      "by_vendor": {
+        "tfs": {
+          "reply": {
+            "type": "object",
+            "properties": {
+              "defocus": {"type": ["number", "null"], "unit": "m"},
+              "magnification": {"type": ["number", "null"]},
+              "camera_length": {"type": ["number", "null"], "unit": "m"},
+              "semi_convergence_angle": {"type": ["number", "null"]},
+              "field_of_view": {"type": ["number", "null"], "unit": "m"},
+              "probe": {"type": ["integer", "null"]},
+              "probe_current": {"type": ["number", "null"], "unit": "A"},
+              "high_tension": {"type": ["number", "null"], "unit": "V"},
+              "screen_current": {"type": ["number", "null"], "unit": "A"},
+              "rotation": {"type": ["number", "null"]},
+              "function_mode": {"type": ["string", "null"]},
+              "_unavailable": {"type": "object"}
+            }
+          }
         }
       }
     },
@@ -480,12 +525,12 @@
       }
     },
     "get_stage_pos": {
-      "vendors": ["jeol"],
+      "vendors": ["jeol", "tfs"],
       "request": {},
       "reply": {"type": "array", "length": 5, "items": {"type": ["number", "null"]}}
     },
     "lock_status": {
-      "vendors": ["jeol"],
+      "vendors": ["jeol", "tfs"],
       "request": {},
       "reply": {
         "type": "object",
@@ -500,7 +545,7 @@
       }
     },
     "move_stage_delta": {
-      "vendors": ["jeol"],
+      "vendors": ["jeol", "tfs"],
       "request": {
         "dX": {"type": "number", "unit": "nm"},
         "dY": {"type": "number", "unit": "nm"},
@@ -509,7 +554,19 @@
         "dB": {"type": "number", "unit": "deg"},
         "speed": {"type": ["number", "null"]}
       },
-      "reply": {"type": "array", "length": 5, "items": {"type": ["number", "null"]}}
+      "reply": {"type": "array", "length": 5, "items": {"type": ["number", "null"]}},
+      "by_vendor": {
+        "tfs": {
+          "request": {
+            "dX": {"type": "number", "unit": "m"},
+            "dY": {"type": "number", "unit": "m"},
+            "dZ": {"type": "number", "unit": "m"},
+            "dA": {"type": "number", "unit": "rad"},
+            "dB": {"type": "number", "unit": "rad"},
+            "speed": {"type": ["number", "null"]}
+          }
+        }
+      }
     },
     "park_beam": {
       "vendors": ["jeol"],
@@ -548,7 +605,7 @@
       }
     },
     "release_lock": {
-      "vendors": ["jeol"],
+      "vendors": ["jeol", "tfs"],
       "request": {"client_id": {"type": "string"}},
       "reply": {
         "type": "object",
@@ -644,6 +701,185 @@
       },
       "reply": {"type": "null"}
     },
-    "stop_live_scan": {"vendors": ["jeol"], "request": {}, "reply": {"type": "null"}}
+    "stop_live_scan": {"vendors": ["jeol"], "request": {}, "reply": {"type": "null"}},
+    "HAADF": {
+      "vendors": ["tfs"],
+      "request": {
+        "dwell": {"type": "number", "unit": "s", "required": true},
+        "shape": {"type": "array", "items": {"type": "integer"}, "length": 2, "required": true},
+        "offset": {"type": "array", "items": {"type": "number"}, "length": 2, "required": true}
+      },
+      "reply": {
+        "type": "array",
+        "length": 4,
+        "items": [
+          {"type": "ndarray", "ndim": 2},
+          {"type": "number"},
+          {"type": "number"},
+          {"type": "string"}
+        ]
+      }
+    },
+    "HAADF_beampos": {
+      "vendors": ["tfs"],
+      "request": {
+        "dwell": {"type": "number", "unit": "s", "required": true},
+        "shape": {"type": "array", "items": {"type": "integer"}, "length": 2, "required": true},
+        "offset": {"type": "array", "items": {"type": "number"}, "length": 2, "required": true},
+        "x": {"type": "number", "required": true},
+        "y": {"type": "number", "required": true}
+      },
+      "reply": {
+        "type": "array",
+        "length": 4,
+        "items": [
+          {"type": "ndarray", "ndim": 2},
+          {"type": "number"},
+          {"type": "number"},
+          {"type": "string"}
+        ]
+      }
+    },
+    "acquire_haadf_live_scan": {
+      "vendors": ["tfs"],
+      "request": {
+        "dwell": {"type": "number", "unit": "s", "required": true},
+        "shape": {"type": "array", "items": {"type": "integer"}, "length": 2, "required": true},
+        "offset": {"type": "array", "items": {"type": "number"}, "length": 2, "required": true}
+      },
+      "reply": {"type": "null"}
+    },
+    "stop_haadf_live_scan": {"vendors": ["tfs"], "request": {}, "reply": {"type": "null"}},
+    "point_edx": {
+      "vendors": ["tfs"],
+      "request": {
+        "beamposition": {
+          "type": "array",
+          "items": {"type": "number"},
+          "length": 2,
+          "required": true
+        },
+        "eds_dwell": {"type": "number", "unit": "s", "required": true},
+        "dispersion_number": {"type": ["integer", "null"], "required": true},
+        "spotnumber": {"type": ["integer", "null"], "required": true}
+      },
+      "reply": {
+        "type": "array",
+        "length": 2,
+        "items": [{"type": "ndarray", "ndim": 1}, {"type": "number", "unit": "eV"}]
+      }
+    },
+    "eds_map": {
+      "vendors": ["tfs"],
+      "request": {
+        "scan_shape": {
+          "type": "array",
+          "items": {"type": "integer"},
+          "length": 2,
+          "required": true
+        },
+        "eds_dwell": {"type": "number", "unit": "s", "required": true},
+        "haadf_dwell": {"type": "number", "unit": "s", "required": true},
+        "haadf_shape": {
+          "type": "array",
+          "items": {"type": "integer"},
+          "length": 2,
+          "required": true
+        },
+        "offset": {"type": "array", "items": {"type": "number"}, "length": 2, "required": true},
+        "dispersion_number": {"type": ["integer", "null"], "required": true},
+        "spotnumber": {"type": ["integer", "null"], "required": true}
+      },
+      "reply": {
+        "type": "array",
+        "length": 6,
+        "items": [
+          {"type": "ndarray", "ndim": 3},
+          {"type": "number", "unit": "eV"},
+          {"type": "ndarray", "ndim": 2},
+          {"type": "number"},
+          {"type": "string"},
+          {"type": "ndarray", "ndim": 3}
+        ]
+      }
+    },
+    "point_ed_without_window": {
+      "vendors": ["tfs"],
+      "request": {
+        "ExposureTime": {"type": "number", "unit": "s", "required": true},
+        "ImageSize": {"type": ["integer", "string", "null"], "required": true},
+        "binning": {"type": ["integer", "null"], "required": true},
+        "spotnumber": {"type": ["integer", "null"], "required": true},
+        "camera_name": {"type": "string"}
+      },
+      "reply": {
+        "type": "array",
+        "length": 3,
+        "items": [{"type": "ndarray", "ndim": 2}, {"type": "number"}, {"type": "string"}]
+      }
+    },
+    "change_defocus": {
+      "vendors": ["tfs"],
+      "request": {"df": {"type": "number", "unit": "m", "required": true}},
+      "reply": {"type": "number", "unit": "m"}
+    },
+    "set_defocus": {
+      "vendors": ["tfs"],
+      "request": {"df": {"type": "number", "unit": "m", "required": true}},
+      "reply": {"type": "number", "unit": "m"}
+    },
+    "get_defocus": {"vendors": ["tfs"], "request": {}, "reply": {"type": "number", "unit": "m"}},
+    "set_stem_magnification": {
+      "vendors": ["tfs"],
+      "request": {"magIndex": {"type": "number", "required": true}},
+      "reply": {"type": "number"}
+    },
+    "get_stem_magnification": {"vendors": ["tfs"], "request": {}, "reply": {"type": "number"}},
+    "blank_beam": {
+      "vendors": ["tfs"],
+      "request": {"on": {"type": "boolean", "required": true}},
+      "reply": {"type": "boolean"}
+    },
+    "get_beam_blank": {"vendors": ["tfs"], "request": {}, "reply": {"type": "boolean"}},
+    "RotationCenter": {
+      "vendors": ["tfs"],
+      "request": {
+        "new_center": {"type": ["array", "null"], "items": {"type": "number"}, "length": 2}
+      },
+      "reply": {
+        "type": "object",
+        "required": ["X", "Y"],
+        "properties": {"X": {"type": "number"}, "Y": {"type": "number"}}
+      }
+    },
+    "BeamShift": {
+      "vendors": ["tfs"],
+      "request": {
+        "new_shift": {"type": ["array", "null"], "items": {"type": "number"}, "length": 2}
+      },
+      "reply": {
+        "type": "object",
+        "required": ["X", "Y"],
+        "properties": {"X": {"type": "number"}, "Y": {"type": "number"}}
+      }
+    },
+    "screen_up": {"vendors": ["tfs"], "request": {}, "reply": {"type": "null"}},
+    "screen_down": {"vendors": ["tfs"], "request": {}, "reply": {"type": "null"}},
+    "probe_spec": {
+      "vendors": ["tfs"],
+      "request": {},
+      "reply": {
+        "type": "object",
+        "required": ["detector_names", "camera_names"],
+        "properties": {
+          "product_family": {"type": "integer"},
+          "condenser_lens_system": {"type": "integer"},
+          "stage_holder": {"type": "integer"},
+          "detector_names": {"type": "array", "items": {"type": "string"}},
+          "camera_names": {"type": "array", "items": {"type": "string"}},
+          "eds_dispersions": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
   }
 }

@@ -108,6 +108,12 @@ def _short(value: Any) -> str:
     return text if len(text) <= 60 else text[:57] + "..."
 
 
+def resolve_route(route: dict[str, Any], vendor: str) -> dict[str, Any]:
+    """``route`` as ``vendor`` speaks it: its ``by_vendor`` entry overrides."""
+    override = (route.get("by_vendor") or {}).get(vendor) or {}
+    return {**{k: v for k, v in route.items() if k != "by_vendor"}, **override}
+
+
 # --- the contract with one server ---------------------------------------------------------
 
 
@@ -147,7 +153,14 @@ class WireContract:
                 "checkout (`nimbus stage-server`) or check out the client that matches it.")
 
     def routes(self) -> dict[str, Any]:
-        return {name: route for name, route in self.schema.get("routes", {}).items()
+        """The routes this vendor speaks, each with its ``by_vendor`` override applied.
+
+        A route both servers handle has one entry; where their shapes differ
+        (``identify``, ``get_screen_position``, ``get_instrument_state``) the
+        entry carries ``by_vendor: {vendor: {request?, reply?}}`` (wire 1.2).
+        """
+        return {name: resolve_route(route, self.vendor)
+                for name, route in self.schema.get("routes", {}).items()
                 if self.vendor in route.get("vendors", ())}
 
     def check_request(self, route: str, params: dict[str, Any]) -> None:

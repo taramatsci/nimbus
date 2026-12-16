@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from nimbus.wire import SCHEMA_PATH, WireContract, WireError, load_schema, schema_hash, validate
-from nimbus.wire.schema import WireWarning
+from nimbus.wire.schema import WireWarning, resolve_route
 
 HASHES = Path(__file__).with_name("wire_schema.sha256")
 
@@ -18,15 +18,8 @@ HASHES = Path(__file__).with_name("wire_schema.sha256")
 UNDESCRIBED = {
     # Every JEOL route described as of wire 1.1 (H-4 phase 2, 2026-12-01).
     "jeol": set(),
-    "tfs": {
-        "BeamShift", "HAADF", "HAADF_beampos", "RotationCenter", "acquire_haadf_live_scan",
-        "acquire_lock", "blank_beam", "change_defocus", "eds_map", "get_beam_blank",
-        "get_defocus", "get_instrument_state", "get_screen_position", "get_stage_pos",
-        "get_stem_magnification", "identify", "lock_status", "move_stage_delta",
-        "point_ed_without_window", "point_edx", "probe_spec", "release_lock",
-        "screen_down", "screen_up", "set_defocus", "set_stem_magnification",
-        "stop_haadf_live_scan",
-    },
+    # Every Themis route described as of wire 1.2 (H-4 phase 2b, 2026-12-01).
+    "tfs": set(),
 }
 
 
@@ -95,9 +88,12 @@ def test_every_type_in_the_schema_is_one_the_validator_knows():
             walk(sub, f"{where}.{name}")
 
     for route, spec in load_schema()["routes"].items():
-        for name, param in spec["request"].items():
-            walk(param, f"{route} request.{name}")
-        walk(spec["reply"], f"{route} reply")
+        for vendor in spec["vendors"]:
+            resolved = resolve_route(spec, vendor)
+            for name, param in resolved["request"].items():
+                walk(param, f"{route} ({vendor}) request.{name}")
+            walk(resolved["reply"], f"{route} ({vendor}) reply")
+        assert set(spec.get("by_vendor", {})) <= set(spec["vendors"]), route
 
 
 def test_the_bundle_carries_the_schema(tmp_path):
@@ -180,11 +176,98 @@ def test_warn_mode_reports_and_carries_on():
 
 
 def test_an_undescribed_route_is_not_checked():
-    WireContract(_current(), vendor="tfs").check_reply("BeamShift", object())
+    WireContract(_current(), vendor="tfs").check_reply("not_a_route", object())
 
 
 def test_a_route_described_for_one_vendor_is_not_checked_for_the_other():
     WireContract(_current(), vendor="tfs").check_reply("get_optics_state", object())
+    WireContract(_current(), vendor="jeol").check_reply("BeamShift", object())
+
+
+# --- one route, two vendors (wire 1.2) ---------------------------------------------------
+
+
+def test_a_shared_route_takes_each_vendors_own_shape():
+    jeol = WireContract(_current(), vendor="jeol", mode="refuse")
+    tfs = WireContract(_current(), vendor="tfs", mode="refuse")
+    jeol.check_reply("get_screen_position", 2)
+    tfs.check_reply("get_screen_position", "up")
+    with pytest.raises(WireError, match="expected integer or null"):
+        jeol.check_reply("get_screen_position", "up")
+    with pytest.raises(WireError, match="not one of"):
+        tfs.check_reply("get_screen_position", "sideways")
+    tfs.check_reply("identify", {"vendor": "tfs", "server_build": {}, "routes": ["ping"],
+                                 "wire": _current()})
+    with pytest.raises(WireError, match="missing required field 'model'"):
+        jeol.check_reply("identify", {"vendor": "tfs", "server_build": {}, "routes": []})
+
+
+def test_a_vendor_override_documents_its_own_units():
+    tfs = resolve_route(load_schema()["routes"]["move_stage_delta"], "tfs")
+    jeol = resolve_route(load_schema()["routes"]["move_stage_delta"], "jeol")
+    assert tfs["request"]["dX"]["unit"] == "m" and jeol["request"]["dX"]["unit"] == "nm"
+    assert "by_vendor" not in tfs
+
+
+@pytest.mark.parametrize("route, reply", [
+    ("HAADF", (np.zeros((4, 4)), 1e-9, 1e-9, "m")),
+    ("point_edx", (np.zeros(2048), 10.0)),
+    ("eds_map", (np.zeros((2, 2, 8)), 10.0, np.zeros((4, 4)), 1e-9, "m", np.zeros((2, 2, 2)))),
+    ("point_ed_without_window", (np.zeros((8, 8)), 0.01, "1/nm")),
+    ("get_stage_pos", (1e-6, 2e-6, 0.0, 0.1, 0.0)),
+    ("BeamShift", {"X": 0.1, "Y": -0.2}),
+    ("blank_beam", True),
+    ("get_instrument_state", {"defocus": -1e-8, "probe": 3, "function_mode": "STEM",
+                              "_unavailable": {"camera_length": "AttributeError"}}),
+    ("probe_spec", {"product_family": 1, "condenser_lens_system": 2, "stage_holder": 0,
+                    "detector_names": ["HAADF"], "camera_names": ["BM-Ceta"],
+                    "eds_dispersions": ["10eV"]}),
+])
+def test_the_themis_reply_shapes_fit(route, reply):
+    """Shapes taken from the Themis server's own return statements (wire 1.2)."""
+    WireContract(_current(), vendor="tfs", mode="refuse").check_reply(route, reply)
+
+
+def test_the_tfs_client_checks_requests_and_replies():
+    from nimbus.microscopes.tfs.themis import ThemisMicroscope
+
+    sent = []
+
+    class Transport:
+        def send(self, message):
+            sent.append(message)
+            if message["type"] == "identify":
+                return {"reply_message": "ok", "reply_data": {
+                    "vendor": "tfs", "server_build": {}, "routes": None, "wire": _current()}}
+            if message["type"] == "get_defocus":
+                return {"reply_message": "ok", "reply_data": "-10 nm"}   # a string: wrong
+            return {"reply_message": "ok", "reply_data": None}
+
+    scope = ThemisMicroscope(Transport())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        scope.check_server_build()
+    assert scope.wire.active
+    with pytest.raises(WireError, match="get_defocus reply: expected number"):
+        scope.get_defocus()
+    with pytest.raises(WireError, match="undeclared parameter"):
+        scope._call("blank_beam", on=True, force=True)
+    assert [m["type"] for m in sent] == ["identify", "get_defocus"]   # refused before sending
+
+
+def test_a_themis_server_without_the_schema_is_warned_once_and_not_checked():
+    from nimbus.microscopes.tfs.themis import ThemisMicroscope
+
+    class Transport:
+        def send(self, message):
+            if message["type"] == "identify":
+                return {"reply_message": "ok", "reply_data": {"vendor": "tfs", "routes": None}}
+            return {"reply_message": "ok", "reply_data": "anything"}
+
+    scope = ThemisMicroscope(Transport())
+    with pytest.warns(WireWarning, match="predates the wire schema"):
+        scope.check_server_build()
+    assert scope._call("get_defocus") == "anything"
 
 
 @pytest.mark.parametrize("route, reply", [
