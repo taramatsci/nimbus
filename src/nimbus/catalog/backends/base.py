@@ -111,6 +111,16 @@ from typing import Protocol, runtime_checkable
 from ..record import CatalogRecord
 
 
+class CatalogOwnershipError(PermissionError):
+    """An upsert reached a record this deposit did not create, and refused it.
+
+    Identifiers are unique across a whole catalog instance, which other
+    instruments and other labs share. get-or-create with an identifier that
+    already belongs to someone else's record would update *their* record. The
+    deposit stops before writing anything instead.
+    """
+
+
 @runtime_checkable
 class CatalogBackend(Protocol):
     """Somewhere records can be written and read back.
@@ -121,7 +131,12 @@ class CatalogBackend(Protocol):
     """
 
     def upsert(self, record: CatalogRecord) -> str:
-        """Create or update, returning the identifier that was written."""
+        """Create or update, returning the identifier that was written.
+
+        A backend that knows who created a record must refuse to update one
+        created by somebody else, with ``CatalogOwnershipError``, before
+        changing anything.
+        """
         ...
 
     def get(self, identifier: str) -> CatalogRecord | None:

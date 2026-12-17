@@ -3,7 +3,7 @@
     export NIMBUS_CATALOG_HOST=https://kadi.example.org
     export NIMBUS_CATALOG_PAT=...
     nimbus check-catalog                  # read-only probes
-    nimbus check-catalog --write          # the four that need a record
+    nimbus check-catalog --write          # the five that need a record
 
 ``KadiCatalog`` is developed against a double that models what ``kadi-apy``
 exposes. A double encodes assumptions, and **green tests against a wrong double
@@ -11,7 +11,7 @@ are worse than no tests** — this package has been bitten by exactly that: two
 components agreeing on a contract nothing enforced, and every archive storing
 no data.
 
-So four things are assumed and cannot be settled without an instance. Each is a
+So five things are assumed and cannot be settled without an instance. Each is a
 place a plausible-looking deposit could be quietly wrong:
 
 1. **Is ``record(identifier=..., create=True)`` get-or-create?** Everything
@@ -26,6 +26,11 @@ place a plausible-looking deposit could be quietly wrong:
    without making anything fail.
 4. **Do nested extras survive the real service?** The conversion round-trips
    locally; whether the service stores and returns it unchanged is separate.
+5. **Does a fetched record say who created it?** ``upsert`` refuses to update a
+   record another account created, comparing ``meta["creator"]["id"]`` with
+   ``pat_user.id``. ``creator`` is a service field kadi-apy does not define. If
+   it is missing, every re-deposit is refused; if it is the wrong user, the
+   check protects nothing.
 
 ``--write`` creates one record with a deliberately obvious identifier and
 leaves it behind, so you can look at it in the web UI. Nothing else is
@@ -102,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.write:
         print(
-            "\nThe four probes that matter need to create a record. Re-run "
+            "\nThe five probes that matter need to create a record. Re-run "
             "with --write when you are ready; it creates one record named "
             f"{PROBE_PREFIX}-<timestamp> and nothing else."
         )
@@ -248,6 +253,33 @@ def main(argv: list[str] | None = None) -> int:
         failures += 1
         _report("4", "do nested extras survive the service?",
                 f"FAILED — {type(exc).__name__}: {exc}")
+
+    # --- 5. does a fetched record say who created it? --------------------
+    question = "does a fetched record name its creator, and is it this token?"
+    try:
+        fetched = manager.record(identifier=identifier, create=False)
+        creator = (getattr(fetched, "meta", None) or {}).get("creator")
+        creator_id = creator.get("id") if isinstance(creator, dict) else None
+        own_id = manager.pat_user.id
+        if creator_id is None:
+            failures += 1
+            _report("5", question, "FAILED — the record has no creator id.")
+            _detail("upsert refuses to update a record whose creator it")
+            _detail("cannot read, so every re-deposit would be refused.")
+            _detail(f"meta keys: {sorted((getattr(fetched, 'meta', None) or {}))}")
+        elif creator_id == own_id:
+            _report("5", question,
+                    f"OK — creator id {creator_id} is the token's user.")
+        else:
+            failures += 1
+            _report("5", question,
+                    f"FAILED — creator id {creator_id}, token user id {own_id}.")
+            _detail("A record this token just created reports a different")
+            _detail("creator. The ownership check would refuse every")
+            _detail("re-deposit. Send this output back.")
+    except Exception as exc:  # noqa: BLE001
+        failures += 1
+        _report("5", question, f"FAILED — {type(exc).__name__}: {exc}")
 
     # --- cleanup ----------------------------------------------------------
     print()

@@ -25,6 +25,8 @@ rather than against its documentation summary:
     Record.upload_file(file_path, file_name=None, file_description=None,
                        force=False)
     Record.meta                     -> property, NO SETTER
+    Record.created                  -> True only on the call that created it
+    KadiManager.pat_user            -> User; ``.id`` from GET /users/me
 
 That last one already caught a real bug: the first version of ``KadiCatalog``
 assigned into ``record.meta``, which mutates a local dict and never reaches the
@@ -35,13 +37,22 @@ reporting a problem.
 functions with no network, so the real ones are used and are removed from the
 invented surface entirely.
 
+**``meta["creator"]`` is a service field, not a kadi-apy one**, so unlike the
+methods above it could not be checked against the installed library. It is
+modelled as ``{"id": ..., "displayname": ...}``, which is what the ownership
+check in ``KadiCatalog`` relies on; probe 5 of ``check-catalog`` settles it.
+
 What this cannot tell us is whether the *service* behaves as the client library
 says. ``tools/check_catalog.py`` answers that on first contact.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
+
+#: User id of the account the double's token belongs to.
+OWN_USER_ID = 1
 
 
 class _FakeResponse:
@@ -58,17 +69,22 @@ class FakeRecord:
     """One record. Mutations land here the way they would land on the service."""
 
     def __init__(self, identifier: str, record_id: int = 0,
-                 manager: "FakeKadiManager | None" = None):
+                 manager: "FakeKadiManager | None" = None,
+                 creator_id: int = OWN_USER_ID,
+                 creator_name: str = "stemf200"):
         self.identifier = identifier
         #: Integer id. ``link_record`` addresses targets by this, not by object.
         self.id = record_id
         self._manager = manager
+        #: As on kadi-apy's Record: True only for the call that created it.
+        self.created = False
         self._meta: dict[str, Any] = {
             "identifier": identifier,
             "title": identifier,
             "type": None,
             "extras": [],
             "tags": [],
+            "creator": {"id": creator_id, "displayname": creator_name},
         }
         self._links: list[dict[str, Any]] = []
         self.uploaded: list[str] = []
@@ -162,6 +178,21 @@ class FakeKadiManager:
     def __init__(self) -> None:
         self.records: dict[str, FakeRecord] = {}
         self._next_id = 1
+        #: The user the token belongs to, as ``KadiManager.pat_user``.
+        self.pat_user = SimpleNamespace(id=OWN_USER_ID)
+
+    def add_foreign(self, identifier: str, creator_id: int = 99,
+                    creator_name: str = "another-lab") -> FakeRecord:
+        """A record that already exists and was created by another account.
+
+        Editable by this token, which is the dangerous case: Kadi would
+        refuse a record the token cannot access before nimbus saw it.
+        """
+        foreign = FakeRecord(identifier, record_id=self._next_id, manager=self,
+                             creator_id=creator_id, creator_name=creator_name)
+        self._next_id += 1
+        self.records[identifier] = foreign
+        return foreign
 
     def by_id(self, record_id: int) -> FakeRecord | None:
         """Resolve an integer id, which is how links address a target."""
@@ -182,11 +213,13 @@ class FakeKadiManager:
         if identifier is None:
             return None
         if identifier in self.records:
-            return self.records[identifier]
+            existing = self.records[identifier]
+            existing.created = False
+            return existing
         if not create:
             return None
-        self.records[identifier] = FakeRecord(
-            identifier, record_id=self._next_id, manager=self
-        )
+        fresh = FakeRecord(identifier, record_id=self._next_id, manager=self)
+        fresh.created = True
         self._next_id += 1
-        return self.records[identifier]
+        self.records[identifier] = fresh
+        return fresh
