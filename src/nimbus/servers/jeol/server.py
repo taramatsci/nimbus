@@ -4065,7 +4065,10 @@ class JEOLControl:
         **Why:** ``snapshot_rawdata()`` takes four exposures and stalls for 30 s
         about once in 200 calls; the cache gives every frame the camera takes
         and did not stall in 6003 (F200, standalone test, no MDP held).
-        **Not yet run with the MDP held.**
+        **Run with the MDP held on 2026-12-17:** at 51.7 ms, 0.45 s/pt and no
+        stall in 64 points. At 17.2 and 103.4 ms the frames had 0.32x and 6.2x
+        a snapshot's counts (cause unknown); the client's counts check refused
+        the cache, as designed.
 
         The cache holds the *latest* frame, with no number or timestamp, so a
         frame is new when its bytes differ from the one before. At each point
@@ -4215,7 +4218,7 @@ class JEOLControl:
         ``lut_offset_stepping`` (2026-12-14, opt-in, run on the F200 2026-12-15):
         see ``_begin_lut_offset_stepping``.
 
-        ``camera_cache`` (2026-12-16, opt-in, not yet run with the MDP held):
+        ``camera_cache`` (2026-12-16, opt-in, run with the MDP held 2026-12-17):
         with ``camera_live``, frames come from SightX's live image cache, see
         ``_read_cached_camera_frame``. Refused before the session opens when
         SightX cannot provide it; never swapped for the snapshot route here.

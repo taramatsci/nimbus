@@ -166,7 +166,7 @@ def plan_text(args: argparse.Namespace) -> str:
                                   if getattr(args, "cache_reads", False) else "every point"),
             "  camera      : " + (f"SIGHTX LIVE CACHE (keep SightX open and untouched), "
                                   f"{_discard_text(args)} skipped per point, if the "
-                                  "carry-over check passes; not yet run on the column"
+                                  "carry-over check passes; on the F200 only at 51.7 ms"
                                   if getattr(args, "camera_cache", False)
                                   else f"LIVE across the hold, {_discard_text(args)} "
                                   "discarded per point, if the carry-over check "

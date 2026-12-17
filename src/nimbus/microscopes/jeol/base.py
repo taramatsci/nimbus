@@ -1239,7 +1239,7 @@ class JEOLMicroscopeBase:
         cannot read the offset back; ``lut_offset_stepping`` in the reply is
         what it applied.
 
-        ``camera_cache`` (2026-12-16, off by default, mock-tested only), with
+        ``camera_cache`` (2026-12-16, off by default; run on the F200 2026-12-17), with
         ``camera_live``: frames from SightX's live image cache instead of
         ``snapshot_rawdata()``. A server that cannot do it raises; see
         ``check_camera_cache`` to ask first.

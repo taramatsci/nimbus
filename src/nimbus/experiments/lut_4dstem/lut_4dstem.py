@@ -1060,7 +1060,8 @@ def run_lut_4dstem(
     is the check that the beam really moved. What the server applied is
     archived.
 
-    ``camera_cache`` (2026-12-16, off by default, **mock-tested only**): the
+    ``camera_cache`` (2026-12-16, off by default; run on the F200 2026-12-17,
+    passed at 51.7 ms, refused by the counts check at 17.2 and 103.4 ms): the
     live camera's frames come from SightX's raw image cache instead of
     ``snapshot_rawdata()``, which on the F200 takes four exposures and stalls
     for 30 s about once in 200 calls. Turns ``camera_live`` on. SightX must be

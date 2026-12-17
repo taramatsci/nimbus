@@ -58,7 +58,7 @@ archive with its reason and time, and done through the existing
 `insert_detector` / `retract_detector`. Keep the path below the specimen clear,
 and stay with the instrument: no safe exposure for TVCAM_B under a parked
 quasi-parallel beam has been measured yet. The scan stops on saturation, keeping
-what it took. With `--camera-cache` (not yet run on the column) SightX's live image
+what it took. With `--camera-cache` (run on the F200 at 51.7 ms, 2026-12-17) SightX's live image
 runs for the whole scan: it is started and stopped by the server, so leave
 SightX open and untouched, and check afterwards that the camera is stopped if
 the server console reports a failed `livestop()`. `move_haadf=False` leaves the detector to the operator.

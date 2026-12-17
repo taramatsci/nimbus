@@ -332,8 +332,10 @@ column; not yet run on the microscope.**
   then `set_LUT_offset` per point, read back before every frame; a mismatch ends
   the scan, the original offset is restored on every exit), `cache_reads`, and
   `camera_live` (guarded by the carry-over check, which with
-  `discard_frames="auto"` also picks the discard count; the automatic choice is
-  mock-tested only). A fourth, `camera_cache` (2026-12-16, **mock-tested only**),
+  `discard_frames="auto"` also picks the discard count; the automatic choice
+  first ran on the column 2026-12-17). A fourth, `camera_cache` (2026-12-16;
+  **run on the F200 2026-12-17 at 51.7 ms only**: 0.45 s/pt, no stall in 64; at
+  17.2 and 103.4 ms its counts did not match a snapshot's and it was refused),
   reads the live camera's frames from SightX's raw image cache
   (`sightx.get_image_cache`) because `snapshot_rawdata()` takes four exposures
   and stalls for 30 s about once in 200 calls on the F200 (8 in 1792; cache 0 in

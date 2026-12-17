@@ -1,8 +1,8 @@
 """SightX's live image cache as the camera route of a held 4D-STEM scan (2026-12-16).
 
 On the F200 ``snapshot_rawdata()`` stalled for 30 s in 8 of 1792 calls and the
-cache in 0 of 6003 frames. Mock-tested only: the cache has not been read on the
-column while the MDP was held.
+cache in 0 of 6003 frames. On the column with the MDP held (2026-12-17) it
+passed at 51.7 ms and was refused by the counts check at 17.2 and 103.4 ms.
 """
 
 from __future__ import annotations
