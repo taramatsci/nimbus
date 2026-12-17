@@ -116,7 +116,7 @@ there ends any MDP hold, blanks the beam and refuses exposures until cleared.
 | `catalog/` | ELN/repository deposition. `record.py` (the record and its `instrument:`/`operator:` tags, built from the tree), `backends/base.py` (protocol), `backends/kadi.py` (refuses to update a record another account created), `backends/memory.py`, `config.py` |
 | `tools/` | The `nimbus` CLI. One subcommand per module; see §8 |
 | `companion/` | Optional browser live view over ZMQ for remote operation |
-| `processing/` | Image analysis used to *decide where to point the beam* — particle finding, tilt stacks, `probe_metrics.py` (probe, disc, sharpness, convergence angle; numpy only, each with a confidence), `drift.py` (survey-to-survey shift, judged by overlap correlation) and `particle_targets.py` (found particles with scan boxes, and their overlay plot). Never used to acquire |
+| `processing/` | Image analysis used to *decide where to point the beam* — particle finding, tilt stacks, `probe_metrics.py` (probe, disc, sharpness, convergence angle; numpy only, each with a confidence), `drift.py` (survey-to-survey shift, judged by overlap correlation), `particle_targets.py` (found particles with scan boxes, and their overlay plot), `ed_ring_fit.py` (the reciprocal scale from a gold pattern, behind `nimbus ed-calibration fit`; refuses an ambiguous indexing) and `point_timing.py` (where the time of a LUT 4D-STEM point goes, call by call). Never used to acquire. The arithmetic behind `nimbus verify-targeting` (does the parked beam land where the image says) is the top-level `targeting.py` |
 | `examples/` (repo root, not in the wheel) | **Workflows**: notebooks that put the building blocks in order for a whole session — the loop and the choices visible in cells. Each defaults to `MOCK = True`; `tests/test_examples.py` runs every one on the mock |
 
 ---
@@ -524,6 +524,12 @@ MinIO upload), `nxem` (pynxtools, pinned, for validation), `companion`
 (fastapi/uvicorn), `quantem`, `plot` (matplotlib), `zarr` (a redundant alias
 of the core pins), `dev` (pytest). CI pins ruff itself; it is not a dependency.
 
+**Never install `pynxtools[em]` into an environment that runs the Zarr sink.**
+The `em` extra pulls `pyxem`, which pins `zarr<3`. The failure is not an import
+error but a silently downgraded zarr, and a store `package()` cannot read. Bare
+`pynxtools` (the `nxem` extra) has no zarr dependency and carries the NXem
+definition and the validator.
+
 The acquisition half must stay importable without any extra, because it runs
 where installing things may be impossible. `opencv-python-headless`
 specifically: the GUI build additionally needs GTK/glib shared objects, which
@@ -552,7 +558,7 @@ frames, single scans, and the diagnostics.
 
 ## 9. How this package is tested
 
-~110 test modules under `tests/`, run by CI (`.github/workflows/ci.yml`) on a
+~120 test modules under `tests/`, run by CI (`.github/workflows/ci.yml`) on a
 bare install, with every extra, and on the staged server bundles. Three habits matter more than coverage:
 
 **Validate generated artifacts, not writer functions.** A unit test asserts
