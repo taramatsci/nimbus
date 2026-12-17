@@ -228,7 +228,7 @@ def test_a_live_session_supplies_the_operator_and_the_folder(site):
 
     assert current_operator() == {
         "name": "Tara Matsci", "email": "t@fkf.mpg.de",
-        "orcid": "0000-0002-1825-0097",
+        "orcid": "0000-0002-1825-0097", "username": "tpm",
     }
     assert operator_directory() == "tpm"
 
