@@ -236,6 +236,13 @@ def _user_group(entry: Group, snapshot: dict[str, Any]) -> None:
     if operator.get("email"):
         user.field("email", operator["email"])
 
+    # The ``nimbus login`` name. ``facility_user_id`` is NXuser's own field
+    # for "the ID used by the facility to identify the user", which is exactly
+    # this. It is in the archive rather than added at deposit so that a record
+    # rebuilt weeks later by ``nimbus deposit`` still knows who it belongs to.
+    if operator.get("username"):
+        user.field("facility_user_id", operator["username"])
+
     orcid = operator.get("orcid")
     if orcid:
         scheme = "ORCID"

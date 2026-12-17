@@ -37,7 +37,7 @@ conflicts on every `git pull`.
 | `NIMBUS_INSTRUMENT_LOCATION` | Where the microscope physically stands, free text. Written to NXem's `NXem_instrument/location` |
 | `NIMBUS_OPERATOR` | The person at the microscope, as they would write their name |
 | `NIMBUS_OPERATOR_ORCID` | Their ORCID. Preferred over a local id, which no one outside the institute can resolve |
-| `NIMBUS_OPERATOR_ID` | A local short id. Setting it groups runs per person under the data root; unset keeps the flat layout |
+| `NIMBUS_OPERATOR_ID` | A local short id. Setting it groups runs per person under the data root, and is written to the archive and the catalog's `operator:` tag; unset keeps the flat layout |
 
 On a shared control PC the operator is usually set per session rather than in a
 profile — `nimbus login` records who is at the microscope, `nimbus logout` ends

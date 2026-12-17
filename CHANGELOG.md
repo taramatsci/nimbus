@@ -25,6 +25,33 @@ option. Nothing changes without it. The TFS server is unchanged.
   - Patterns are still filed under the `--ed-camera` name, so diffraction
     calibrations apply. The archive records the route.
 
+## 2.4.0 — 2026-12-17
+
+Catalog deposits only. Neither microscope server changed, so nothing needs
+re-staging.
+
+### Added
+
+- **Every catalog record is tagged with its instrument and operator:**
+  `instrument:<site>-<model>` and `operator:<username>`, so "every F200 run"
+  and "every run of mine" are searches in Kadi. A tag is left out when the
+  model or username is unknown. Two instruments of one model at one site share
+  a tag. Records already in Kadi gain the tags when they are deposited again;
+  the operator tag needs an archive written from this version on.
+- **The archive records the operator's username** in NXem's own field,
+  `NXuser/facility_user_id`, from `nimbus login` or `NIMBUS_OPERATOR_ID`.
+
+### Fixed
+
+- **A deposit no longer overwrites a Kadi record another account created.**
+  Identifiers are shared across the whole Kadi instance, and an existing record
+  the token could edit was updated whoever owned it. It is now refused before
+  anything is written (`CatalogOwnershipError`), and the run stays archived
+  locally with the refusal in its manifest. A record whose creator Kadi does
+  not report is refused too. `nimbus check-catalog --write` has a fifth probe
+  that checks the creator is reported; **it has not been run on a live
+  instance.**
+
 ## 2.3.0 — 2026-12-16
 
 Held 4D-STEM scans on the F200 take 0.71 s per point instead of 1.64 s, with

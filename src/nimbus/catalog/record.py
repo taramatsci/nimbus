@@ -29,6 +29,7 @@ from ..metadata.conventions import (
     RUN_SUFFIX_BUDGET,
     validate_sample_id,
 )
+from ..nxem.build import USER_GROUP_NAME
 from ..nxem.tree import Field, Group
 
 #: Base for NXem concept paths. Records point at the ratified definition, which
@@ -178,6 +179,48 @@ def extras_from_tree(tree: Group) -> dict[str, Any]:
     return extras
 
 
+#: Where the tags come from in the extras. The tree, not the session: a record
+#: rebuilt weeks later by ``nimbus deposit`` must get the same tags.
+_MODEL_KEY = "entry.measurement.instrument.fabrication.model"
+_INSTITUTE_KEY = "entry.nimbus.measured_at_institute"
+_USERNAME_KEY = f"entry.{USER_GROUP_NAME}.facility_user_id"
+
+
+def _extra_text(extras: dict[str, Any], key: str) -> str | None:
+    entry = extras.get(key)
+    value = entry.get("value") if isinstance(entry, dict) else None
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    return value or None
+
+
+def identity_tags(extras: dict[str, Any]) -> list[str]:
+    """``instrument:<site>-<model>`` and ``operator:<username>``, when known.
+
+    Kadi filters on tags, not on extras, so these are what make "every F200
+    run" and "every run of mine" a search rather than an inspection — on an
+    instance shared with other instruments and other labs.
+
+    **Each is omitted rather than guessed.** A model of ``"unknown"`` (an
+    instrument class that declares none) would tag unrelated instruments
+    alike, and an operator without a username is attributed by name only.
+
+    **Known limit:** two instruments of one model at one site share a tag.
+    Telling them apart needs a per-installation id, which nothing configures
+    yet.
+    """
+    tags: list[str] = []
+    model = _extra_text(extras, _MODEL_KEY)
+    if model and model != "unknown":
+        site = _extra_text(extras, _INSTITUTE_KEY)
+        tags.append(f"instrument:{site}-{model}" if site else f"instrument:{model}")
+    username = _extra_text(extras, _USERNAME_KEY)
+    if username:
+        tags.append(f"operator:{username}")
+    return tags
+
+
 def record_from_tree(
     tree: Group,
     *,
@@ -204,7 +247,7 @@ def record_from_tree(
         # rest are added by whoever creates those records.
         links.append(("parent", parent_id))
 
-    tags = ["nimbus", "electron-microscopy"]
+    tags = ["nimbus", "electron-microscopy", *identity_tags(extras)]
 
     # An interrupted run is deposited rather than withheld, so the catalog has
     # to say so somewhere findable. `entry.nimbus.complete` is already in the
