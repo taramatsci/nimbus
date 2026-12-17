@@ -1217,7 +1217,8 @@ class JEOLMicroscopeBase:
     def mdp_hold_begin(self, lease_s: float | None = None, *,
                        point_settle_s: float | None = None, setup_once: bool = False,
                        cache_reads: bool = False, camera_live: bool = False,
-                       discard_frames: int = 1, lut_offset_stepping: bool = False) -> dict:
+                       discard_frames: int = 1, lut_offset_stepping: bool = False,
+                       camera_cache: bool = False) -> dict:
         """Open one MDP session on the server for the points that follow.
 
         ``point_settle_s`` (the wait after ``livestart`` at each held point,
@@ -1237,6 +1238,11 @@ class JEOLMicroscopeBase:
         is a ``set_LUT_offset``. The server refuses it, with a reason, when it
         cannot read the offset back; ``lut_offset_stepping`` in the reply is
         what it applied.
+
+        ``camera_cache`` (2026-12-16, off by default; run on the F200 2026-12-17), with
+        ``camera_live``: frames from SightX's live image cache instead of
+        ``snapshot_rawdata()``. A server that cannot do it raises; see
+        ``check_camera_cache`` to ask first.
         """
         self.require_capability("external_scan_controller", "holding the MDP for a scan")
         fields: dict[str, Any] = {"lease_s": None if lease_s is None else float(lease_s)}
@@ -1251,6 +1257,8 @@ class JEOLMicroscopeBase:
             fields["discard_frames"] = int(discard_frames)
         if lut_offset_stepping:
             fields["lut_offset_stepping"] = True
+        if camera_cache:
+            fields["camera_cache"] = True
         # CM is read once here, before the MDP is held, and every pattern in
         # the hold is calibrated at it: one optics read per point would cost a
         # round of lens reads in a scan that runs at ~1 s per point, and
@@ -1286,8 +1294,28 @@ class JEOLMicroscopeBase:
                           f"({reply.get('lut_offset_refused')}); every point loads its own "
                           "table", RuntimeWarning, stacklevel=2)
         reply.setdefault("lut_offset_stepping", False)
+        if camera_cache and not reply.get("camera_cache"):
+            warnings.warn("this server ignored the SightX live cache: it predates it "
+                          "(2026-12-16). Re-stage it.", RuntimeWarning, stacklevel=2)
+        reply.setdefault("camera_cache", False)
         self.mdp_hold_reply = reply
         return reply
+
+    def check_camera_cache(self) -> dict:
+        """``{"available", "reason", "camera_name"}``: can SightX's live cache be used now?
+
+        Nothing is started. A server older than the route (2026-12-16) is
+        reported as unavailable, with that as the reason.
+        """
+        from ..server_build import StaleServerError
+
+        try:
+            return dict(self._call("check_camera_cache") or {"available": False,
+                                                            "reason": "no answer",
+                                                            "camera_name": None})
+        except StaleServerError:
+            return {"available": False, "camera_name": None,
+                    "reason": "this server predates the SightX live cache; re-stage it"}
 
     def mdp_hold_end(self) -> dict:
         """Release the server's held MDP session (a no-op if none is open)."""
@@ -1316,7 +1344,8 @@ class JEOLMicroscopeBase:
     def held_mdp(self, lease_s: float | None = None, *,
                  point_settle_s: float | None = None, setup_once: bool = False,
                  cache_reads: bool = False, camera_live: bool = False,
-                 discard_frames: int = 1, lut_offset_stepping: bool = False):
+                 discard_frames: int = 1, lut_offset_stepping: bool = False,
+                 camera_cache: bool = False):
         """Hold the MDP across a block of ``acquire_ed_at`` calls; always released.
 
         Yields True when held, False when the server predates the hold -- the
@@ -1331,7 +1360,8 @@ class JEOLMicroscopeBase:
             self.mdp_hold_begin(lease_s, point_settle_s=point_settle_s, setup_once=setup_once,
                                 cache_reads=cache_reads, camera_live=camera_live,
                                 discard_frames=discard_frames,
-                                lut_offset_stepping=lut_offset_stepping)
+                                lut_offset_stepping=lut_offset_stepping,
+                                **({"camera_cache": True} if camera_cache else {}))
         except StaleServerError:
             warnings.warn("this server has no MDP hold (re-stage it): every point opens and "
                           "releases its own MDP session, ~2.4 s each", RuntimeWarning,

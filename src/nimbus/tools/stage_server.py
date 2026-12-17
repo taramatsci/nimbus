@@ -309,6 +309,11 @@ def _ed_camera_flag(camera: str | None) -> str:
     return f" --ed-camera {camera}"
 
 
+def _sightx_camera_flag(camera: str | None) -> str:
+    """The ``--sightx-camera`` fragment, for ``lut-4dstem --camera-cache``, or nothing."""
+    return f" --sightx-camera {camera}" if camera else ""
+
+
 def _write_build_stamp(server_root: Path, vendor: str) -> Path:
     """``BUILD.json`` beside ``servers/runlock.py``: version, revision, when staged.
 
@@ -351,6 +356,7 @@ def stage(
     python_dir: str | None = None,
     root: str = r"D:\nimbus",
     ed_camera: str | None = None,
+    sightx_camera: str | None = None,
     allow_no_revision: bool = False,
 ) -> list[Path]:
     """Write the bundle under ``dest/nimbus``. Returns the files written.
@@ -387,6 +393,9 @@ def stage(
             "TFS declares its diffraction camera as a class constant, so there "
             "is nothing to bake into the launcher."
         )
+
+    if sightx_camera and not spec.supports_ed_camera:
+        raise ValueError(f"--sightx-camera is a JEOL setting and {vendor!r} does not take one")
 
     package_root = Path(__file__).resolve().parent.parent
     if not allow_no_revision:
@@ -451,7 +460,7 @@ def stage(
             # so passing one would make the launcher fail at startup.
             model_flag=f"--model {model} " if model else "",
             start_note=(spec.start_note + " ") if spec.start_note else "",
-            ed_camera=_ed_camera_flag(ed_camera),
+            ed_camera=_ed_camera_flag(ed_camera) + _sightx_camera_flag(sightx_camera),
         ),
         encoding="utf-8",
         newline="\r\n",
@@ -535,6 +544,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--sightx-camera",
+        default=None,
+        help=(
+            "the same camera's name in SightX (bottomCCD on the F200), baked into "
+            "the launcher. Only needed for `lut-4dstem --camera-cache`"
+        ),
+    )
+    parser.add_argument(
         "--root",
         default=r"D:\nimbus",
         help="where the bundle will live ON THE MICROSCOPE PC",
@@ -569,6 +586,7 @@ def main(argv: list[str] | None = None) -> int:
             port=args.port,
             root=args.root,
             ed_camera=args.ed_camera,
+            sightx_camera=args.sightx_camera,
             allow_no_revision=args.allow_no_revision,
         )
     except ValueError as exc:

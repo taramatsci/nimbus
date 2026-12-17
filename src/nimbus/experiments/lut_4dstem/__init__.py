@@ -1,6 +1,7 @@
 """4D-STEM with the beam placed by the MDP lookup table: one survey, then a pattern per point."""
 
 from .lut_4dstem import (
+    CameraCacheUnavailable,
     LUT4DResult,
     RegistrationError,
     TargetingError,
@@ -17,6 +18,7 @@ from .lut_4dstem import (
 )
 
 __all__ = [
+    "CameraCacheUnavailable",
     "LUT4DResult",
     "RegistrationError",
     "TargetingError",

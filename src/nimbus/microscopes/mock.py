@@ -701,6 +701,15 @@ class DetectorMockMicroscope(MockMicroscope):
         #: exposed this many snapshots earlier (0 = always the current beam).
         #: A lag the per-point discards do not cover is carry-over.
         self.live_camera_lag = 0
+        #: A reason string: SightX's live cache is unavailable, as when SightX
+        #: is closed or the server predates the option (2026-12-16).
+        self.camera_cache_refusal: str | None = None
+        #: Fault injection: applied to every frame read from the cache, so it
+        #: can differ from the snapshot's (counts, orientation).
+        self.camera_cache_transform = None
+        #: Fault injection: the cache stops updating at this ``acquire_ed_at``
+        #: call number (0-based), as when SightX is closed mid-scan.
+        self.camera_cache_freezes_at: int | None = None
         self._live_exposures: list[tuple[float, float]] = []
         #: Fault injection for the camera stall (F200 2026-11-30: ~30 s in
         #: ``camera.snapshot``, then a frame): ``acquire_ed_at`` call number
@@ -743,7 +752,7 @@ class DetectorMockMicroscope(MockMicroscope):
 
     def mdp_hold_begin(self, lease_s=None, *, point_settle_s=None, setup_once=False,
                        cache_reads=False, camera_live=False, discard_frames=1,
-                       lut_offset_stepping=False):
+                       lut_offset_stepping=False, camera_cache=False):
         import warnings
 
         from .server_build import StaleServerError
@@ -752,20 +761,29 @@ class DetectorMockMicroscope(MockMicroscope):
             raise StaleServerError("the server does not handle 'mdp_hold_begin'")
         self._record("mdp_hold_begin", lease_s=lease_s, point_settle_s=point_settle_s,
                      setup_once=setup_once, cache_reads=cache_reads, camera_live=camera_live,
-                     discard_frames=discard_frames, lut_offset_stepping=lut_offset_stepping)
+                     discard_frames=discard_frames, lut_offset_stepping=lut_offset_stepping,
+                     camera_cache=camera_cache)
+        if camera_cache:
+            if self.camera_cache_refusal is not None:
+                raise RuntimeError(self.camera_cache_refusal)
+            if not camera_live or int(discard_frames) < 1:
+                raise ValueError("camera_cache needs camera_live and discard_frames >= 1")
         self.mdp_held = True
         live = bool(camera_live) and self.supports_camera_hold_options
         offset = (bool(lut_offset_stepping) and self.supports_lut_offset_stepping
                   and self.lut_offset_refusal is None)
         self.mdp_hold_options = {"camera_live": live,
                                  "discard_frames": int(discard_frames) if live else 0,
-                                 "setup_once": bool(setup_once), "lut_offset": offset}
+                                 "setup_once": bool(setup_once), "lut_offset": offset,
+                                 "camera_cache": live and bool(camera_cache)}
         self._live_exposures = []
         self._held_points = 0
         reply = {"held": True, "lease_s": lease_s}
         if self.supports_camera_hold_options:
             reply.update(cache_reads=bool(cache_reads), cache_refresh_points=25,
-                         camera_live=live, discard_frames=int(discard_frames) if live else 0)
+                         camera_live=live, discard_frames=int(discard_frames) if live else 0,
+                         camera_cache=live and bool(camera_cache),
+                         sightx_camera_name="bottomCCD" if camera_cache else None)
         elif cache_reads or camera_live:
             warnings.warn("this server ignored the cached-reads / live-camera options",
                           RuntimeWarning, stacklevel=2)
@@ -794,6 +812,11 @@ class DetectorMockMicroscope(MockMicroscope):
         self.mdp_hold_reply = reply
         return reply
 
+    def check_camera_cache(self):
+        self._record("check_camera_cache")
+        refusal = self.camera_cache_refusal
+        return {"available": refusal is None, "reason": refusal, "camera_name": "bottomCCD"}
+
     def mdp_hold_end(self):
         self._record("mdp_hold_end")
         self.mdp_hold_options = {"camera_live": False, "discard_frames": 0}
@@ -803,14 +826,15 @@ class DetectorMockMicroscope(MockMicroscope):
 
     def held_mdp(self, lease_s=None, *, point_settle_s=None, setup_once=False,
                  cache_reads=False, camera_live=False, discard_frames=1,
-                 lut_offset_stepping=False):
+                 lut_offset_stepping=False, camera_cache=False):
         from .jeol.base import JEOLMicroscopeBase
 
         return JEOLMicroscopeBase.held_mdp(self, lease_s, point_settle_s=point_settle_s,
                                            setup_once=setup_once, cache_reads=cache_reads,
                                            camera_live=camera_live,
                                            discard_frames=discard_frames,
-                                           lut_offset_stepping=lut_offset_stepping)
+                                           lut_offset_stepping=lut_offset_stepping,
+                                           camera_cache=camera_cache)
 
     def _end_hold(self):
         # The server ends a hold before any other MDP instruction.
@@ -832,6 +856,7 @@ class DetectorMockMicroscope(MockMicroscope):
         if self.haadf_inserted:
             raise RuntimeError("the HAADF is inserted and the camera cannot see past it "
                                "(as the JEOL client refuses)")
+        import dataclasses as _dc
         import time as _time
 
         # The per-call timing fields the server sends (2026-11-27), measured
@@ -851,6 +876,10 @@ class DetectorMockMicroscope(MockMicroscope):
         options = getattr(self, "mdp_hold_options", None) or {}
         live = bool(self.mdp_held and options.get("camera_live"))
         discards = int(options.get("discard_frames", 0)) if live else 0
+        cached = live and bool(options.get("camera_cache"))
+        if cached and self.camera_cache_freezes_at is not None \
+                and self._ed_at_calls >= self.camera_cache_freezes_at:
+            raise RuntimeError("no new frame from SightX's live image")
         if not live:
             self._live_exposures = []          # a camera started afresh holds nothing
         for _ in range(discards + 1):
@@ -865,6 +894,8 @@ class DetectorMockMicroscope(MockMicroscope):
         frame_s = _time.monotonic() - t
         self.calls.pop()
         call_no, self._ed_at_calls = self._ed_at_calls, self._ed_at_calls + 1
+        if cached and self.camera_cache_transform is not None:
+            frame = _dc.replace(frame, image=self.camera_cache_transform(frame.image))
         if call_no in self.stale_frame_at and self._last_ed_frame is not None:
             frame = self._last_ed_frame
         self._last_ed_frame = frame
@@ -891,6 +922,7 @@ class DetectorMockMicroscope(MockMicroscope):
             "camera_call_s": float(exposure),
             "calls_s": calls_s,
             "reads_cached": False, "camera_live": live, "frames_discarded": discards,
+            "camera_route": "sightx_cache" if cached else "snapshot",
             "handler_s": handler_s,
             "client_call_s": _time.monotonic() - t_start,
             "client_decode_s": 0.0,

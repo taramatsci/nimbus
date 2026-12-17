@@ -1,5 +1,5 @@
 {
-  "wire_version": "1.3",
+  "wire_version": "1.4",
   "about": "H-4: the client-server message shapes, staged with the server bundle. The client checks requests and replies against it; the server only reports its version and hash. Types: number, integer, string, boolean, null, any, ndarray, array (items, length), object (properties, required; extra fields allowed unless closed). A list of types means any of them. Edit -> bump wire_version (minor: additive; major: incompatible) and update tests/wire_schema.sha256.",
   "routes": {
     "ping": {"vendors": ["jeol", "tfs"], "request": {}, "reply": {"type": "null"}},
@@ -15,6 +15,7 @@
           "gun_type_error": {"type": ["string", "null"]},
           "offline": {"type": "boolean"},
           "ed_camera_name": {"type": ["string", "null"]},
+          "sightx_camera_name": {"type": ["string", "null"]},
           "beam_camera_name": {"type": ["string", "null"]},
           "beam_camera_package": {"type": ["string", "null"]},
           "server_build": {"type": "object"},
@@ -92,6 +93,8 @@
               "lut_offset_before": {"type": ["array", "null"]},
               "lut_offset_after": {"type": ["array", "null"]},
               "camera_call_s": {"type": ["number", "null"], "unit": "s"},
+              "camera_route": {"type": "string", "enum": ["snapshot", "sightx_cache"]},
+              "sightx_camera_name": {"type": ["string", "null"]},
               "handler_s": {"type": ["number", "null"], "unit": "s"},
               "calls_s": {
                 "type": ["array", "null"],
@@ -119,7 +122,8 @@
         "cache_reads": {"type": "boolean"},
         "camera_live": {"type": "boolean"},
         "discard_frames": {"type": "integer"},
-        "lut_offset_stepping": {"type": "boolean"}
+        "lut_offset_stepping": {"type": "boolean"},
+        "camera_cache": {"type": "boolean"}
       },
       "reply": {
         "type": "object",
@@ -136,7 +140,22 @@
           "discard_frames": {"type": "integer"},
           "lut_offset_stepping": {"type": "boolean"},
           "lut_offset_refused": {"type": ["string", "null"]},
-          "lut_offset_original": {"type": ["array", "null"]}
+          "lut_offset_original": {"type": ["array", "null"]},
+          "camera_cache": {"type": "boolean"},
+          "sightx_camera_name": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "check_camera_cache": {
+      "vendors": ["jeol"],
+      "request": {},
+      "reply": {
+        "type": "object",
+        "required": ["available", "reason"],
+        "properties": {
+          "available": {"type": "boolean"},
+          "reason": {"type": ["string", "null"]},
+          "camera_name": {"type": ["string", "null"]}
         }
       }
     },

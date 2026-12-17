@@ -1,5 +1,44 @@
 # Changelog
 
+## 2.5.0 — 2026-12-18
+
+Held 4D-STEM scans on the F200 take 0.45 s per point instead of 0.53 s and,
+over 64 points, never stalled, with the new SightX camera cache at a 51.7 ms
+exposure. **The JEOL server changed: re-stage it** (wire schema 1.4) to use
+the new option. Nothing changes without it. The TFS server is unchanged.
+
+### Added
+
+- **SightX's live image cache as a camera route for held 4D-STEM scans
+  (`nimbus lut-4dstem --camera-cache`, `run_lut_4dstem(camera_cache=True)`), off
+  by default.** PyJEM's `snapshot_rawdata()` takes four
+  exposures per frame and, on the F200, stalled for 30 s in 8 of 1792 calls
+  (2026-12-16, a standalone script without nimbus or the MDP). SightX's cache
+  delivered 6003 frames without a stall, one per exposure.
+  - SightX must be open and the server started with `--sightx-camera`
+    (`nimbus stage-server --sightx-camera bottomCCD`). Otherwise the scan is
+    refused before anything moves (`CameraCacheUnavailable`).
+  - The cache gives the latest frame, without a number or timestamp. At each
+    point nimbus skips at least one new frame and keeps a later one. The
+    carry-over check chooses 1, 2 or 3, and also compares the counts with a
+    snapshot's. If it fails, the scan uses the per-point snapshot camera.
+  - If no new frame arrives within 3 s plus ten exposures, the scan ends, the
+    patterns taken are kept and the run can be resumed.
+  - Patterns are still filed under the `--ed-camera` name, so diffraction
+    calibrations apply. The archive records the route.
+  - **Run on the F200 on 2026-12-17** (8x8 on a cross-grating, CM 8000,
+    200 mm, with `--lut-offset --cache-reads`): at 51.7 ms (3/58 s) the cache
+    took **0.45 s per point with no stall in 64 points**, against 0.53 s and one
+    30 s stall for `--camera-live` on the same area. The carry-over check
+    passed and the automatic discard count chose 1 (0 for `--camera-live`), the
+    first column run of the automatic choice.
+  - **At 17.2 ms (1/58 s) and 103.4 ms (6/58 s) the cache was refused:** its
+    frames were of the right point but had 0.32x and 6.2x the counts of a
+    snapshot at the same exposure, while the snapshot's counts followed the
+    exposure. The cause is not known. Both scans fell back to the per-point
+    camera, as designed, and each stalled once. Until the cause is found, use
+    the cache at 51.7 ms.
+
 ## 2.4.0 — 2026-12-17
 
 Catalog deposits only. Neither microscope server changed, so nothing needs

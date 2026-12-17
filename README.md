@@ -272,6 +272,13 @@ point from 1.64 s to 0.71 s on the F200 (2026-12-15):
   scan makes sure no frame carries over from the previous point, chooses how
   many frames to discard, and goes back to the per-point camera if it fails.
 
+A fourth, `--camera-cache`, takes the live camera's frames from SightX's image
+cache instead of PyJEM's snapshot call, which on the F200 sometimes stalls for
+30 s. It needs SightX open on the microscope PC, and the server started with
+`--sightx-camera <name>` (`bottomCCD` on the F200). If SightX is closed, the
+scan is refused before anything moves. **Tested on the simulated microscope
+only.**
+
 To scan a box you draw on a survey image, use the notebook
 [`examples/region_4dstem.ipynb`](examples/region_4dstem.ipynb).
 

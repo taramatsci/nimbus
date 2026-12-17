@@ -357,6 +357,51 @@ SYNC_SCHEME = ("per-point request (software): the MDP lookup table places the be
                "hardware trigger")
 
 
+#: The same scheme with the frame taken from SightX's live cache (2026-12-16).
+SYNC_SCHEME_CACHE = ("per-point request (software): the MDP lookup table places the beam, the "
+                     "server waits for it, then takes a frame that SightX's live image "
+                     "cache received after the request; no hardware trigger, and no frame "
+                     "number or timestamp from the camera")
+
+
+class CameraCacheUnavailable(RuntimeError):
+    """SightX's live cache was asked for and cannot be used; nothing was moved."""
+
+
+def require_camera_cache(microscope: Any) -> dict[str, Any]:
+    """Refuse before anything moves when SightX's live cache cannot be used.
+
+    User decision, 2026-12-16: a scan planned at ~0.4 s per point must not
+    quietly run at the snapshot's speed, with its 30 s stalls.
+    """
+    check = getattr(microscope, "check_camera_cache", None)
+    status = check() if check is not None else {
+        "available": False, "reason": "this microscope has no SightX live cache"}
+    if not status.get("available"):
+        raise CameraCacheUnavailable(
+            f"the SightX camera cache cannot be used: {status.get('reason')}. Nothing was "
+            "moved. Fix that and start again, or run without the camera cache.")
+    return status
+
+
+#: With the SightX cache: the median total counts of its frames over the
+#: snapshot templates' must lie in this range, or the cache is not used. The
+#: carry-over score is a direction, so it can pass a frame whose counts are
+#: on another scale. Wide enough for a drifting beam current, not for a factor 2.
+CACHE_COUNTS_RATIO = (0.8, 1.25)
+
+
+def counts_ratio(templates_a: list[np.ndarray], templates_b: list[np.ndarray],
+                 labels: list[str], frames: list[np.ndarray]) -> float:
+    """Median of each frame's total counts over its own point's templates' mean."""
+    own = {"A": float(np.mean([np.sum(t, dtype=float) for t in templates_a])),
+           "B": float(np.mean([np.sum(t, dtype=float) for t in templates_b]))}
+    if min(own.values()) <= 0 or not frames:
+        return float("nan")
+    return float(np.median([np.sum(f, dtype=float) / own[k]
+                            for k, f in zip(labels, frames)]))
+
+
 def carry_over_scores(templates_a: list[np.ndarray], templates_b: list[np.ndarray],
                       labels: list[str], frames: list[np.ndarray]) -> list[float]:
     """Where each frame lies between its own point's template and the other's.
@@ -414,6 +459,11 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
     then chooses it, see ``AUTO_DISCARD_FRAMES``. The templates are taken
     once and the live part is repeated per candidate count, so the check at
     0 discards scores exactly the frame a discard of 1 would throw away.
+
+    With ``a["camera_cache"]`` the live part reads SightX's cache while the
+    templates stay snapshots, so it also compares the two routes' counts
+    (``CACHE_COUNTS_RATIO``). It does not prove the same orientation: a
+    diffraction pattern turned by 180 degrees looks almost the same.
     """
     held_mdp = getattr(microscope, "held_mdp", None)
     if held_mdp is None:
@@ -432,7 +482,11 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
                 microscope.acquire_ed_at(lut[k], **a["ed_kwargs"]).frame.image))
     labels = ["A", "B"] * int(pairs)
     auto = a.get("discard_frames", 1) == "auto"
-    candidates = AUTO_DISCARD_FRAMES if auto else (int(a.get("discard_frames", 1)),)
+    cache = bool(a.get("camera_cache", False))
+    if auto:
+        candidates = AUTO_CACHE_DISCARD_FRAMES if cache else AUTO_DISCARD_FRAMES
+    else:
+        candidates = (int(a.get("discard_frames", 1)),)
     attempts: list[dict[str, Any]] = []
     for discard in candidates:
         frames = []
@@ -441,12 +495,16 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
         # failed to move gives A and B the same frame, and the check fails too.
         with held_mdp(lease, camera_live=True, discard_frames=int(discard),
                       lut_offset_stepping=bool(a.get("lut_offset_stepping", False)),
-                      **common) as held:
+                      **_cache_option(a), **common) as held:
             reply = getattr(microscope, "mdp_hold_reply", None) or {}
             if not held or not reply.get("camera_live"):
                 return {"verdict": "inconclusive", "chosen_by": "auto" if auto else "operator",
                         "attempts": attempts,
                         "why": "the server did not run the camera live (predates the option)"}
+            if cache and not reply.get("camera_cache"):
+                return {"verdict": "inconclusive", "chosen_by": "auto" if auto else "operator",
+                        "attempts": attempts,
+                        "why": "the server did not use SightX's cache (predates the option)"}
             for label in labels:
                 frames.append(np.asarray(microscope.acquire_ed_at(
                     lut[label], **a["ed_kwargs"]).frame.image))
@@ -455,11 +513,18 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
                          "scores": [round(v, 3) for v in scores],
                          "residual_ratio": [round(v, 3) for v in residual_ratios(
                              template["A"], template["B"], labels, frames)]})
-        if attempts[-1]["verdict"] == "pass":
+        if cache:
+            ratio = counts_ratio(template["A"], template["B"], labels, frames)
+            attempts[-1]["counts_ratio"] = round(ratio, 3)
+            if not CACHE_COUNTS_RATIO[0] <= ratio <= CACHE_COUNTS_RATIO[1]:
+                attempts[-1]["verdict"] = "counts differ"
+        if attempts[-1]["verdict"] in ("pass", "counts differ"):
             break
     last = attempts[-1]
     return {"verdict": last["verdict"], "scores": last["scores"],
             "residual_ratio": last["residual_ratio"],
+            "camera_route": "sightx_cache" if cache else "snapshot",
+            **({"counts_ratio": last["counts_ratio"]} if cache else {}),
             "labels": labels, "min_score": CARRY_OVER_MIN_SCORE,
             "discard_frames": last["discard_frames"] if last["verdict"] == "pass" else None,
             "chosen_by": "auto" if auto else "operator", "attempts": attempts,
@@ -473,6 +538,17 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
 #: (snapshot 0.535 + start 0.095 + stop 0.052, 12-15 run A), so three
 #: discards would cost more than the fallback.
 AUTO_DISCARD_FRAMES = (0, 1, 2)
+
+
+#: The same for SightX's cache (2026-12-16). Never 0: the first new frame may
+#: have begun before the beam was in place. A frame costs one exposure here
+#: (~52 ms), not four, so one more candidate is cheap.
+AUTO_CACHE_DISCARD_FRAMES = (1, 2, 3)
+
+
+def _cache_option(a: dict) -> dict[str, bool]:
+    """The hold option, only when asked for: other microscopes need not know it."""
+    return {"camera_cache": True} if a.get("camera_cache") else {}
 
 
 def residual_ratios(templates_a: list[np.ndarray], templates_b: list[np.ndarray],
@@ -596,7 +672,7 @@ def _r(value: float | None) -> str:
 CAMERA_STALL_MIN_S = 5.0
 
 #: Calls that make up a point's camera time on the server.
-_CAMERA_CALLS = ("camera.snapshot", "camera.discard")
+_CAMERA_CALLS = ("camera.snapshot", "camera.discard", "camera.cache_wait")
 
 
 def camera_stall_threshold_s(exposure_s: float | None) -> float:
@@ -940,6 +1016,7 @@ def run_lut_4dstem(
     camera_live: bool = False,
     discard_frames: int | str = "auto",
     lut_offset_stepping: bool = False,
+    camera_cache: bool = False,
     stop_requested: Callable[[], bool] | None = None,
     deposit_incomplete: bool | Callable[[Any], bool] = True,
 ) -> LUT4DResult:
@@ -983,6 +1060,16 @@ def run_lut_4dstem(
     is the check that the beam really moved. What the server applied is
     archived.
 
+    ``camera_cache`` (2026-12-16, off by default; run on the F200 2026-12-17,
+    passed at 51.7 ms, refused by the counts check at 17.2 and 103.4 ms): the
+    live camera's frames come from SightX's raw image cache instead of
+    ``snapshot_rawdata()``, which on the F200 takes four exposures and stalls
+    for 30 s about once in 200 calls. Turns ``camera_live`` on. SightX must be
+    open: if it is not, ``CameraCacheUnavailable`` is raised before anything
+    moves. The carry-over check tries ``AUTO_CACHE_DISCARD_FRAMES`` and also
+    compares the counts with a snapshot's; if it does not pass, the scan uses
+    the per-point snapshot camera, as for ``camera_live``.
+
     ``reference_survey`` (2026-12-13): an earlier MDP survey of the same field,
     the one ``region_px`` was picked on (by eye, or by particle finding). The
     run's own survey is registered to it with ``processing.drift`` and the
@@ -1018,6 +1105,15 @@ def run_lut_4dstem(
     if discard_frames != "auto" and not (isinstance(discard_frames, int)
                                          and 0 <= discard_frames <= 5):
         raise ValueError(f"discard_frames must be 0 to 5 or 'auto', got {discard_frames!r}")
+    if camera_cache:
+        if not hold_mdp:
+            raise ValueError("camera_cache keeps the camera live across an MDP hold: it "
+                             "cannot run with hold_mdp=False")
+        if discard_frames == 0:
+            raise ValueError("camera_cache needs discard_frames of at least 1 (or 'auto'): the "
+                             "first new frame may have begun before the beam was in place")
+        require_camera_cache(microscope)
+        camera_live = True
 
     parameters = {
         "scan_shape": list(scan_shape), "region_px": list(region_px) if region_px else None,
@@ -1035,6 +1131,7 @@ def run_lut_4dstem(
         "hold_mdp": hold_mdp, "point_settle_s": point_settle_s, "setup_once": setup_once,
         "cache_reads": cache_reads, "camera_live": camera_live,
         "discard_frames": discard_frames, "lut_offset_stepping": lut_offset_stepping,
+        "camera_cache": camera_cache,
         "reference_survey_given": reference_survey is not None,
     }
     if extra_parameters:
@@ -1072,7 +1169,7 @@ def run_lut_4dstem(
                     hold_mdp=hold_mdp, point_settle_s=point_settle_s,
                     setup_once=setup_once, cache_reads=cache_reads,
                     camera_live=camera_live, discard_frames=discard_frames,
-                    lut_offset_stepping=lut_offset_stepping,
+                    lut_offset_stepping=lut_offset_stepping, camera_cache=camera_cache,
                     stop_requested=stop_requested))
             finally:
                 haadf.restore()
@@ -1136,10 +1233,13 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
         # (2026-11-29): anything else falls back to the per-point camera.
         carry_over = carry_over_check(microscope, targets, a)
         if carry_over["verdict"] != "pass":
-            notes.append(f"live camera NOT used: carry-over check {carry_over['verdict']} "
-                         f"({carry_over.get('why') or carry_over.get('scores')}); the "
+            what = "SightX's live cache" if a.get("camera_cache") else "live camera"
+            counts = (f", counts x{carry_over['counts_ratio']:g} of a snapshot's"
+                      if "counts_ratio" in carry_over else "")
+            notes.append(f"{what} NOT used: carry-over check {carry_over['verdict']} "
+                         f"({carry_over.get('why') or carry_over.get('scores')}{counts}); the "
                          "camera was started and stopped per point.")
-            a["camera_live"] = False
+            a["camera_live"] = a["camera_cache"] = False
         else:
             a["discard_frames"] = int(carry_over["discard_frames"])
         if carry_over.get("chosen_by") == "auto" and carry_over.get("attempts"):
@@ -1234,7 +1334,8 @@ def _describe(microscope, run_files, haadf, cube, targets, points, before, carry
               hold_correlation=r_hold if r_hold is not None else float("nan"),
               hold_correlation_bf=r_bf if r_bf is not None else float("nan"),
               notes=notes, beam_positioning="MDP lookup table",
-              synchronisation=SYNC_SCHEME, carry_over_check=carry_over,
+              synchronisation=(SYNC_SCHEME_CACHE if a.get("camera_cache")
+                               else SYNC_SCHEME), carry_over_check=carry_over,
               mdp_session="held across points" if mdp_held else "one per point",
               **_hold_options_applied(microscope, mdp_held),
               routed_from=a["parameters"].get("routed_from") or "none",
@@ -1269,7 +1370,8 @@ def _mdp_hold(microscope: Any, a: dict):
                   # hold; without the live camera the count is ignored.
                   discard_frames=(int(a["discard_frames"]) if a.get("camera_live")
                                   and a.get("discard_frames", 1) != "auto" else 1),
-                  lut_offset_stepping=bool(a.get("lut_offset_stepping", False))) as held:
+                  lut_offset_stepping=bool(a.get("lut_offset_stepping", False)),
+                  **_cache_option(a)) as held:
         yield bool(held)
 
 
@@ -1300,7 +1402,9 @@ def _hold_options_applied(microscope: Any, held: bool) -> dict[str, Any]:
             "mdp_reads": (f"cached per hold, refreshed every "
                           f"{reply.get('cache_refresh_points')} points")
             if reply.get("cache_reads") else "every point",
-            "camera_mode": (f"live across the hold, {reply.get('discard_frames')} frame(s) "
+            "camera_mode": ((f"SightX live cache ({reply.get('sightx_camera_name')})"
+                             if reply.get("camera_cache") else "live")
+                            + f" across the hold, {reply.get('discard_frames')} frame(s) "
                             "discarded per point") if reply.get("camera_live")
             else "started and stopped per point",
             "mdp_beam_positioning": "centre table once, LUT offset per point"
