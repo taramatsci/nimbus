@@ -325,6 +325,12 @@ def test_validates_apart_from_known_validator_artifacts(tmp_path):
     # the entry is exactly the kind of addition the unit tests wave through and
     # the validator does not.
     snap["note"] = "focused, 4.0M, -116 nm"
+    # And with a logged-in operator, so NXuser is validated with every field
+    # nimbus writes into it — facility_user_id included.
+    snap["operator"] = {
+        "name": "Tara Matsci", "email": "t@fkf.mpg.de",
+        "orcid": "0000-0002-1825-0097", "username": "tpm",
+    }
     tree = build_nxem_tree(
         snap,
         haadf=mic.acquire_haadf(3e-6, (16, 16)),
@@ -332,6 +338,10 @@ def test_validates_apart_from_known_validator_artifacts(tmp_path):
     )
     path = write_nxs(tree, tmp_path / "mock.nxs")
     assert "experiment_description" in tree.children["entry"].children
+    from nimbus.nxem.build import USER_GROUP_NAME
+
+    user = tree.children["entry"].children[USER_GROUP_NAME]
+    assert user.children["facility_user_id"].value == "tpm"
 
     _valid, report = validate(path)
     unexplained = [

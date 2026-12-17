@@ -49,6 +49,7 @@ from typing import Any
 from ..._optional import missing
 from ..config import CatalogConfig
 from ..record import CatalogRecord
+from .base import CatalogOwnershipError
 
 #: pyproject extra carrying ``kadi-apy``.
 EXTRA = "catalog"
@@ -81,6 +82,9 @@ class KadiCatalog:
     def __init__(self, config: CatalogConfig, manager: Any | None = None):
         self._config = config
         self._manager = manager
+        #: Id of the user the token belongs to, fetched once on the first
+        #: re-deposit. See ``_require_own``.
+        self._own_user_id: Any = None
 
     @property
     def manager(self) -> Any:
@@ -126,10 +130,19 @@ class KadiCatalog:
         ``create=True`` is Kadi's get-or-create: the second deposit of a
         repackaged run must update the record rather than leave two both
         claiming to describe one acquisition.
+
+        **Only records this token's user created are updated.** An existing
+        record created by anyone else raises ``CatalogOwnershipError`` before
+        anything is written; see ``_require_own``.
         """
         kadi_record = self.manager.record(
             identifier=record.identifier, create=True
         )
+
+        # Checked before the first write: a refusal must leave the other
+        # record exactly as it was.
+        if not getattr(kadi_record, "created", False):
+            self._require_own(kadi_record, record.identifier)
 
         # ``edit``, NOT ``meta[...] = ...``. ``Record.meta`` is a read-only
         # property: assigning into the dict it returns mutates a local copy and
@@ -174,6 +187,55 @@ class KadiCatalog:
                 )
 
         return record.identifier
+
+    def _require_own(self, kadi_record: Any, identifier: str) -> None:
+        """Refuse to update a record this token's user did not create.
+
+        **Why.** Kadi identifiers are unique across the whole instance, and
+        the instance is shared by other instruments, other labs and other
+        users. ``record(identifier=..., create=True)`` returns whatever record
+        already holds the identifier. If the token cannot access it, kadi-apy
+        already refuses. If the token *can* edit it — someone shared it with
+        the instrument account, or the token belongs to a person with wide
+        access — upsert would overwrite its title, type and every extra with
+        this run's. Nothing would report it.
+
+        **Compared by user id**, from ``manager.pat_user`` (``/users/me``) and
+        the record's ``creator`` (the service's own JSON). Names are display
+        text and can change; ids do not.
+
+        **Fails closed.** ``creator`` comes from the Kadi service, not from
+        kadi-apy, so its presence is checked by ``nimbus check-catalog``
+        (probe 5) rather than proven here. If it is missing, the deposit is
+        refused: re-deposits are rare (repackaging), a fresh deposit never
+        reaches this check, and a refused deposit leaves the archive on disk
+        to deposit again, whereas an overwritten record is gone.
+        """
+        meta = getattr(kadi_record, "meta", None) or {}
+        creator = meta.get("creator")
+        creator_id = creator.get("id") if isinstance(creator, dict) else None
+        if creator_id is None:
+            raise CatalogOwnershipError(
+                f"{identifier!r} already exists and the catalog did not say "
+                "who created it, so nimbus cannot tell whether it is this "
+                "instrument's record. Refusing to overwrite it. Run "
+                "`nimbus check-catalog --write` and send the output back."
+            )
+
+        if self._own_user_id is None:
+            self._own_user_id = self.manager.pat_user.id
+        if creator_id != self._own_user_id:
+            who = (
+                creator.get("displayname")
+                or creator.get("username")
+                or f"user id {creator_id}"
+            )
+            raise CatalogOwnershipError(
+                f"{identifier!r} already exists in the catalog and was "
+                f"created by {who}, not by the account this token belongs to. "
+                "Refusing to overwrite another account's record. The run is "
+                "archived locally; deposit it under a different identifier."
+            )
 
     def link(self, source: str, target: str, relation: str) -> None:
         """Record a typed relation, idempotently.

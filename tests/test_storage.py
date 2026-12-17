@@ -263,6 +263,57 @@ def test_a_lock_lost_after_a_step_is_an_interrupted_run(
     assert len(catalog.records) == 1
 
 
+def test_a_deposit_onto_another_accounts_record_keeps_the_run(
+    tmp_path, zarr_available, monkeypatch
+):
+    """The catalog refuses the identifier; the acquisition does not suffer.
+
+    Kadi identifiers are shared across the instance. If this run's identifier
+    already belongs to a record another account created, the deposit is
+    refused, the other record is untouched, and the run is archived locally
+    with the refusal in its manifest so it can be deposited again.
+    """
+    import json
+
+    from nimbus.catalog import CatalogConfig, KadiCatalog
+    from nimbus.catalog.config import HOST_ENV_VAR
+    from nimbus.runs import run_context, storage
+    from nimbus.runs.storage import archived_run
+
+    from .fake_kadi import FakeKadiManager
+
+    class _EverythingTaken(FakeKadiManager):
+        """Every identifier already belongs to another lab's record."""
+
+        def record(self, identifier=None, create=False, **kwargs):
+            if identifier is not None and identifier not in self.records:
+                self.add_foreign(identifier)
+            return super().record(identifier=identifier, create=create, **kwargs)
+
+    manager = _EverythingTaken()
+    catalog = KadiCatalog(CatalogConfig(host="https://kadi.invalid"), manager=manager)
+    monkeypatch.setenv(HOST_ENV_VAR, "https://kadi.invalid")
+    real_deposit = storage.deposit_run
+    monkeypatch.setattr(
+        storage, "deposit_run",
+        lambda directory, **kw: real_deposit(directory, backend=catalog, **kw),
+    )
+
+    snapshot = _snapshot()
+    with pytest.warns(RuntimeWarning, match="depositing it into the catalog failed"):
+        with archived_run("demo", sample_id=SAMPLE, data_root=tmp_path) as archive:
+            archive.snapshot = snapshot
+            with run_context("demo", sink=archive.sink, snapshot=snapshot):
+                archive.sink.append(0, {"metadata": snapshot})
+
+    assert (archive.directory / ARCHIVE_NAME).is_file()
+    manifest = json.loads((archive.directory / MANIFEST_NAME).read_text())
+    assert "CatalogOwnershipError" in manifest["deposit"]["error"]
+    (foreign,) = manager.records.values()
+    assert foreign.meta["title"] == foreign.identifier, "the other record changed"
+    assert foreign.uploaded == []
+
+
 def test_many_events_land_in_one_run(tmp_path, zarr_available):
     """A tilt series appends one event per angle into a single archive.
 

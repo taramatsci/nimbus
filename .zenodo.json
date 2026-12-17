@@ -2,7 +2,7 @@
   "title": "NIMBUS: Next-gen Infrastructure for Microscopy and Built-in Unified Solutions for Analysis",
   "upload_type": "software",
   "license": "gpl-3.0-only",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "<p>Multi-modal acquisition for Thermo Fisher and JEOL electron microscopes that writes each acquisition as a NeXus/NXem record <em>at the moment the measurement is made</em>, rather than converting vendor files afterwards.</p><p>An electron microscope is in a given state once: the magnification, dwell time, detector configuration, stage position and probe settings that produced a particular image exist physically for the duration of the exposure and are then gone. A converter run afterwards can only rearrange what the vendor file happened to retain, so NIMBUS builds the conformant record inside the acquisition loop. Quantities the instrument cannot report are recorded as unavailable with their reason rather than filled with a plausible default.</p><p>Supports HAADF imaging, point and mapped EDS, electron diffraction, tomography and an unattended particle loop, across two vendors from one codebase, with optional deposition to a Kadi4Mat electronic lab notebook.</p>",
   "keywords": [
     "electron microscopy",

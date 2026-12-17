@@ -305,6 +305,10 @@ def current_operator() -> dict[str, str] | None:
         if entry:
             operator = {k: entry[k] for k in USER_FIELDS if entry.get(k)}
             if operator.get("name"):
+                # The login name, so the archive can say which registry entry
+                # this was. Written to ``NXuser/facility_user_id`` and tagged
+                # in the catalog; a display name cannot serve, it is free text.
+                operator["username"] = session["username"]
                 return operator
 
     return operator_from_env()
@@ -340,4 +344,13 @@ def operator_from_env() -> dict[str, str] | None:
     orcid = (os.environ.get(ORCID_ENV_VAR) or "").strip()
     if orcid:
         operator["orcid"] = orcid
+
+    # The directory token doubles as the username when there is no session.
+    # Only when it is a legal identifier: operator_directory() raises on a bad
+    # one, and attribution is never the thing that stops a run.
+    from .conventions import _CATALOG_IDENTIFIER_RE
+
+    token = (os.environ.get(OPERATOR_ID_ENV_VAR) or "").strip()
+    if token and _CATALOG_IDENTIFIER_RE.match(token):
+        operator["username"] = token
     return operator
