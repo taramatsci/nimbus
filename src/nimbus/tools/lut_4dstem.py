@@ -16,6 +16,7 @@ neither.
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
@@ -275,7 +276,8 @@ def _watch_root() -> Any:
         return None
 
 
-def _ask_to_deposit(ask: Callable[[str], str], progress: dict) -> Callable[[Any], bool]:
+def _ask_to_deposit(ask: Callable[[str], str], progress: dict,
+                    resuming: bool = False) -> Callable[[Any], bool]:
     """Ask whether to deposit an incomplete run -- only one that took a pattern.
 
     A run stopped before its first pattern (a failed targeting check, most
@@ -286,10 +288,18 @@ def _ask_to_deposit(ask: Callable[[str], str], progress: dict) -> Callable[[Any]
     """
     def decide(archive: Any) -> bool:
         done, total = progress.get("done"), progress.get("total")
+        where = getattr(archive, "directory", None)
+        progress["directory"] = where
         if not done:
-            where = getattr(archive, "directory", None)
+            if resuming:
+                # 2026-12-18: "Nothing was acquired" read as if the interrupted
+                # run's patterns were gone; they are kept.
+                print("\nNo new pattern was taken; the interrupted run keeps the patterns "
+                      "it already had" + (f" ({where})" if where else "") + ".")
+                return False
+            saved = where is not None and (Path(where) / "targeting_failed.json").exists()
             print("\nNothing was acquired, so the run is not deposited"
-                  + (f"; its survey and targeting readings are in {where}" if where else "")
+                  + (f"; its survey and targeting readings are in {where}" if saved else "")
                   + ".")
             return False
         where = f" ({done}/{total} patterns)"
@@ -339,9 +349,12 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
 
     from ..experiments.lut_4dstem import (
         CameraCacheUnavailable,
+        TargetingError,
         describe_targeting,
         run_lut_4dstem,
     )
+    from ..experiments.pointwise_4dstem.pointwise_4dstem import ResumeError
+    from ..runs.errors import ServerStopped
 
     progress: dict = {}
 
@@ -372,11 +385,27 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
                 camera_live=args.camera_live, discard_frames=args.discard_frames,
                 lut_offset_stepping=args.lut_offset, camera_cache=args.camera_cache,
                 stop_requested=stop,
-                deposit_incomplete=_ask_to_deposit(ask, progress),
+                deposit_incomplete=_ask_to_deposit(ask, progress,
+                                                   resuming=args.resume_from is not None),
             )
-    except CameraCacheUnavailable as exc:
+    except (CameraCacheUnavailable, TargetingError, ResumeError) as exc:
+        # Expected refusals, each before a pattern: one line, not a traceback
+        # (column test 2026-12-18).
         print(f"refused: {exc}")
+        if isinstance(exc, ResumeError) and "allow_unregistered_resume" in str(exc):
+            print("No command-line override exists for an unregistered resume: start a new "
+                  "scan, or resume once the field matches the interrupted scan's survey.")
         return 2
+    except ServerStopped as exc:
+        done, total = progress.get("done") or 0, progress.get("total")
+        where = getattr(exc, "run_directory", None) or progress.get("directory")
+        kept = f"{done}/{total} patterns kept" if total else "no pattern taken"
+        print(f"\nstopped: {exc}\n{kept}"
+              + (f"; resume with --resume-from {where}/store.zarr after clearing the stop"
+                 if done and where else "")
+              + ".\nThe server ended the MDP hold and blanked the beam; the HAADF was not "
+              "moved back, so insert it by hand if you need it.")
+        return 3
     finally:
         if own:
             microscope.close()

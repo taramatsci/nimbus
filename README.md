@@ -43,8 +43,8 @@ the whole package:
 | Deployed at | three institutions, four instruments, two manufacturers, one codebase |
 | Vendor interfaces | PyJEM + FEMTUS (JEOL), AutoScript and COM/TIA (Thermo Fisher) |
 | Hardware-validated | HAADF, point EDS, EDS mapping, selected-area diffraction, an unattended particle loop, and 4D-STEM on the JEOL MDP lookup table (F200, from 2026-11-20) |
-| Run on a microscope, under supervision | the guided JEOL nanobeam session (`nimbus nbd-session`); the alignment itself has so far been done by hand. The JEOL client's wire-schema checks have run against the F200's real replies since 2026-12-04 |
-| Built, not yet run on a microscope | the per-CM nanobeam alignment loop and its camera-judged steps, the watchdog's server-side stop, and the automatic choice of discarded frames for `--camera-live` — tested on a simulated column |
+| Run on a microscope, under supervision | the guided JEOL nanobeam session (`nimbus nbd-session`); the alignment itself has so far been done by hand. The JEOL client's wire-schema checks have run against the F200's real replies since 2026-12-04. The automatic choice of discarded frames for `--camera-live` and `--camera-cache` (F200, 2026-12-17). The watchdog's server-side stop mid-scan, the operator's Ctrl-C and a refused resume (F200, 2026-12-18) |
+| Built, not yet run on a microscope | the per-CM nanobeam alignment loop and its camera-judged steps — tested on a simulated column |
 | Archives | validated against the reference NeXus validator |
 
 Two of the three deployments run with no electronic lab notebook at all, and

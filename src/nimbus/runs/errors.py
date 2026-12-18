@@ -40,6 +40,18 @@ class StageLimiterError(RuntimeError):
     """
 
 
+class ServerStopped(RuntimeError):
+    """The microscope server refused an instruction because a watchdog stop is in force.
+
+    The server has already ended the MDP hold and blanked the beam; it refuses
+    everything but reads, the blanker and the hold's release until
+    ``nimbus watchdog --clear-server-stop``. ``NEEDS_HUMAN``: retrying meets the
+    same refusal, and lifting the stop is the operator's decision. Its own type
+    so a workflow can end the way it does on the operator's Ctrl-C instead of
+    as a crash (column test 2026-12-18).
+    """
+
+
 class AcquisitionError(RuntimeError):
     """An acquisition failed on the instrument side."""
 
@@ -51,6 +63,7 @@ class TransportError(RuntimeError):
 #: Exception type -> disposition. Checked most-specific first.
 _DISPOSITIONS: dict[type[BaseException], Disposition] = {
     StageLimiterError: Disposition.NEEDS_HUMAN,
+    ServerStopped: Disposition.NEEDS_HUMAN,
     TimeoutError: Disposition.RETRY,
     ConnectionError: Disposition.RETRY,
     TransportError: Disposition.RETRY,

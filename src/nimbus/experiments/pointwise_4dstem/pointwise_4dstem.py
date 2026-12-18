@@ -168,6 +168,8 @@ class _HaadfPath:
         self.enabled = bool(enabled) and isinstance(microscope, DetectorMechanics)
         self.settle_s = float(settle_s)
         self.moves: list[tuple[str, str, float]] = []
+        self.restore_tried = False
+        self.left_out = False
         self.initially_inserted: bool | None = (
             bool(microscope.get_detector_inserted()) if self.enabled else None)
 
@@ -187,16 +189,30 @@ class _HaadfPath:
         self.moves.append((why, "in" if inserted else "out", time.time()))
 
     def restore(self) -> None:
-        """Back to where it was found. Never raises: it runs on the failure path."""
-        if not self.enabled or self.initially_inserted is None:
+        """Back to where it was found. Never raises: it runs on the failure path.
+
+        Tried once: the scan and its caller both call this on the way out, and
+        a failed attempt (a stopped server refuses the move) warned twice on
+        2026-12-18. ``left_out`` says the HAADF was not put back.
+        """
+        if not self.enabled or self.initially_inserted is None or self.restore_tried:
             return
+        self.restore_tried = True
         try:
             self.put(self.initially_inserted, "restore the starting position")
         except Exception as exc:  # noqa: BLE001
             import warnings
 
-            warnings.warn(f"could not put the HAADF back: {type(exc).__name__}: {exc}. "
-                          "Check it at the console.", RuntimeWarning, stacklevel=2)
+            from ...runs.errors import ServerStopped
+
+            self.left_out = bool(self.initially_inserted)
+            if isinstance(exc, ServerStopped):
+                warnings.warn("the HAADF was not put back: the server is stopped and refuses "
+                              "detector moves. Insert it by hand if you need it.",
+                              RuntimeWarning, stacklevel=2)
+            else:
+                warnings.warn(f"could not put the HAADF back: {type(exc).__name__}: {exc}. "
+                              "Check it at the console.", RuntimeWarning, stacklevel=2)
 
 
 @dataclass

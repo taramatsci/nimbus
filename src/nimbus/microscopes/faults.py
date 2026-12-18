@@ -49,6 +49,15 @@ def pyjem_timeout(msg_type: str) -> RuntimeError:
         f"(read timeout={PYJEM_TIMEOUT_S})")
 
 
+def server_stopped(msg_type: str, reason: str = "operator: test") -> Exception:
+    """The JEOL server refusing ``msg_type`` under a watchdog stop (2026-12-18 form)."""
+    from ..runs.errors import ServerStopped
+
+    return ServerStopped(
+        f"the microscope server is stopped: {msg_type!r} refused: stopped by the {reason}. "
+        "Clear it with `nimbus watchdog --clear-server-stop` once the instrument is safe.")
+
+
 def stale_server(msg_type: str) -> Exception:
     """A server older than this client: refused before anything is sent."""
     from .server_build import StaleServerError
