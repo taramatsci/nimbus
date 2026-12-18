@@ -37,6 +37,9 @@ class _FakeInstrument:
     def get_detector_inserted(self):
         return True
 
+    def insert_detector(self):
+        return True
+
 
 class _Server:
     """The real ``_dispatch`` and a real ``RunLock`` behind a real REP socket."""
@@ -107,7 +110,8 @@ def test_closing_a_client_frees_the_instrument_for_the_next_one():
         assert server.lock.holder is None
 
         first = F200Microscope.connect("127.0.0.1", port=server.port)
-        first.get_detector_inserted()  # a write: claims the lock
+        first.insert_detector()  # a write: claims the lock (get_detector_inserted
+        # was used until 2026-12-18, when it became a read)
         assert server.lock.holder is not None, "the write did not take the lock"
 
         first.close()
@@ -116,7 +120,7 @@ def test_closing_a_client_frees_the_instrument_for_the_next_one():
         # The real assertion: somebody else can now work.
         second = F200Microscope.connect("127.0.0.1", port=server.port)
         try:
-            assert second.get_detector_inserted() is True
+            assert second.insert_detector() is True
         finally:
             second.close()
 
@@ -127,12 +131,12 @@ def test_a_second_client_is_refused_while_the_first_still_holds_it():
 
     with _Server() as server:
         first = F200Microscope.connect("127.0.0.1", port=server.port)
-        first.get_detector_inserted()
+        first.insert_detector()
 
         second = F200Microscope.connect("127.0.0.1", port=server.port)
         try:
             with pytest.raises(InstrumentBusyError, match="in use by"):
-                second.get_detector_inserted()
+                second.insert_detector()
         finally:
             second.close()
             first.close()
@@ -146,7 +150,7 @@ def test_reads_are_never_blocked_by_someone_elses_run():
     """
     with _Server() as server:
         owner = F200Microscope.connect("127.0.0.1", port=server.port)
-        owner.get_detector_inserted()  # owner holds it
+        owner.insert_detector()  # owner holds it
 
         observer = F200Microscope.connect("127.0.0.1", port=server.port)
         try:
@@ -161,7 +165,7 @@ def test_the_client_releases_when_used_as_a_context_manager():
     """So a script cannot forget, which is how this happened."""
     with _Server() as server:
         with F200Microscope.connect("127.0.0.1", port=server.port) as mic:
-            mic.get_detector_inserted()
+            mic.insert_detector()
             assert server.lock.holder is not None
         assert server.lock.holder is None
 
@@ -176,7 +180,7 @@ def test_an_expired_lease_is_taken_over_without_a_restart():
     """
     with _Server(lock=RunLock(ttl_s=0.4)) as server:
         crashed = F200Microscope.connect("127.0.0.1", port=server.port)
-        crashed.get_detector_inserted()
+        crashed.insert_detector()
         held_by = server.lock.holder
         assert held_by is not None
 
@@ -184,7 +188,7 @@ def test_an_expired_lease_is_taken_over_without_a_restart():
 
         recovered = F200Microscope.connect("127.0.0.1", port=server.port)
         try:
-            assert recovered.get_detector_inserted() is True
+            assert recovered.insert_detector() is True
             assert server.lock.holder != held_by
         finally:
             recovered.close()

@@ -178,6 +178,13 @@ __all__ = [
 ]
 
 
+#: How nimbus's JEOL server words a refusal under a watchdog stop
+#: (``servers/jeol/server.py`` ``serve_one``, and ``WatchdogStop`` raised inside
+#: a long handler). Our own reply format, so matching it is not branching on
+#: vendor error text.
+_SERVER_STOP_PREFIX = "error: WatchdogStop:"
+
+
 class GunMismatchError(RuntimeError):
     """The declared model and the instrument's reported gun disagree.
 
@@ -609,6 +616,15 @@ class JEOLMicroscopeBase:
         else:
             reply = self._transport.send(message)
         message = str(reply.get("reply_message") or "")
+        if message.startswith(_SERVER_STOP_PREFIX):
+            # nimbus's own server refusing under a watchdog stop (its own reply
+            # format, not vendor text): a stop, not a crash.
+            from ...runs.errors import ServerStopped
+
+            raise ServerStopped(
+                f"the microscope server is stopped: "
+                f"{message[len(_SERVER_STOP_PREFIX):].strip()}"
+            )
         if message.startswith("error"):
             raise RuntimeError(
                 f"{msg_type} failed on the microscope server: "

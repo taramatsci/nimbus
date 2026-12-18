@@ -59,6 +59,7 @@ from ...nxem.datacube import DatacubeWriter
 from ...processing.drift import measure_drift
 from ...processing.probe_metrics import measure_disc
 from ...runs import Sink, run_context
+from ...runs.errors import ServerStopped
 from ...runs.storage import archived_run
 from ...runs.teardown import not_masking
 from ...processing.point_timing import PointTimings
@@ -1171,6 +1172,10 @@ def run_lut_4dstem(
                     camera_live=camera_live, discard_frames=discard_frames,
                     lut_offset_stepping=lut_offset_stepping, camera_cache=camera_cache,
                     stop_requested=stop_requested))
+            except ServerStopped as exc:
+                # Where the patterns taken so far are, for the operator's resume.
+                exc.run_directory = getattr(run_files, "directory", None)
+                raise
             finally:
                 haadf.restore()
 

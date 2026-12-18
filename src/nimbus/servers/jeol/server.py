@@ -5939,6 +5939,9 @@ _READ_ONLY = frozenset(
         "get_instrument_state",
         "get_screen_position",
         "get_beam_blanked",
+        # A read; missing until 2026-12-18, so a watchdog stop refused it and the
+        # client could not even ask where the HAADF was.
+        "get_detector_inserted",
         "get_function_mode",
         "get_optics_state",
         "get_beam_camera_settings",
@@ -5957,7 +5960,6 @@ _READ_ONLY = frozenset(
 #: that hung snapshot_rawdata on an instrument that looked fine).
 _KEEPS_MDP_HOLD = _READ_ONLY | frozenset({
     "acquire_ed_at", "mdp_hold_begin", "mdp_hold_end", "acquire_lock",
-    "get_detector_inserted",
 })
 
 

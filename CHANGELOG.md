@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.5.1 — 2026-12-18
+
+Found on the F200 on 2026-12-18, in the first column test of the watchdog's
+server stop, a resume and the targeting check. **The JEOL server changed: re-stage it.**
+
+### Fixed
+
+- **A watchdog server stop no longer ends `nimbus lut-4dstem` in a traceback.**
+  The client recognises its own server's stop (`ServerStopped`, a
+  `RuntimeError`, disposition `NEEDS_HUMAN`) and prints `stopped: <reason>`, the
+  patterns kept, how to resume once the stop is cleared, and that the HAADF was
+  left out. Exit code 3.
+- **A failed targeting check or a refused resume prints one `refused:` line**
+  (exit code 2) instead of a traceback. A resume refused because the surveys do
+  not register now says that no command-line override exists.
+- **The server answers `get_detector_inserted` during a stop.** It is a read
+  and was missing from the read-only set, so the stop refused it. Detector
+  moves stay refused.
+- **The HAADF restore is tried once.** A refused restore warned twice; it now
+  warns once, and says to insert the HAADF by hand when the server is stopped.
+- **A refused resume no longer says "Nothing was acquired"** of a run that
+  keeps its earlier patterns. A run refused before any survey no longer says
+  its survey and targeting readings were saved.
+
+### Documentation
+
+- The README's status table: the watchdog's server stop (stop mid-scan, refusal
+  while stopped, clear) and the automatic discard count have run on the F200.
+
 ## 2.5.0 — 2026-12-18
 
 Held 4D-STEM scans on the F200 take 0.45 s per point instead of 0.53 s and,
