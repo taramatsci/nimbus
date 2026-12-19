@@ -44,7 +44,7 @@ the whole package:
 | Vendor interfaces | PyJEM + FEMTUS (JEOL), AutoScript and COM/TIA (Thermo Fisher) |
 | Hardware-validated | HAADF, point EDS, EDS mapping, selected-area diffraction, an unattended particle loop, and 4D-STEM on the JEOL MDP lookup table (F200, from 2026-11-20) |
 | Run on a microscope, under supervision | the guided JEOL nanobeam session (`nimbus nbd-session`); the alignment itself has so far been done by hand. The JEOL client's wire-schema checks have run against the F200's real replies since 2026-12-04. The automatic choice of discarded frames for `--camera-live` and `--camera-cache` (F200, 2026-12-17). The watchdog's server-side stop mid-scan, the operator's Ctrl-C and a refused resume (F200, 2026-12-18) |
-| Built, not yet run on a microscope | the per-CM nanobeam alignment loop and its camera-judged steps — tested on a simulated column |
+| Built, not yet run on a microscope | the nanobeam alignment as code: the one-step route (default) and the per-CM loop (fallback), and their camera-judged steps — tested on a simulated column |
 | Archives | validated against the reference NeXus validator |
 
 Two of the three deployments run with no electronic lab notebook at all, and
@@ -196,7 +196,18 @@ accepted).
 
 ### Nanobeam alignment and 4D-STEM (JEOL, supervised)
 
-The quasi-parallel STEM alignment runs as a per-CM loop (the operator's
+The quasi-parallel STEM alignment takes the **one-step route** by default
+(the operator's route of 2026-12-17, made the default on 2026-12-18): from the
+regular STEM alignment at CM 0, CM is written straight to the final CM and CL3
+to its recorded value, one write each; in ALIGN over vacuum, with the
+condenser aperture and HAADF out, the spot is condensed with OLf and Beam
+Align 2 (tilt) and Beam Align 1 (centre) are trimmed on it twice; OLf goes
+back, the small aperture goes in and is checked by rocking OLf; back on the
+specimen, the sample is focused with **stage Z only**, the lens state (OLf
+included) staying fixed so the scan scale does, and nimbus records Z.
+Without a CL3 value the operator focuses with CL3 first.
+
+The fallback (`route="per_cm"`) is the per-CM loop (the operator's
 procedure of 2026-12-11): CM is raised in 0x2000 steps from the regular STEM
 alignment at CM 0 up to a final CM (default 0x8000), and at each CM the
 HAADF image is focused with CL3 in MAG, then in ALIGN — the beam in reciprocal
@@ -213,7 +224,7 @@ OLf has no fixed limit: the operator gives the maximum OLf value at the start
 of each run and nimbus writes nothing above it. Without a camera configured,
 the operator judges every step by eye. A completed alignment is kept; when a
 run stops, the operator chooses to restore the column or keep it as it is.
-**The per-CM loop is tested on the simulated column only**; the alignment
+**Both routes are tested on the simulated column only**; the alignment
 used on the instrument so far is done by hand.
 The alignment is one call, `align_nanobeam`, and has its own notebook,
 [`examples/nanobeam_alignment.ipynb`](examples/nanobeam_alignment.ipynb),
@@ -230,7 +241,8 @@ from nimbus.experiments.lut_4dstem import run_lut_4dstem
 
 m = F200Microscope.connect()
 aligned = align_nanobeam(m, ask=input, olf_max=0x9800,   # your maximum OLf
-                         final_cm=0x8000, session_dir="nanobeam-session")
+                         final_cm=0x8000, cl3=0xA500,      # CL3 recorded for this column
+                         session_dir="nanobeam-session")
 assert aligned.completed, aligned.reason
 m.select_function_mode("MAG")
 scan = run_lut_4dstem(m, sample_id="fkf-au-20261111-01", scan_shape=(32, 32),

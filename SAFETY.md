@@ -178,6 +178,12 @@ were run with the operator at the console:
   one tenth of the largest step made by hand on 2026-11-05, to be revised
   after the first runs. CM went to 0x8000 by hand without reaching a limit,
   so the caps limit the size of each write, not where a lens may end up.
+  **One named exception** (user decision 2026-12-18): on the one-step
+  nanobeam route, `OpticsSession.jump_lens` writes CM, and CL3 when its value
+  is given, straight to the recorded target in one write each, as the operator
+  types them in FLC. Only CM and CL3 may jump, and each jump is recorded and
+  restored like any other FLC write. The scan scale was measured on that route
+  (one write each), and a capped ramp may not reach the same lens state.
 - **Workflows change optics only through `OpticsSession`**, which records
   every write and restores the column on exit, including on an exception:
   lenses are released from FLC, deflectors written back, in every function
@@ -191,9 +197,12 @@ were run with the operator at the console:
   window** (the earlier 0x300 window and 0x2000 ceiling were removed,
   2026-12-12): the operator gives the maximum OLf value at the start of every
   run and `OpticsSession` refuses any write above it; a camera rock that would
-  pass it is handed to the operator. Never to focus: the image is focused with
-  CL3 in MAG, and chasing focus with OLf dragged the objective off its
-  reference on 2026-11-05. Unverified on the column: whether the panel's OLf
+  pass it is handed to the operator. Never to focus: chasing focus with OLf
+  dragged the objective off its reference on 2026-11-05, and an OLf refocus
+  moved the scan scale +2.3 % on 2026-12-18. On the one-step route each sample
+  is focused with **stage Z only** and nimbus records Z; if OLf (or CM or CL3)
+  has moved when the operator says the Z focus is done, the step is handed back
+  until it is restored. On the per-CM loop the image is focused with CL3 in MAG. Unverified on the column: whether the panel's OLf
   knob acts while OLf is under FLC (the simulator assumes not).
 - **Never written:** OLc, and the direct `Lens3.SetOLf`/`SetOLc`; probe size (it overwrites CL1/CL2); `Def3.SetScan1/2` and
   `SetStemIS` (they read identical to CLA1/2 even while scanning, so what

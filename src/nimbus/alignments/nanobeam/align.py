@@ -2,8 +2,14 @@
 
 ``align_nanobeam`` is the building block a session calls before a nanobeam
 acquisition: it saves the normal-STEM starting state (the way back), runs the
-per-CM loop (``per_cm_procedure`` through ``AlignmentEngine``) and writes every
-decision to the session folder, also when the run fails. The acquisition after
+alignment through ``AlignmentEngine`` and writes every decision to the session
+folder, also when the run fails.
+
+Two routes (``route``): ``"one_step"``, the default since the user's decision
+of 2026-12-18 (``one_step_procedure``: CM and CL3 typed to their values in one
+write each, BA2/BA1 trimmed on the condensed spot, each sample focused by
+stage Z with the lens state fixed, Z recorded); ``"per_cm"``, the operator's
+per-CM loop of 2026-12-11 (``per_cm_procedure``), kept as the fallback. The acquisition after
 it is the caller's: ``examples/nanobeam_alignment.ipynb`` only aligns;
 ``examples/particle_4dstem.ipynb`` can align first (or point at an earlier
 session folder, ``load_alignment_summary``) and archives the summary with every
@@ -25,7 +31,11 @@ from typing import Any, Callable, Collection
 
 from ..decision_records import DecisionLog
 from .normal_stem import capture_baseline, save_baseline
-from .procedure import PER_CM_FINAL, PER_CM_STEP, AlignmentEngine, EngineResult, per_cm_procedure
+from .procedure import (ONE_STEP_PASSES, PER_CM_FINAL, PER_CM_STEP, AlignmentEngine,
+                        EngineResult, one_step_procedure, per_cm_procedure)
+
+#: The routes ``align_nanobeam`` can take, the default first.
+ROUTES = ("one_step", "per_cm")
 
 #: Written in the session folder, and by ``write_decisions`` beside an archive.
 DECISIONS_FILE = "alignment_decisions.jsonl"
@@ -54,6 +64,15 @@ class NanobeamAlignment:
     judged_by: dict[str, str]
     log: DecisionLog
     engine: EngineResult = field(repr=False)
+    #: "one_step" or "per_cm".
+    route: str = "one_step"
+    #: CL3 as typed by the one-step route, or None (focused by hand / the loop).
+    cl3: int | None = None
+    #: Stage Z read after the Z focus, in µm, or None (not reached, unreadable,
+    #: or the per-CM loop, which focuses with CL3).
+    stage_z_um: float | None = None
+    #: OLf the run started with: the fixed value every rock returned to.
+    olf_reference: int | None = None
 
     def summary(self) -> dict[str, Any]:
         """JSON-able, for an acquisition's ``extra_parameters``."""
@@ -67,6 +86,10 @@ class NanobeamAlignment:
             "session_dir": str(self.session_dir),
             "decisions": DECISIONS_FILE,
             "baseline_warnings": list((self.baseline or {}).get("warnings", [])),
+            "route": self.route,
+            "cl3": None if self.cl3 is None else hex(self.cl3),
+            "olf_reference": None if self.olf_reference is None else hex(self.olf_reference),
+            "stage_z_um": self.stage_z_um,
         }
 
     def write_decisions(self, directory: str | Path) -> Path:
@@ -80,6 +103,14 @@ class NanobeamAlignment:
         return self.log.write_jsonl(Path(directory) / DECISIONS_FILE)
 
 
+def _recorded(log: DecisionLog, decision: str, key: str) -> Any:
+    """The last value of ``key`` the engine recorded with ``decision``, or None."""
+    for r in reversed(log.records):
+        if r.decided_by == "engine" and r.decision == decision and key in r.reasoning:
+            return r.reasoning[key]
+    return None
+
+
 def _judged_by(log: DecisionLog) -> dict[str, str]:
     return {r.step: r.reasoning["judged_by"] for r in log.records
             if r.decision == "step done" and "judged_by" in r.reasoning}
@@ -91,7 +122,10 @@ def align_nanobeam(
     ask: Callable[[str], str],
     olf_max: int,
     session_dir: str | Path,
+    route: str = "one_step",
     final_cm: int = PER_CM_FINAL,
+    cl3: int | None = None,
+    passes: int = ONE_STEP_PASSES,
     cm_step: int = PER_CM_STEP,
     camera: Any = None,
     camera_for: Collection[str] | None = None,
@@ -104,7 +138,14 @@ def align_nanobeam(
     """Align the nanobeam from normal STEM at CM 0 up to ``final_cm``.
 
     Start in MAG on the specimen after the regular STEM alignment at CM 0,
-    small CA and HAADF in (SOP 3.1). ``ask`` puts each handover to the
+    small CA and HAADF in (SOP 3.1).
+
+    ``route="one_step"`` (default): CM jumps to ``final_cm`` and CL3 to
+    ``cl3`` in one write each (``cl3=None``: the operator focuses with CL3),
+    then ``passes`` BA2/BA1 trims on the condensed spot, and the sample is
+    focused by stage Z with OLf left as the run found it; Z is recorded
+    (``stage_z_um``). ``route="per_cm"``: the per-CM loop in ``cm_step``, the
+    fallback; ``cl3`` and ``passes`` do not apply to it. ``ask`` puts each handover to the
     operator (``input`` at the microscope) and must return their answer;
     ``abort`` stops the run, which then asks to restore or keep the column.
 
@@ -122,6 +163,12 @@ def align_nanobeam(
     """
     if olf_max is None:
         raise ValueError("olf_max is required: the largest OLf value nimbus may write")
+    if route not in ROUTES:
+        raise ValueError(f"route must be one of {ROUTES}, not {route!r}")
+    if route == "per_cm" and cl3 is not None:
+        raise ValueError("cl3 is typed only on the one-step route; the per-CM loop focuses with CL3")
+    procedure = (one_step_procedure(final_cm=final_cm, cl3=cl3, passes=passes)
+                 if route == "one_step" else per_cm_procedure(final_cm=final_cm, cm_step=cm_step))
     session = Path(session_dir)
     session.mkdir(parents=True, exist_ok=True)
     decisions = session / DECISIONS_FILE
@@ -139,7 +186,7 @@ def align_nanobeam(
             supervise=supervise if camera is not None else "off",
             olf_max=olf_max, small_cla_hole=small_cla_hole,
             frames_dir=session / FRAMES_DIR, step_caps=step_caps,
-        ).run(per_cm_procedure(final_cm=final_cm, cm_step=cm_step))
+        ).run(procedure)
     finally:
         log.write_jsonl(decisions)        # the record of what was done to the column
 
@@ -147,10 +194,18 @@ def align_nanobeam(
         completed=result.completed, reason=result.reason, stopped_at=result.stopped_at,
         final_cm=final_cm, olf_max=olf_max, session_dir=session, decisions_path=decisions,
         baseline=baseline, baseline_path=baseline_path, judged_by=_judged_by(log),
-        log=log, engine=result,
+        log=log, engine=result, route=route,
+        cl3=None if route != "one_step" or cl3 is None else int(cl3),
+        stage_z_um=_recorded(log, "Z recorded", "stage_z_um"),
+        olf_reference=_olf_reference(log),
     )
     (session / SUMMARY_FILE).write_text(json.dumps(aligned.summary(), indent=1), encoding="utf-8")
     return aligned
+
+
+def _olf_reference(log: DecisionLog) -> int | None:
+    value = _recorded(log, "run started", "olf_reference")
+    return None if value is None else int(value)
 
 
 def load_alignment_summary(session_dir: str | Path) -> dict[str, Any]:
