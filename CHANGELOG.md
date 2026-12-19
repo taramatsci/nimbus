@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.5.2 — 2026-12-18
+
+The 4D-STEM targeting check refused scans whose beam was landing correctly. On
+the F200 on 2026-12-18 it (6 grid points, r ≥ 0.9) failed 6 of its 10 checks
+before a scan although, pooled over all eight archived ladders, the beam landed
+within one survey pixel (7.8 nm) of where it was sent. **The check's default
+changes:** it now draws its ladder from the whole survey field and sets its bar
+from the number of points it probed. Client only: the servers are unchanged.
+
+### Fixed
+
+- **The ladder: 16 points across the survey field, not 6 on the scan grid.**
+  Each is the flattest point near its level, 10 % inside the field's edges and
+  at least 8 survey pixels from the others. A small grid had no contrast to
+  test: a 4×4 grid at 30 nm spanned 11 survey pixels of gold texture. The
+  mapping from survey pixel to beam is one map for the field, so the field tests
+  the grid's points too. The grid's brightest and darkest points are still
+  probed (the ratio test and the carry-over check use them).
+- **The bar is derived, not fixed.** By default the ladder must reach the r that
+  a beam landing somewhere unrelated reaches with probability ≤ 0.001
+  (Student's t, n − 2 degrees of freedom): 0.71 for 16 points, higher if fewer
+  points could be placed (`targeting_min_r`). `--min-targeting-r` /
+  `min_targeting_r` still set it by hand; the record says which
+  (`min_r_source`), with `n_rungs` and `ladder_source`.
+- A failed check's table names each rung's survey position and the bar.
+
+### Known limitation
+
+- On a periodic specimen a beam off by exactly one period reads the same levels
+  and passes. The grid-only ladder had the same blind spot.
+
 ## 2.5.1 — 2026-12-18
 
 Found on the F200 on 2026-12-18, in the first column test of the watchdog's

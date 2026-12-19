@@ -54,11 +54,13 @@ def _targets(scope, n=6):
 
 
 def test_the_ladder_runs_from_dark_to_bright_at_distinct_points():
+    # Since 2026-12-18 the ladder is drawn from the whole survey field
+    # (tests/test_targeting_field_ladder.py); bright and dark stay grid points.
     targets = _targets(_scope())
     ladder = targets["ladder"]
-    assert ladder[0] == targets["dark"] and ladder[-1] == targets["bright"]
+    assert targets["dark"]["grid_index"] is not None
     assert len(ladder) >= 3
-    assert len({tuple(p["grid_index"]) for p in ladder}) == len(ladder)
+    assert len({tuple(p["survey_px"]) for p in ladder}) == len(ladder)
     values = [p["survey_value"] for p in ladder]
     assert values[0] == min(values) and values[-1] == max(values)
 
@@ -182,8 +184,9 @@ def test_the_cli_offers_the_test_and_prints_it():
     from nimbus.tools.lut_4dstem import build_parser, plan_text
 
     args = build_parser().parse_args(["--sample-id", "au-test", "--exposure", "0.1"])
-    assert args.targeting_test == "linear" and args.min_targeting_r == 0.9
-    assert "offset-free" in plan_text(args)
+    # The bar is derived from the rungs probed unless given (2026-12-18).
+    assert args.targeting_test == "linear" and args.min_targeting_r is None
+    assert "offset-free" in plan_text(args) and "across the survey field" in plan_text(args)
     args = build_parser().parse_args(["--sample-id", "au-test", "--exposure", "0.1",
                                       "--targeting-test", "ratio"])
     assert "bright >= 2 x dark" in plan_text(args)

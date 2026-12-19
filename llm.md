@@ -321,8 +321,10 @@ column; not yet run on the microscope.**
   run on the column from 2026-11-20): one MDP survey, then each pattern with
   the beam placed by the MDP lookup table and held through the exposure, in one
   held MDP session. Confirmed three ways, all archived: a **targeting check**
-  before the patterns (a ladder of survey levels probed and fitted, measured =
-  gain × survey + offset, so a HAADF offset cannot fail it; the old
+  before the patterns (16 flat points across the whole survey field probed and
+  fitted, measured = gain × survey + offset, so a HAADF offset cannot fail it;
+  the bar is the r an unrelated beam reaches with probability ≤ 0.001, 0.71 for
+  16 rungs, `targeting_min_r`; the old
   bright/dark ratio is recorded beside it), the same check after, and the
   virtual dark field correlated with the survey. Per point it archives the
   timings, camera stalls, byte-identical (stale) frames and peak counts per
