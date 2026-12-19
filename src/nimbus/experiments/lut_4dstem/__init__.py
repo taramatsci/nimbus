@@ -15,6 +15,7 @@ from .lut_4dstem import (
     run_lut_4dstem,
     take_mdp_survey,
     targeting_check,
+    targeting_min_r,
 )
 
 __all__ = [
@@ -32,4 +33,5 @@ __all__ = [
     "run_lut_4dstem",
     "take_mdp_survey",
     "targeting_check",
+    "targeting_min_r",
 ]
