@@ -247,7 +247,7 @@ server bundle before using the new `acquire_tem_image` route.
 
 ### 5a. The nanobeam alignment and its capture (JEOL)
 
-The F200 quasi-parallel STEM alignment (the per-CM loop, operator's procedure of 2026-12-11) as code, layered so
+The F200 quasi-parallel STEM alignment (the one-step route by default since 2026-12-18; the per-CM loop of 2026-12-11 as the fallback) as code, layered so
 that each layer has one job and nothing above the controllers decides by
 anything other than a measurement. **Built and tested on the simulated
 column; not yet run on the microscope.**
@@ -290,9 +290,15 @@ column; not yet run on the microscope.**
   to the operator as a possibly stale frame.
 - **The SOP as data** (`alignments/nanobeam/procedure.py`): `StepSpec`s run by
   `AlignmentEngine`, with handovers, `on_fail` edges and a loop guard.
-  `per_cm_procedure(final_cm=0x8000)` is the procedure (SOP 3.1–3.14 once per CM,
+  `one_step_procedure(final_cm=0x8000, cl3=...)` is the default (SOP §3-short): CM and CL3
+  in one `OpticsSession.jump_lens` write each (the named exception to the step caps; only
+  CM/CL3), two BA2/BA1 passes on the OLf-condensed spot, the CA out and back in with its
+  OLf-rock check, PLA untouched, then `z_focus` in MAG: the operator focuses with stage Z,
+  nimbus records Z (`stage_z_um` in the summary) and hands the step back if OLf left its
+  reference or CM/CL3 their typed values. `align_nanobeam(route="one_step"|"per_cm")`.
+  `per_cm_procedure(final_cm=0x8000)` is the fallback (SOP 3.1–3.14 once per CM,
   0x2000 steps from CM 2000; CM 0 is the regular STEM alignment); `nimbus nbd-session`
-  s12 and `align_nanobeam` (`alignments/nanobeam/align.py`, run alone in `examples/nanobeam_alignment.ipynb`) run it. By hand: CL3 focus on the HAADF image (MAG), the moves
+  s12 runs it, and `align_nanobeam` (`alignments/nanobeam/align.py`, run alone in `examples/nanobeam_alignment.ipynb`) on `route="per_cm"`. By hand: CL3 focus on the HAADF image (MAG), the moves
   to vacuum and back, the OLf condense, the CL stigmator. **OLf back:** nimbus undoes its
   own OLf writes; if the operator moved the knob it asks them to turn it back (or writes
   the reference under FLC on `write`, and frees the knob before the next by-hand OLf step),

@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+The nanobeam alignment takes the operator's **one-step route** by default
+(user decision 2026-12-18). The scan scale reached by that route was the same
+on two days (1.72× nominal at CM 8000, CL3 A500, 100k). **`align_nanobeam`'s
+default changes**: pass `route="per_cm"` for the per-CM loop. Mock only: neither
+route has run on the column. The JEOL server is unchanged.
+
+### Added
+
+- **`one_step_procedure`** (SOP §3-short). CM goes straight to the final CM,
+  and CL3 to the value you give (`cl3=`), in one write each; without `cl3` you
+  focus with CL3. In ALIGN over vacuum, with the CA and HAADF out, you condense
+  with OLf and BA2/BA1 are trimmed twice (`passes=`). The CA goes back in and is
+  checked by an OLf rock. PLA is not touched.
+- **Focus by stage Z, Z recorded.** On the specimen you focus with stage Z only,
+  and nimbus reads Z (`stage_z_um` in the alignment summary). If OLf has left
+  the value the run started with, or CM/CL3 their typed values, the step is
+  handed back until they are restored. An OLf refocus moved the scale by +2.3 %
+  on 2026-12-18.
+- **`OpticsSession.jump_lens`**: CM or CL3 in one FLC write to a recorded
+  target, past the step cap. This is the one named exception to the caps: only
+  CM and CL3, each jump recorded and restored like any FLC write.
+- `align_nanobeam(route=..., cl3=..., passes=...)`. The summary carries
+  `route`, `cl3`, `olf_reference` and `stage_z_um`. Both example notebooks
+  have `ROUTE` and `CL3`.
+
+### Documentation
+
+- SAFETY.md: the jump exception, and focus by Z with the lens state fixed. The
+  README and llm.md describe the one-step route as the default and the per-CM
+  loop as the fallback. `nimbus nbd-session` s12 still runs the per-CM loop.
+
 ## 2.5.2 — 2026-12-18
 
 The 4D-STEM targeting check refused scans whose beam was landing correctly. On

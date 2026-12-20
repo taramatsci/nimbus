@@ -9,6 +9,11 @@ place a workflow does that, so that three things are true of every run:
    step made by hand on the F200 on 2026-11-05 -- to be revisited after the
    first runs on the instrument. They are caps per write, not limits on where a
    knob may end up: a larger move is several writes, each read back.
+   **One exception, named:** :meth:`OpticsSession.jump_lens` takes CM or CL3
+   to a recorded target in one write, as the operator does in the one-step
+   nanobeam route (user decision 2026-12-18: the scale measured on that route
+   came from a single FLC write, and ramp vs jump is not known to be the same
+   state). It is recorded as a jump.
 2. **The column is put back** when the session ends, however it ends. A lens
    that started off FLC is released (the dialogue's Reset), which returns it to
    its preset without needing any remembered value; a lens that started under
@@ -106,6 +111,9 @@ SHARED_DEFLECTORS = ("BA1", "BA2")
 PER_MODE_DEFLECTORS = ("CL_STIG", "PLA")
 
 WRITABLE_LENSES = ("CL1", "CL2", "CL3", "CM", "OLf")
+
+#: Lenses :meth:`OpticsSession.jump_lens` may take to a target in one write.
+JUMP_LENSES = ("CM", "CL3")
 
 
 #: Warn when a deflector comes this close to either end of the 16-bit range.
@@ -296,6 +304,24 @@ class OpticsSession:
         while current != int(target):
             current += max(-cap, min(cap, int(target) - current))
             reply = self.set_lens(name, current, why=why)
+        return reply
+
+    def jump_lens(self, name: str, target: int, why: str = "") -> dict:
+        """Take CM or CL3 to a recorded ``target`` in one FLC write, past the step cap.
+
+        The one-step nanobeam route (operator 2026-12-17, decided 2026-12-18)
+        types CM and CL3 straight to their values; a capped ramp is a different
+        route, and the scale measured on the jump may not hold for it. Only the
+        lenses in :data:`JUMP_LENSES` may jump; OLf has its own bound
+        (:meth:`set_lens`). Restored like any other FLC write.
+        """
+        self._require_entered()
+        if name not in JUMP_LENSES:
+            raise OpticsStepError(f"{name} may not jump past its step cap; only {JUMP_LENSES} may.")
+        if not 0 <= int(target) <= _DAC_MAX:
+            raise OpticsStepError(f"{name} {int(target):#x} is outside the DAC range; not written.")
+        reply = self.microscope.set_lens_flc(name, int(target))
+        self._record("jump_lens_flc", name, why, reply)
         return reply
 
     def move_deflector(self, name: str, x: int, y: int, why: str = "") -> dict | None:

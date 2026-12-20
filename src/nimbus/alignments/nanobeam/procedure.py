@@ -10,6 +10,14 @@ spot in halo) and the centring (BA1) on it, return OLf, put the CA back and
 check it with an OLf rock, centre with PLA; then MAG, HAADF in, a CL3
 touch-up. CM 0 is the regular STEM alignment, done before.
 
+:func:`one_step_procedure` is the **one-step route** (operator 2026-12-17, SOP
+§3-short; the default of ``align_nanobeam`` since 2026-12-18): CM straight to
+the final CM and CL3 to its recorded value in one write each (``jump_lens``,
+the one named exception to the step caps), the same ALIGN work on the
+condensed spot (BA2/BA1 trimmed twice, no PLA), and the sample focused by
+stage Z with the lens state fixed (``z_focus``: Z read and recorded; the step
+is handed back if OLf, CM or CL3 moved). The per-CM loop is its fallback.
+
 :func:`nanobeam_procedure` (the CM ramp in ALIGN alone, SOP v0.2 6.2–6.6) is
 **superseded and wrong for the F200**: it read ALIGN as a real-space probe and
 focused there with CL3. It is kept only as the engine's test fixture.
@@ -108,9 +116,11 @@ CONTROLLER_KINDS = ("centre", "tilt", "focus", "stigmation", "aperture")
 #: in MAG, per-CM loop 3.2/3.14), ``olf_condense`` (OLf to the smallest spot,
 #: 3.7), ``stig_check`` (CL stigmator on the condensed spot, 3.8: the
 #: stigmation controller scans CL3, which is not used in ALIGN).
-BY_HAND_KINDS = ("condense", "haadf_focus", "olf_condense", "stig_check")
+#: ``z_focus`` (the HAADF image focused with stage Z only, the lens state
+#: fixed; one-step route, user 2026-12-18): nimbus reads and records Z.
+BY_HAND_KINDS = ("condense", "haadf_focus", "olf_condense", "stig_check", "z_focus")
 JUDGED_KINDS = CONTROLLER_KINDS + BY_HAND_KINDS
-KINDS = JUDGED_KINDS + ("operator", "set_lens", "set_aperture", "retract_detector",
+KINDS = JUDGED_KINDS + ("operator", "set_lens", "jump_lens", "set_aperture", "retract_detector",
                         "insert_detector", "olf_back", "copy_to_mag", "round_trip")
 SUPERVISION = ("off", "step", "move")
 
@@ -133,6 +143,9 @@ _BY_HAND = {
                   "width)."),
     "stig_check": ("If the condensed spot is elliptical, make it round with the CL "
                    "stigmator; otherwise leave it."),
+    "z_focus": ("Focus the HAADF image on the specimen with the stage height (Z) only "
+                "(scan on). Do not touch OLf or CL3: the lens state stays fixed, so the "
+                "scan scale does. nimbus records Z for this sample."),
 }
 
 #: What a camera step will do, said before it starts under supervision.
@@ -341,6 +354,96 @@ def per_cm_procedure(*, final_cm: int = PER_CM_FINAL,
     names = [s.name for s in steps]
     if len(set(names)) != len(names):
         raise AssertionError("step names must be unique")
+    return steps
+
+
+#: How many BA2 → BA1 passes the one-step route makes on the condensed spot.
+ONE_STEP_PASSES = 2
+
+
+def one_step_procedure(*, final_cm: int = PER_CM_FINAL, cl3: int | None = None,
+                       passes: int = ONE_STEP_PASSES) -> list[StepSpec]:
+    """The one-step nanobeam route (operator 2026-12-17, F200 NBD SOP §3-short) as data.
+
+    The default route of ``align_nanobeam`` since the user's decision of
+    2026-12-18; :func:`per_cm_procedure` is the fallback. From the regular
+    STEM alignment at CM 0 (MAG, on the specimen, small CA in, HAADF in):
+
+    ======  =====  ==========================================  ==================
+    SOP     mode   step                                        by
+    ======  =====  ==========================================  ==================
+    3s.1    MAG    CM straight to ``final_cm``, one FLC write  nimbus
+    3s.2    MAG    CL3 typed to ``cl3``, one FLC write         nimbus
+                   (no ``cl3``: focus the HAADF with CL3)      operator
+    3.3     MAG    move to a nearby vacuum region              operator
+    3.5     ALIGN  HAADF out, CA out                           nimbus or operator
+    3.6     ALIGN  rock OLf: symmetric?                        operator
+    3.7     ALIGN  OLf to the smallest spot, held              operator
+    3s.3-5  ALIGN  BA2 spot-in-halo, BA1 centre, ``passes``×   camera or operator
+    3.8     ALIGN  CL stig on the condensed spot, if needed    operator
+    3.9     ALIGN  OLf back to the reference                   nimbus
+    3.10    ALIGN  small CA in                                 nimbus or operator
+    3.11    ALIGN  rock OLf: the beam must not move (CA)       camera or operator
+    3.12    ALIGN  OLf back to the reference                   nimbus
+    3s.6    MAG    back to the specimen, HAADF in              operator / nimbus
+    3s.7    MAG    focus with stage Z only; Z recorded         operator / nimbus
+    ======  =====  ==========================================  ==================
+
+    The lens state is fixed (user 2026-12-18): OLf stays where the CM 0
+    alignment left it (every rock and condense returns to it) and each sample
+    is focused by stage height, so the scan scale measured in this state holds.
+    PLA is not touched: it was not on 2026-12-17.
+    """
+    final_cm, passes = int(final_cm), int(passes)
+    if not 0 < final_cm <= 0xFFFF:
+        raise ValueError(f"final CM {final_cm:#x} is outside 0x1..0xFFFF")
+    if cl3 is not None and not 0 < int(cl3) <= 0xFFFF:
+        raise ValueError(f"CL3 {int(cl3):#x} is outside 0x1..0xFFFF")
+    if passes < 1:
+        raise ValueError("passes must be at least 1")
+    fixed = {"CM": final_cm, **({"CL3": int(cl3)} if cl3 is not None else {})}
+    steps = [
+        StepSpec("start_state", "2", "operator", "MAG",
+                 instruction="Start state: the regular STEM alignment is done at CM 0; MAG, "
+                             "on the specimen, small (10 µm) condenser aperture in, HAADF in, "
+                             "scan on."),
+        StepSpec("cm_jump", "3s.1", "jump_lens", "MAG", params={"lens": "CM", "value": final_cm}),
+        (StepSpec("cl3_typed", "3s.2", "jump_lens", "MAG", params={"lens": "CL3", "value": int(cl3)})
+         if cl3 is not None else StepSpec("cl3_focus", "3s.2", "haadf_focus", "MAG")),
+        StepSpec("to_vacuum", "3.3", "operator", "MAG",
+                 instruction="Move to a nearby vacuum region."),
+        StepSpec("haadf_out", "3.5", "retract_detector", "Alignment",
+                 instruction="Retract the HAADF detector."),
+        StepSpec("ca_out", "3.5", "set_aperture", "Alignment",
+                 params={"aperture": "CLA", "hole": 0},
+                 instruction="Take the condenser aperture out. The whole beam should "
+                             "be on the screen camera."),
+        StepSpec("rock_check", "3.6", "operator", "Alignment", params={"olf": True},
+                 instruction="Rock OLf, mostly in 0x1000 steps: does the beam expand and "
+                             "contract symmetrically? (Asymmetry is corrected with BA2 on "
+                             "the condensed spot next.)"),
+        StepSpec("olf_condense", "3.7", "olf_condense", "Alignment"),
+    ]
+    for p in range(1, passes + 1):
+        tag = "" if p == 1 else f"_{p}"
+        steps += [
+            StepSpec(f"tilt{tag}", "3s.3", "tilt", "Alignment", params={"rock": 0}),
+            StepSpec(f"centre{tag}", "3s.4", "centre", "Alignment"),
+        ]
+    steps += [
+        StepSpec("stig", "3.8", "stig_check", "Alignment"),
+        StepSpec("olf_back", "3.9", "olf_back", "Alignment"),
+        StepSpec("ca_in", "3.10", "set_aperture", "Alignment",
+                 params={"aperture": "CLA", "hole": "small"},
+                 instruction="Put the small (10 µm) condenser aperture back in."),
+        StepSpec("aperture_check", "3.11", "aperture", "Alignment", max_attempts=4),
+        StepSpec("olf_back_2", "3.12", "olf_back", "Alignment"),
+        StepSpec("to_specimen", "3s.6", "operator", "MAG",
+                 instruction="Move back to the specimen."),
+        StepSpec("haadf_in", "3s.6", "insert_detector", "MAG",
+                 instruction="Insert the HAADF detector."),
+        StepSpec("z_focus", "3s.7", "z_focus", "MAG", params={"fixed": fixed}),
+    ]
     return steps
 
 
@@ -571,6 +674,19 @@ class AlignmentEngine:
             optics.move_lens(spec.params["lens"], int(spec.params["value"]),
                              why=f"{spec.name} (SOP {spec.sop})")
             return "ok", ""
+        if spec.kind == "jump_lens":
+            self._focus_fit = None
+            lens, value = spec.params["lens"], int(spec.params["value"])
+            before = int(optics.state()["lenses"][lens]["value"])
+            optics.jump_lens(lens, value, why=f"{spec.name} (SOP {spec.sop}): one write")
+            after = int(optics.state()["lenses"][lens]["value"])
+            self._engine(optics, spec.name, f"{lens} jumped", sop=spec.sop, lens=lens,
+                         before=hex(before), target=hex(value), after=hex(after))
+            if after != value:
+                return "failed", f"{lens} reads {after:#06x} after the jump, not {value:#06x}"
+            return "ok", ""
+        if spec.kind == "z_focus":
+            return self._z_focus(optics, spec)
         if spec.kind == "set_aperture":
             return self._set_aperture(optics, spec)
         if spec.kind == "retract_detector":
@@ -666,6 +782,39 @@ class AlignmentEngine:
         if spec.kind == "haadf_focus" and spec.params.get("touch_up"):
             text = "If needed, a slight CL3 touch-up of the HAADF image. " + text
         return ("ok", "") if self._operator_does(optics, spec, text) else ("abort", "aborted")
+
+    def _z_focus(self, optics: OpticsSession, spec: StepSpec) -> tuple[str, str]:
+        """3s.7: the operator focuses with stage Z; nimbus records Z and holds the lenses.
+
+        The lens state is fixed (user 2026-12-18): if OLf has left the reference,
+        or CM/CL3 their recorded values, the step goes back to the operator,
+        because a refocus by OLf moved the scan scale +2.3 % on 2026-12-18.
+        """
+        self._judge = "operator"
+        status, message = self._by_hand(optics, spec)
+        if status != "ok":
+            return status, message
+        lenses = optics.state()["lenses"]
+        want = {"OLf": optics.olf_reference, **spec.params.get("fixed", {})}
+        moved = {name: f"{int(lenses[name]['value']):#06x} (should be {int(value):#06x})"
+                 for name, value in want.items() if int(lenses[name]["value"]) != int(value)}
+        z_um = None
+        reader = getattr(self.microscope, "get_stage_position", None)
+        if callable(reader):
+            try:
+                z_um = round(float(reader().z) * 1e6, 3)
+            except Exception as exc:  # noqa: BLE001 - an unreadable Z is recorded, not fatal
+                self._engine(optics, spec.name, "Z not readable", error=f"{type(exc).__name__}: {exc}")
+        self._engine(optics, spec.name, "Z recorded" if z_um is not None else "Z not recorded",
+                     sop=spec.sop, stage_z_um=z_um,
+                     olf=hex(int(lenses["OLf"]["value"])),
+                     **{name.lower(): hex(int(lenses[name]["value"])) for name in ("CM", "CL3")},
+                     lens_state_moved=moved)
+        if moved:
+            shown = "; ".join(f"{k} {v}" for k, v in moved.items())
+            return "handover", (f"the lens state moved during the Z focus: {shown}. Put it back "
+                                "and focus with stage Z only")
+        return "ok", ""
 
     def _olf_limit_note(self, optics: OpticsSession) -> str:
         if optics.olf_max is None:
