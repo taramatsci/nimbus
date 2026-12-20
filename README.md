@@ -268,9 +268,10 @@ nimbus lut-4dstem --sample-id fkf-au-20261120-01 --scan-shape 10x10 \
 nimbus check-points <run directory>     # the stalled or stale points, against their neighbours
 ```
 
-Before any pattern, a ladder of survey points is probed and fitted against the
-survey (offset- and gain-free), and the scan refuses if the beam does not land
-where the survey says. Ctrl-C stops after the pattern in hand and keeps the
+Before any pattern, a ladder of 16 points across the survey field is probed and
+fitted against the survey (offset- and gain-free), and the scan refuses if the
+beam does not land where the survey says: if r stays below the value a beam
+landing somewhere unrelated would reach 1 time in 1000 (0.71 for 16 points). Ctrl-C stops after the pattern in hand and keeps the
 data.
 
 Three options make each point faster, all off by default. Together they took a

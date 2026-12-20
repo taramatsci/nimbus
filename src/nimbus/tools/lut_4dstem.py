@@ -93,8 +93,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="linear (default): a ladder of survey levels fitted against "
                         "the probe, blind to the HAADF offset and gain; ratio: the "
                         "original bright >= N x dark, which a HAADF pedestal defeats")
-    parser.add_argument("--min-targeting-r", type=float, default=0.9,
-                        help="Pearson r the ladder must reach for the linear test")
+    parser.add_argument("--min-targeting-r", type=float, default=None,
+                        help="Pearson r the ladder must reach for the linear test. Default: "
+                        "derived from the rungs probed, so a beam landing somewhere unrelated "
+                        "passes with probability <= 0.001 (0.71 for the full 16 rungs)")
     parser.add_argument("--allow-failed-targeting", action="store_true")
     parser.add_argument("--max-saturated-fraction", type=float, default=1e-4)
     parser.add_argument("--max-gb", type=float, default=4.0, metavar="GB",
@@ -150,7 +152,7 @@ def plan_text(args: argparse.Namespace) -> str:
         f"  survey      : MDP, {args.survey_shape[0]}x{args.survey_shape[1]}, "
         f"{args.survey_dwell:g} s dwell, HAADF IN",
         "  targeting   : "
-        + (f"ladder r >= {args.min_targeting_r:g} against the survey (offset-free)"
+        + (_ladder_plan(args.min_targeting_r)
            if args.targeting_test == "linear"
            else f"bright >= {args.min_targeting_ratio:g} x dark")
         + ", else "
@@ -264,6 +266,19 @@ class OperatorStop:
         import signal
 
         signal.signal(signal.SIGINT, self._previous)
+
+
+def _ladder_plan(min_r: float | None) -> str:
+    from ..experiments.lut_4dstem.lut_4dstem import (
+        MIN_TARGETING_R,
+        TARGETING_FALSE_PASS,
+        TARGETING_POINTS,
+    )
+
+    bar = (f"r >= {min_r:g} (set)" if min_r is not None
+           else f"r >= {MIN_TARGETING_R:g} (a misplaced beam passes <= {TARGETING_FALSE_PASS:g})")
+    return (f"ladder of {TARGETING_POINTS} points across the survey field, {bar}, "
+            "offset-free")
 
 
 def _watch_root() -> Any:

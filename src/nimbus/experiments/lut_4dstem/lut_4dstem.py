@@ -11,13 +11,16 @@ User decisions (2026-11-16, 2026-11-18):
 - **The beam holds the LUT position during a TVCAM_B exposure** (operator,
   2026-11-18). It is still confirmed, three ways, all recorded:
 
-  1. *Targeting, before the patterns*: a ladder of grid points from the
-     darkest to the brightest in the survey is probed with
-     ``acquire_signal_at`` and fitted against the survey, measured = gain x
-     survey + offset; the run refuses unless the fit is positive with
-     ``r >= min_targeting_r`` (2026-12-01, 13c: offset-free, since a HAADF
-     pedestal defeated the original bright/dark ratio on 2026-11-26). The
-     ratio is still recorded, and ``targeting_test="ratio"`` restores it.
+  1. *Targeting, before the patterns*: a ladder of survey positions from the
+     darkest to the brightest of the whole field (2026-12-18; until then only
+     grid points) is probed with ``acquire_signal_at`` and fitted against the
+     survey, measured = gain x survey + offset; the run refuses unless the fit
+     is positive with ``r`` above the bar for that many rungs
+     (``targeting_min_r``: a beam landing somewhere unrelated passes with
+     probability <= ``TARGETING_FALSE_PASS``) or ``min_targeting_r`` if given
+     (2026-12-01, 13c: offset-free, since a HAADF pedestal defeated the
+     original bright/dark ratio on 2026-11-26). The ratio is still recorded,
+     and ``targeting_test="ratio"`` restores it.
   2. *Targeting, after*: if the HAADF is back in at the end, the same
      points are probed again -- the mapping held over the run.
   3. *Hold, over the whole scan*: the virtual dark and bright fields built
@@ -238,58 +241,130 @@ def _sample(image: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> np.ndarray
 # --- the confirmations ----------------------------------------------------------
 
 
-#: Points on the targeting ladder (2026-12-01, 13c): bright, dark and evenly
-#: spaced survey levels between them.
-TARGETING_POINTS = 6
+#: Rungs on the targeting ladder. 6 from 2026-12-01 (13c); 16 from 2026-12-18,
+#: when eight ladders on an F200 cross-grating showed the beam landing within
+#: one survey pixel of where it was sent while r >= 0.9 over 6 rungs still
+#: failed 6 of 10 checks before a scan. Few rungs make Pearson r too noisy to
+#: set a strict bar.
+TARGETING_POINTS = 16
 
-#: Pearson r the probed ladder must reach against the survey (13c).
-MIN_TARGETING_R = 0.9
+#: The chance, at most, that a beam landing somewhere unrelated to the survey
+#: passes the ladder test (one-sided, Pearson r of independent pairs).
+TARGETING_FALSE_PASS = 1e-3
+
+#: The r a ladder of n rungs must reach so that a beam landing somewhere
+#: unrelated passes with probability <= ``TARGETING_FALSE_PASS``: the critical
+#: value of Student's t with n - 2 degrees of freedom, r = t / sqrt(t^2 + n - 2).
+#: Precomputed because scipy is not on the acquisition path;
+#: ``tests/test_targeting_field_ladder.py`` recomputes it.
+_MIN_R_FOR_RUNGS = {
+    3: 1.0, 4: 0.998, 5: 0.9859, 6: 0.9633, 7: 0.935, 8: 0.9049, 9: 0.8751,
+    10: 0.8467, 11: 0.8199, 12: 0.795, 13: 0.7717, 14: 0.7501, 15: 0.7301,
+    16: 0.7114, 17: 0.694, 18: 0.6777, 19: 0.6624, 20: 0.6481,
+}
+
+
+def targeting_min_r(n_rungs: int) -> float:
+    """The r a ladder of ``n_rungs`` must reach (``TARGETING_FALSE_PASS``)."""
+    n = int(n_rungs)
+    if n < 3:
+        return 1.0
+    return _MIN_R_FOR_RUNGS[min(n, max(_MIN_R_FOR_RUNGS))]
+
+
+#: The bar of the full ladder, for the plan text and the record.
+MIN_TARGETING_R = targeting_min_r(TARGETING_POINTS)
 
 #: The targeting tests: ``linear`` is offset-free (13c); ``ratio`` is the
 #: original bright >= min_ratio x dark, which a HAADF pedestal defeats.
 TARGETING_TESTS = ("linear", "ratio")
 
+#: Ladder rungs are taken this far (a fraction of each side) inside the survey's
+#: edges, away from the raster's turn-around, and at least this many survey
+#: pixels apart (four smoothing sigmas), so neighbouring rungs are not one
+#: smoothed patch read twice.
+LADDER_MARGIN = 0.1
+LADDER_MIN_SEPARATION_PX = 4.0 * SMOOTH_SIGMA_PX
+
 
 def pick_targets(survey: HAADFFrame, rows: np.ndarray, cols: np.ndarray,
                  n_points: int = TARGETING_POINTS) -> dict[str, Any]:
-    """The brightest and darkest grid point in the (smoothed) survey, plus a ladder.
+    """The grid's brightest and darkest point, and a ladder over the whole survey field.
 
-    The ladder (2026-12-01, 13c) is ``n_points`` grid points at evenly spaced
-    survey levels from the darkest to the brightest, each the flattest grid
-    point near its level (least local gradient), so a probe a little off its
-    point still reads its level. The first rung is ``dark``, the last ``bright``.
+    ``bright`` and ``dark`` are grid points (the carry-over check takes
+    patterns there). The ladder (2026-12-18) is ``n_points`` survey positions
+    anywhere in the field, inside ``LADDER_MARGIN``, at evenly spaced levels of
+    the smoothed survey from its 2nd to its 98th percentile, each the flattest
+    candidate near its level and at least ``LADDER_MIN_SEPARATION_PX`` from the
+    others. The mapping from survey pixel to beam position is one map for the
+    whole field, so testing it across the field tests the grid's points too,
+    and the field has the contrast a small grid lacks (on 2026-12-18 a 4x4 grid
+    at 30 nm spanned 11 survey pixels of a gold texture).
+
+    Limitation: on a periodic specimen a beam off by exactly one period reads
+    the same levels and passes. The previous grid-only ladder had the same blind
+    spot.
     """
     smooth = _smoothed(survey.image)
     values = _sample(smooth, rows, cols)
-    gy, gx = np.gradient(smooth)
-    slope = _sample(np.hypot(gy, gx), rows, cols)
     bright = np.unravel_index(int(np.argmax(values)), values.shape)
     dark = np.unravel_index(int(np.argmin(values)), values.shape)
     shape = np.asarray(survey.image).shape
     k = int(getattr(survey, "rot90_k", 0))
 
-    def point(i: int, j: int) -> dict[str, Any]:
+    def grid_point(i: int, j: int) -> dict[str, Any]:
         px = (float(rows[i]), float(cols[j]))
         return {"grid_index": [int(i), int(j)], "survey_px": list(px),
                 "survey_value": float(values[i, j]), "lut": list(lut_position(*px, shape, k))}
 
-    out: dict[str, Any] = {"bright": point(*bright), "dark": point(*dark)}
-    lo, hi = float(values[dark]), float(values[bright])
-    flat = values.ravel()
-    band = max((hi - lo) / max(2 * (n_points - 1), 1), 1e-12)
-    chosen = [tuple(dark)]
-    for level in np.linspace(lo, hi, max(int(n_points), 2))[1:-1]:
-        near = np.flatnonzero(np.abs(flat - level) <= band)
-        if near.size == 0:
-            near = np.array([int(np.argmin(np.abs(flat - level)))])
-        best = near[np.argmin(slope.ravel()[near])]
-        ij = np.unravel_index(int(best), values.shape)
-        if ij not in chosen:
-            chosen.append(ij)
-    if tuple(bright) not in chosen:
-        chosen.append(tuple(bright))
-    out["ladder"] = [point(*ij) for ij in chosen]
+    out: dict[str, Any] = {"bright": grid_point(*bright), "dark": grid_point(*dark)}
+    out["ladder"] = _field_ladder(smooth, shape, k, int(n_points))
+    out["ladder_source"] = "survey field"
     return out
+
+
+def _field_ladder(smooth: np.ndarray, shape: tuple[int, ...], k: int,
+                  n_points: int) -> list[dict[str, Any]]:
+    """``n_points`` flat survey positions at evenly spaced levels across the field."""
+    gy, gx = np.gradient(smooth)
+    slope = np.hypot(gy, gx)
+    n_rows, n_cols = smooth.shape
+    step = max(1, int(min(n_rows, n_cols) // 64))
+    r0, c0 = int(np.ceil(LADDER_MARGIN * n_rows)), int(np.ceil(LADDER_MARGIN * n_cols))
+    rr, cc = np.meshgrid(np.arange(r0, n_rows - r0, step), np.arange(c0, n_cols - c0, step),
+                         indexing="ij")
+    rr, cc = rr.ravel(), cc.ravel()
+    level = smooth[rr, cc]
+    flat = slope[rr, cc]
+    lo, hi = (float(v) for v in np.percentile(level, [2, 98]))
+    n = max(int(n_points), 2)
+    band = max((hi - lo) / max(2 * (n - 1), 1), 1e-12)
+    chosen: list[int] = []
+
+    def far_enough(idx: np.ndarray) -> np.ndarray:
+        ok = np.ones(idx.size, dtype=bool)
+        for c in chosen:
+            ok &= np.hypot(rr[idx] - rr[c], cc[idx] - cc[c]) >= LADDER_MIN_SEPARATION_PX
+        return ok
+
+    every = np.arange(rr.size)
+    for target in np.linspace(lo, hi, n):
+        near = every[np.abs(level - target) <= band]
+        near = near[far_enough(near)]
+        if near.size == 0:
+            free = every[far_enough(every)]
+            if free.size == 0:
+                break
+            near = free[[int(np.argmin(np.abs(level[free] - target)))]]
+        chosen.append(int(near[np.argmin(flat[near])]))
+
+    ladder = []
+    for c in chosen:
+        px = (float(rr[c]), float(cc[c]))
+        ladder.append({"grid_index": None, "survey_px": list(px),
+                       "survey_value": float(level[c]),
+                       "lut": list(lut_position(*px, shape, k))})
+    return ladder
 
 
 def _linear_fit(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
@@ -306,7 +381,7 @@ def _linear_fit(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
 
 def targeting_check(microscope: Any, targets: dict[str, Any], *, min_ratio: float,
                     dwell: float, samples: int, test: str = "linear",
-                    min_r: float = MIN_TARGETING_R) -> dict[str, Any]:
+                    min_r: float | None = None) -> dict[str, Any]:
     """Probe the targets and judge whether the beam lands where the survey says.
 
     ``linear`` (default, 2026-12-01, 13c): every ladder point is probed and
@@ -320,6 +395,10 @@ def targeting_check(microscope: Any, targets: dict[str, Any], *, min_ratio: floa
 
     ``ratio``: the original test, bright >= ``min_ratio`` x dark. Both are
     recorded either way; ``test`` decides ``passed``.
+
+    ``min_r`` None (the default, 2026-12-18) takes the bar from the number of
+    rungs actually probed, ``targeting_min_r(n)``: the r that a beam landing
+    somewhere unrelated reaches with probability <= ``TARGETING_FALSE_PASS``.
     """
     if test not in TARGETING_TESTS:
         raise ValueError(f"targeting test must be one of {TARGETING_TESTS}, got {test!r}")
@@ -333,11 +412,18 @@ def targeting_check(microscope: Any, targets: dict[str, Any], *, min_ratio: floa
     ratio_passed = bool(bright > dark and ratio >= min_ratio)
     survey = [float(p["survey_value"]) for p in ladder]
     slope, offset, r = _linear_fit(np.array(survey), np.array(measured))
+    derived = min_r is None
+    if derived:
+        min_r = targeting_min_r(len(ladder))
     linear_passed = bool(len(ladder) >= 3 and slope > 0 and r >= min_r)
     return {"signal_bright": bright, "signal_dark": dark, "ratio": ratio,
             "min_ratio": float(min_ratio), "ratio_passed": ratio_passed,
             "ladder_survey": survey, "ladder_signal": measured,
             "gain": slope, "offset": offset, "r": r, "min_r": float(min_r),
+            "n_rungs": len(ladder), "min_r_source": (
+                f"derived: false pass <= {TARGETING_FALSE_PASS:g} at {len(ladder)} rungs"
+                if derived else "set by the caller"),
+            "ladder_source": targets.get("ladder_source", "scan grid"),
             "linear_passed": linear_passed, "test": test,
             "passed": linear_passed if test == "linear" else ratio_passed,
             "time_unix": time.time()}
@@ -989,7 +1075,7 @@ def run_lut_4dstem(
     beam_samples: int = 8,
     min_targeting_ratio: float = 2.0,
     targeting_test: str = "linear",
-    min_targeting_r: float = MIN_TARGETING_R,
+    min_targeting_r: float | None = None,
     allow_failed_targeting: bool = False,
     min_hold_correlation: float = 0.5,
     drift_every: int | None = None,
@@ -1101,7 +1187,7 @@ def run_lut_4dstem(
         raise ValueError("min_targeting_ratio must be above 1: bright has to beat dark")
     if targeting_test not in TARGETING_TESTS:
         raise ValueError(f"targeting_test must be one of {TARGETING_TESTS}")
-    if not 0.0 < min_targeting_r <= 1.0:
+    if min_targeting_r is not None and not 0.0 < min_targeting_r <= 1.0:
         raise ValueError("min_targeting_r must be in (0, 1]")
     if discard_frames != "auto" and not (isinstance(discard_frames, int)
                                          and 0 <= discard_frames <= 5):
@@ -1219,7 +1305,7 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
     before = {**targets, **_check_targets(microscope, targets, a)}
     if not before["passed"]:
         message = ("targeting check failed: " + describe_targeting(before) + ". "
-                   + targeting_hint(survey.image, targets))
+                   + targeting_hint(survey.image, targets, before))
         print(ladder_table(before), flush=True)
         saved = _save_failed_targeting(run_files, survey, before)
         if saved is not None:
@@ -1530,7 +1616,7 @@ def _check_targets(microscope, targets, a) -> dict[str, Any]:
     return targeting_check(microscope, targets, min_ratio=a["min_targeting_ratio"],
                            dwell=a["beam_dwell"], samples=a["beam_samples"],
                            test=a.get("targeting_test", "linear"),
-                           min_r=a.get("min_targeting_r", MIN_TARGETING_R))
+                           min_r=a.get("min_targeting_r"))
 
 
 #: Below this share of the survey's own contrast inside the grid, a failed
@@ -1538,7 +1624,8 @@ def _check_targets(microscope, targets, a) -> dict[str, Any]:
 GRID_CONTRAST_SHARE = 0.5
 
 
-def targeting_hint(survey: np.ndarray, targets: dict[str, Any]) -> str:
+def targeting_hint(survey: np.ndarray, targets: dict[str, Any],
+                   check: dict[str, Any] | None = None) -> str:
     """The likely cause of a failed targeting check, in the operator's terms.
 
     2026-12-10, F200: two 20x20 scans failed with "the MDP is not landing where
@@ -1547,7 +1634,18 @@ def targeting_hint(survey: np.ndarray, targets: dict[str, Any]) -> str:
     point was thin Si (survey ~1400) where vacuum reads ~100-350. The probe was
     landing fine. So the grid's survey range is compared with the whole field's
     before blaming the MDP.
+
+    That applies to the ``ratio`` test and to a grid-only ladder. A ladder over
+    the whole field (2026-12-18) does not depend on the region, so its hint
+    names what is left.
     """
+    test = (check or {}).get("test", "linear")
+    if test == "linear" and targets.get("ladder_source") == "survey field":
+        return ("The ladder spans the whole survey field, so the scan region is not the "
+                "cause. Likely causes: the MDP not landing where the survey says, a field "
+                "too uniform for a ladder, or a specimen that changed between the survey and "
+                "the probe (drift, contamination). Check the ladder printed above and the "
+                "saved survey.")
     smooth = _smoothed(np.asarray(survey, dtype=float))
     lo, hi = float(smooth.min()), float(smooth.max())
     dark = float(targets["dark"]["survey_value"])
@@ -1586,11 +1684,19 @@ def ladder_table(check: dict[str, Any]) -> str:
     ladder = check.get("ladder") or []
     measured = check.get("ladder_signal") or []
     lines = ["targeting ladder (survey level against the probe's reading at that point):",
-             f"  {'rung':>4}  {'grid (row, col)':>15}  {'survey':>9}  {'reading':>9}"]
+             f"  {'rung':>4}  {'where':>20}  {'survey':>9}  {'reading':>9}"]
     for n, (point, reading) in enumerate(zip(ladder, measured)):
-        i, j = point.get("grid_index", ("?", "?"))
-        lines.append(f"  {n:>4}  {f'({i}, {j})':>15}  {point['survey_value']:>9.0f}  "
+        if point.get("grid_index") is not None:
+            i, j = point["grid_index"]
+            where = f"grid ({i}, {j})"
+        else:
+            i, j = point.get("survey_px", ("?", "?"))
+            where = f"survey px ({i:.0f}, {j:.0f})" if i != "?" else "?"
+        lines.append(f"  {n:>4}  {where:>20}  {point['survey_value']:>9.0f}  "
                      f"{float(reading):>9.0f}")
+    if check.get("min_r") is not None and check.get("n_rungs"):
+        lines.append(f"  r {check.get('r', float('nan')):.2f} over {check['n_rungs']} rungs, "
+                     f"need {check['min_r']:g} ({check.get('min_r_source', '')})")
     if not ladder:
         lines.append("  (no ladder: only bright and dark were probed)")
     lines.append(f"  bright {check.get('signal_bright', float('nan')):.0f}, "
