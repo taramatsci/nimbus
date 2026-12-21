@@ -51,6 +51,8 @@ present, as for every diffraction acquisition (SAFETY.md).
 
 from __future__ import annotations
 
+import json
+
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -69,7 +71,7 @@ from ...microscopes.capabilities import (
 from ...microscopes.geometry import pixel_to_beam_position_m
 from ...microscopes.types import HAADFFrame
 from ...nxem.datacube import DatacubeWriter
-from ...processing.drift import measure_drift
+from ...processing.drift import ambiguity_warning, drift_record, measure_drift
 from ...processing.probe_metrics import measure_disc
 from ...runs import Sink, run_context
 from ...runs.storage import archived_run
@@ -528,6 +530,9 @@ def _reopen(sink, xs, ys, points, survey, drift_min_confidence, allow_unregister
             "allow_unregistered_resume=True to continue without a correction."
         )
     correction = _drift_m(drift, pixel, reference.shape, rot) if registered else (0.0, 0.0)
+    warning = ambiguity_warning(drift, "resume")
+    if warning:
+        print(f"[WARN] {warning}", flush=True)
 
     log_rows = meta("drift_log")
     drift_log = [tuple(row) for row in np.asarray(log_rows).tolist()] if log_rows is not None \
@@ -551,6 +556,7 @@ def _reopen(sink, xs, ys, points, survey, drift_min_confidence, allow_unregister
         "points_done_before": int(done.sum()),
         "registered_to_original_survey": bool(registered),
         "registration_confidence": float(drift.confidence),
+        "registration_json": json.dumps(drift_record(drift)),
         "registration_shift_px": [float(drift.d_row), float(drift.d_col)],
         "note": ("This scan was interrupted and resumed. Patterns before and after the "
                  "seam were taken in separate sessions; positions after it carry the "

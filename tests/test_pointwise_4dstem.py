@@ -72,7 +72,9 @@ def test_drift_is_measured_on_the_phantom_and_noise_is_not_trusted():
     assert d.confidence > 0.9
     for seed in range(50):
         r = np.random.default_rng(seed)
-        assert measure_drift(r.standard_normal((96, 96)), r.standard_normal((96, 96))).confidence < 0.1
+        # Judged smoothed (2026-12-20), noise spreads wider than raw (max 0.16 at 96 px over
+        # 300 seeds), still far below the 0.5 bar every caller uses.
+        assert measure_drift(r.standard_normal((96, 96)), r.standard_normal((96, 96))).confidence < 0.3
 
 
 # --- park_beam ------------------------------------------------------------------------
