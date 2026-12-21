@@ -59,7 +59,7 @@ from ...microscopes.capabilities import LUTPositioner
 from ...microscopes.geometry import pixel_to_normalised
 from ...microscopes.types import HAADFFrame
 from ...nxem.datacube import DatacubeWriter
-from ...processing.drift import measure_drift
+from ...processing.drift import ambiguity_warning, drift_record, measure_drift
 from ...processing.probe_metrics import measure_disc
 from ...runs import Sink, run_context
 from ...runs.errors import ServerStopped
@@ -133,8 +133,10 @@ def register_to_reference(reference: Any, survey: Any, min_confidence: float
             f"cannot register this run's survey to the reference (confidence "
             f"{drift.confidence:.2f} < {min_confidence}; {'; '.join(drift.reasons) or 'no reason given'}). "
             "Nothing was acquired: re-survey and pick the region again.")
-    return {"shift_px": [float(drift.d_row), float(drift.d_col)],
-            "confidence": float(drift.confidence), "reasons": list(drift.reasons),
+    warning = ambiguity_warning(drift, "the reference registration")
+    if warning:
+        print(f"[WARN] {warning}", flush=True)
+    return {"shift_px": [float(drift.d_row), float(drift.d_col)], **drift_record(drift),
             "min_confidence": float(min_confidence)}
 
 
@@ -1288,7 +1290,10 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
         d_row, d_col = registration["shift_px"]
         notes.append(f"registered to the reference survey: the field moved "
                      f"({d_row:+.1f}, {d_col:+.1f}) px (confidence "
-                     f"{registration['confidence']:.2f}); the grid was shifted with it.")
+                     f"{registration['confidence']:.2f}); the grid was shifted with it."
+                     + (" AMBIGUOUS: " + "; ".join(r for r in registration["reasons"]
+                                                   if r.startswith("ambiguous"))
+                        if registration["ambiguous"] else ""))
 
     if a["resume_from"] is not None:
         cube, todo = _reopen(run_files.sink, rows_px, cols_px, points, survey,
@@ -1930,6 +1935,13 @@ def _reopen(sink, rows_px, cols_px, points, survey, min_confidence, allow_unregi
             f"{drift.confidence:.2f} < {min_confidence}): the remaining points would land "
             "somewhere unrecorded. Check the field, or pass allow_unregistered_resume=True.")
     shift = (float(drift.d_row), float(drift.d_col)) if registered else (0.0, 0.0)
+    print(f"resume: the new survey registered to the interrupted scan's at "
+          f"({drift.d_row:+.1f}, {drift.d_col:+.1f}) px, confidence {drift.confidence:.2f}"
+          + ("" if registered else " (NOT registered: continuing without a correction)"),
+          flush=True)
+    warning = ambiguity_warning(drift, "resume")
+    if warning:
+        print(f"[WARN] {warning}", flush=True)
 
     n_rows, n_cols = len(rows_px), len(cols_px)
     arrays = _empty(n_rows, n_cols)
@@ -1963,6 +1975,7 @@ def _reopen(sink, rows_px, cols_px, points, survey, min_confidence, allow_unregi
         "registered_to_original_survey": bool(registered),
         "registration_confidence": float(drift.confidence),
         "registration_shift_px": list(shift),
+        "registration_json": json.dumps(drift_record(drift)),
         "note": ("Interrupted and resumed. One new MDP survey was taken and registered to "
                  "the original; positions after the seam carry this shift."),
     })

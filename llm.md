@@ -116,7 +116,7 @@ there ends any MDP hold, blanks the beam and refuses exposures until cleared.
 | `catalog/` | ELN/repository deposition. `record.py` (the record and its `instrument:`/`operator:` tags, built from the tree), `backends/base.py` (protocol), `backends/kadi.py` (refuses to update a record another account created), `backends/memory.py`, `config.py` |
 | `tools/` | The `nimbus` CLI. One subcommand per module; see §8 |
 | `companion/` | Optional browser live view over ZMQ for remote operation |
-| `processing/` | Image analysis used to *decide where to point the beam* — particle finding, tilt stacks, `probe_metrics.py` (probe, disc, sharpness, convergence angle; numpy only, each with a confidence), `drift.py` (survey-to-survey shift, judged by overlap correlation), `particle_targets.py` (found particles with scan boxes, and their overlay plot), `ed_ring_fit.py` (the reciprocal scale from a gold pattern, behind `nimbus ed-calibration fit`; refuses an ambiguous indexing) and `point_timing.py` (where the time of a LUT 4D-STEM point goes, call by call). Never used to acquire. The arithmetic behind `nimbus verify-targeting` (does the parked beam land where the image says) is the top-level `targeting.py` |
+| `processing/` | Image analysis used to *decide where to point the beam* — particle finding, tilt stacks, `probe_metrics.py` (probe, disc, sharpness, convergence angle; numpy only, each with a confidence), `drift.py` (survey-to-survey shift by low-passed phase correlation, judged by the correlation of the overlap after 2 px smoothing; the best other candidate shift is recorded, and a close one marks the match `ambiguous`, e.g. one period off on a periodic specimen: warned, not refused), `particle_targets.py` (found particles with scan boxes, and their overlay plot), `ed_ring_fit.py` (the reciprocal scale from a gold pattern, behind `nimbus ed-calibration fit`; refuses an ambiguous indexing) and `point_timing.py` (where the time of a LUT 4D-STEM point goes, call by call). Never used to acquire. The arithmetic behind `nimbus verify-targeting` (does the parked beam land where the image says) is the top-level `targeting.py` |
 | `examples/` (repo root, not in the wheel) | **Workflows**: notebooks that put the building blocks in order for a whole session — the loop and the choices visible in cells. Each defaults to `MOCK = True`; `tests/test_examples.py` runs every one on the mock |
 
 ---
@@ -356,8 +356,9 @@ column; not yet run on the microscope.**
   No drift correction *during* a scan: `drift_every` is refused.
   Before it, `reference_survey=` registers the run's own survey to an earlier
   one (the one a region was picked on), shifts the grid by the measured drift
-  and refuses below `drift_min_confidence`; the shift and the reference image
-  are archived. `extra_parameters=` archives what the caller decided (e.g. a
+  and refuses below `drift_min_confidence`; the shift, the confidence (with the
+  raw one and the runner-up) and the reference image are archived. A resume
+  registers the same way and prints the shift and confidence it used. `extra_parameters=` archives what the caller decided (e.g. a
   particle and its box) under `run_parameters.caller`.
 
 ### `Sink` — `runs/sink.py`

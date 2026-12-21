@@ -27,6 +27,30 @@ route has run on the column. The JEOL server is unchanged.
   `route`, `cl3`, `olf_reference` and `stage_z_um`. Both example notebooks
   have `ROUTE` and `CL3`.
 
+### Fixed
+
+- **A resume no longer refuses a survey of the same field.** On the F200 on
+  2026-12-18 a resume after Ctrl-C refused with confidence 0.37 (< 0.5). Offline,
+  every pair of that session's surveys scored 0.31–0.38, also two taken minutes
+  apart, while the shifts found agreed to ±0.3 px: the confidence compared raw
+  pixels, and survey noise dominates single pixels. It is now judged on the
+  overlap after 2 px smoothing: the same surveys score 0.87–0.92, pure noise
+  stays below 0.25. This applies to every user of `measure_drift`: resume,
+  `reference_survey=` registration (region and particle 4D-STEM), drift
+  correction during point-by-point 4D-STEM and particle EDS drift. The raw value
+  is kept as `raw_confidence`.
+- **The shift is found on the phase correlation low-passed at the same scale.**
+  On a sparse field under survey noise the plain phase correlation found a wrong
+  shift 17 times in 20 (synthetic); now 0 in 20. On a clean field it is also
+  more precise (0.03 px median, was 0.14). The 12-18 shifts moved by at most
+  0.4 px.
+- **A periodic specimen is flagged, not refused.** On the cross-grating a shift
+  one lattice vector off matched almost as well (0.82 vs 0.91). The best other
+  candidate shift is now recorded (`runner_up_shift`, `runner_up_confidence`),
+  and when it comes within 0.2 the match is `ambiguous`: nimbus prints a
+  `[WARN]` and registers anyway. A resume now also prints the shift and
+  confidence it used. Every 12-18 grating pair is flagged.
+
 ### Documentation
 
 - SAFETY.md: the jump exception, and focus by Z with the lens state fixed. The
