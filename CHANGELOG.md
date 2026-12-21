@@ -26,6 +26,21 @@ route has run on the column. The JEOL server is unchanged.
 - `align_nanobeam(route=..., cl3=..., passes=...)`. The summary carries
   `route`, `cl3`, `olf_reference` and `stage_z_um`. Both example notebooks
   have `ROUTE` and `CL3`.
+- **`nimbus correct-descan <run>`** and `nimbus.processing.descan.correct_descan`:
+  the descan of a 4D-STEM run corrected by quantEM, after the scan. quantEM's
+  `CenterOfMassOriginModel` measures each pattern's centre of mass, fits it over
+  the scan (a plane by default, user 2026-12-22; `--fit parabola|bezier_two|constant`)
+  and resamples every pattern so its fitted origin sits at one place. The run is
+  a run id, a run directory or its `acquisition.nxs`. By default a new file,
+  `acquisition_descan_corrected.nxs`, is written beside the archive: a copy with
+  the corrected cube in the raw one's place, so `plot-4d` and quantEM's
+  `read_nxem` read it unchanged. `--append` adds the corrected cube to the
+  archive itself instead, beside the raw cube, which is never changed. Each
+  output carries an `NXprocess` record: quantEM's version and commit, the fit,
+  the residual, the measured and fitted origins, the plane in px per step and
+  px per nm. `--max-residual` refuses, writing nothing. Needs `nimbus[quantem]`
+  (torch), never on the instrument PC. Tested on synthetic and simulated runs
+  only.
 
 ### Fixed
 

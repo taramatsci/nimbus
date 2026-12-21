@@ -102,7 +102,9 @@ catalog = ["kadi-apy>=0.51"]
 # S3-compatible store (MinIO), always as a multipart upload. Optional: only the
 # machine that deposits needs it, never the one attached to the instrument.
 largetier = ["boto3>=1.28"]
-quantem = ["quantem"]
+# `nimbus correct-descan` (after the scan) imports torch directly too; quantEM
+# requires it, so this only states it.
+quantem = ["quantem", "torch>=2.7"]
 # NeXus/NXem writing and validation.
 #
 # Pinned exactly, and deliberately BARE. Do not change this to pynxtools[em]:

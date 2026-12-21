@@ -266,6 +266,7 @@ exposure, and the scan also runs on its own:
 nimbus lut-4dstem --sample-id fkf-au-20261120-01 --scan-shape 10x10 \
     --step-m 10e-9 --exposure 0.0172
 nimbus check-points <run directory>     # the stalled or stale points, against their neighbours
+nimbus correct-descan <run id or dir>   # after the scan, with quantEM (pip install 'nimbus[quantem]')
 ```
 
 Before any pattern, a ladder of 16 points across the survey field is probed and
