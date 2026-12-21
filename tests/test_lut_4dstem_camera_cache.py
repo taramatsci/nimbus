@@ -3,6 +3,9 @@
 On the F200 ``snapshot_rawdata()`` stalled for 30 s in 8 of 1792 calls and the
 cache in 0 of 6003 frames. On the column with the MDP held (2026-12-17) it
 passed at 51.7 ms and was refused by the counts check at 17.2 and 103.4 ms.
+2026-12-21: the counts check and the fallback are gone; SightX is the only
+camera route of a cache scan, and its check compares cache frames with cache
+templates.
 """
 
 from __future__ import annotations
@@ -12,10 +15,15 @@ import pytest
 
 zmq = pytest.importorskip("zmq", reason="the server module imports pyzmq")
 
-from nimbus.experiments.lut_4dstem import CameraCacheUnavailable  # noqa: E402
+from nimbus.experiments.lut_4dstem import (  # noqa: E402
+    CameraCacheUnavailable,
+    CameraCarryOverError,
+    exposure_in_steps,
+)
 from nimbus.experiments.lut_4dstem.lut_4dstem import (  # noqa: E402
+    CACHE_TEMPLATE_DISCARD_FRAMES,
+    CACHE_TEMPLATE_SETTLE_S,
     SYNC_SCHEME_CACHE,
-    counts_ratio,
 )
 from nimbus.servers.jeol.server import _READ_ONLY, JEOLControl, _dispatch  # noqa: E402
 from tests.test_jeol_ed_at import _control  # noqa: E402
@@ -227,9 +235,11 @@ def test_a_run_uses_the_cache_and_the_archive_says_so(tmp_path):
     assert result.done.all()
     co = result.carry_over
     assert co["verdict"] == "pass" and co["camera_route"] == "sightx_cache"
-    assert co["discard_frames"] == 1 and co["counts_ratio"] == pytest.approx(1.0, abs=0.2)
-    # Templates by snapshot, then the check and the scan through the cache.
-    assert [h["camera_cache"] for h in _holds(scope)] == [False, True, True]
+    assert co["discard_frames"] == 1 and "counts_ratio" not in co
+    # Templates, the check and the scan: every hold through the cache.
+    assert [h["camera_cache"] for h in _holds(scope)] == [True, True, True]
+    assert co["template_discard_frames"] == CACHE_TEMPLATE_DISCARD_FRAMES
+    assert co["template_settle_s"] == CACHE_TEMPLATE_SETTLE_S
     field = _acq(tmp_path)
     assert field("camera_mode").startswith("SightX live cache (bottomCCD)")
     assert field("synchronisation") == SYNC_SCHEME_CACHE
@@ -257,17 +267,68 @@ def test_a_cache_that_lags_needs_more_skips(tmp_path):
     assert result.carry_over["discard_frames"] == 2 and result.done.all()
 
 
-def test_counts_on_another_scale_fall_back_to_the_snapshot_camera(tmp_path):
+def test_counts_on_another_scale_than_the_snapshot_do_not_change_the_route(tmp_path):
+    # 2026-12-21: x0.655 at 2/58 sent the scan to the snapshot camera.
     scope = _scope()
     scope.camera_cache_transform = lambda image: np.asarray(image) * 2
     result = _run(scope, tmp_path, camera_cache=True)
-    assert result.carry_over["verdict"] == "counts differ"
-    assert result.carry_over["counts_ratio"] == pytest.approx(2.0, abs=0.3)
-    assert result.done.all()
-    assert _holds(scope)[-1]["camera_cache"] is False
-    assert _holds(scope)[-1]["camera_live"] is False
-    assert any("SightX's live cache NOT used" in n for n in result.notes)
-    assert _acq(tmp_path)("camera_mode") == "started and stopped per point"
+    assert result.carry_over["verdict"] == "pass" and result.done.all()
+    assert all(h["camera_cache"] for h in _holds(scope))
+    assert not any("NOT used" in n for n in result.notes)
+    assert _acq(tmp_path)("camera_mode").startswith("SightX live cache")
+
+
+def test_the_templates_wait_for_the_beam_and_the_scan_keeps_its_own_settle(tmp_path):
+    scope = _scope()
+    _run(scope, tmp_path, camera_cache=True, point_settle_s=0.1)
+    template, *rest = _holds(scope)
+    assert template["discard_frames"] == CACHE_TEMPLATE_DISCARD_FRAMES
+    assert template["point_settle_s"] == CACHE_TEMPLATE_SETTLE_S
+    assert [h["point_settle_s"] for h in rest] == [0.1, 0.1]
+
+
+def test_a_cache_that_lags_past_every_count_refuses_and_never_falls_back(tmp_path):
+    scope = _scope(lag=4)
+    with pytest.raises(CameraCarryOverError, match="lag their point"):
+        _run(scope, tmp_path, camera_cache=True)
+    assert not any(not h["camera_cache"] for h in _holds(scope))
+    assert scope.haadf_inserted and not scope.mdp_held
+    assert scope._ed_at_calls == 4 + 3 * 8           # templates and the check, no pattern
+
+
+def test_an_inconclusive_check_runs_unverified_with_the_most_discards(tmp_path):
+    import nimbus.experiments.lut_4dstem.lut_4dstem as mod
+
+    scope = _scope()
+    original = mod.judge_carry_over
+    mod.judge_carry_over = lambda scores, *args, **kw: "inconclusive"
+    try:
+        result = _run(scope, tmp_path, camera_cache=True)
+    finally:
+        mod.judge_carry_over = original
+    assert result.done.all() and result.carry_over["discard_frames"] == 3
+    assert _holds(scope)[-1]["discard_frames"] == 3 and _holds(scope)[-1]["camera_cache"]
+    assert any("NOT verified" in n for n in result.notes)
+
+
+@pytest.mark.parametrize("seconds, steps", [(1 / 58, 1), (2 / 58, 2), (3 / 58, 3),
+                                            (0.0517, 3), (0.017221, 1)])
+def test_exposures_on_a_camera_step_are_taken(seconds, steps):
+    assert exposure_in_steps(seconds, 1 / 58) == steps
+
+
+@pytest.mark.parametrize("seconds", [0.01, 0.1, 0.05, 0.0, -1 / 58])
+def test_exposures_off_a_step_are_refused_with_the_neighbours(seconds):
+    with pytest.raises(ValueError, match="not a whole number of camera steps"):
+        exposure_in_steps(seconds, 1 / 58)
+
+
+def test_an_exposure_off_a_step_refuses_the_run_before_anything_moves(tmp_path):
+    scope = _scope()
+    with pytest.raises(ValueError, match="2/58 = 0.0345 s or 3/58"):
+        _run(scope, tmp_path, camera_cache=True, ed_exposure=0.05,
+             ed_exposure_step_s=1 / 58)
+    assert scope.calls == [] and not list(tmp_path.rglob("*"))
 
 
 def test_sightx_lost_mid_scan_keeps_the_patterns_and_the_run_can_be_resumed(tmp_path):
@@ -287,12 +348,6 @@ def test_sightx_lost_mid_scan_keeps_the_patterns_and_the_run_can_be_resumed(tmp_
 def test_options_that_cannot_work_together_are_refused(tmp_path, kwargs, match):
     with pytest.raises(ValueError, match=match):
         _run(_scope(), tmp_path, camera_cache=True, **kwargs)
-
-
-def test_counts_ratio_is_against_the_frames_own_point():
-    a, b = np.full((4, 4), 10.0), np.full((4, 4), 1000.0)
-    assert counts_ratio([a, a], [b, b], ["A", "B"], [a, b]) == pytest.approx(1.0)
-    assert np.isnan(counts_ratio([a * 0, a * 0], [b, b], ["A"], [a]))
 
 
 # --- the client, the command line and the staged launcher ------------------------------
@@ -321,7 +376,7 @@ def test_a_server_older_than_the_cache_is_unavailable_not_an_error():
     assert status["available"] is False and "re-stage" in status["reason"]
 
 
-CLI_ARGS = ["--sample-id", "fkf-au-20261118-01", "--scan-shape", "4x4", "--exposure", "0.05",
+CLI_ARGS = ["--sample-id", "fkf-au-20261118-01", "--scan-shape", "4x4", "--exposure", "3/58",
             "--survey-shape", "200x200", "--image-size", "3", "--binning", "2"]
 
 

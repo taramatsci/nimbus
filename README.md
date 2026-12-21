@@ -264,7 +264,7 @@ exposure, and the scan also runs on its own:
 
 ```bash
 nimbus lut-4dstem --sample-id fkf-au-20261120-01 --scan-shape 10x10 \
-    --step-m 10e-9 --exposure 0.0172
+    --step-m 10e-9 --exposure 3/58
 nimbus check-points <run directory>     # the stalled or stale points, against their neighbours
 ```
 
@@ -282,15 +282,25 @@ point from 1.64 s to 0.71 s on the F200 (2026-12-15):
 - `--cache-reads` reads the settings that cannot change between points once,
   and again every 25 points;
 - `--camera-live` keeps the camera running between points. A check before the
-  scan makes sure no frame carries over from the previous point, chooses how
-  many frames to discard, and goes back to the per-point camera if it fails.
+  scan makes sure no frame carries over from the previous point and chooses how
+  many frames to discard. (With the SightX cache below, the default, the camera
+  is always live; on the deprecated snapshot route a failed check goes back to
+  the per-point camera.)
 
-A fourth, `--camera-cache`, takes the live camera's frames from SightX's image
-cache instead of PyJEM's snapshot call, which on the F200 sometimes stalls for
-30 s. It needs SightX open on the microscope PC, and the server started with
-`--sightx-camera <name>` (`bottomCCD` on the F200). If SightX is closed, the
-scan is refused before anything moves. **Tested on the simulated microscope
-only.**
+The camera frames come from **SightX's live image cache** (`--camera-cache`,
+the default since 2026-12-21) instead of PyJEM's snapshot call, which on the
+F200 stalls for 30 s about once in 70 points. It needs SightX open on the
+microscope PC, and the server staged with `--sightx-camera <name>` (`bottomCCD`
+on the F200); if SightX is closed, the scan is refused before anything moves.
+The check before the scan compares SightX frames with SightX frames, and there
+is no fallback to another camera: frames that lag their point refuse the scan.
+`--no-camera-cache` is the deprecated snapshot route. On the column the cache
+ran at 0.45 s per point (2026-12-17, 3/58 s); the no-fallback version has run
+on the simulated microscope only.
+
+`--exposure` is in whole camera steps of 1/58 s (`3/58`, `2/58`, …). Anything
+else is refused before the plan: the camera would silently snap it (0.01 s and
+0.1 s both exposed 51.7 ms).
 
 To scan a box you draw on a survey image, use the notebook
 [`examples/region_4dstem.ipynb`](examples/region_4dstem.ipynb).

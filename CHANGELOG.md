@@ -27,6 +27,37 @@ route has run on the column. The JEOL server is unchanged.
   `route`, `cl3`, `olf_reference` and `stage_z_um`. Both example notebooks
   have `ROUTE` and `CL3`.
 
+### Changed — SightX is the camera route of a 4D-STEM scan (user decision 2026-12-21)
+
+On the F200 on 2026-12-21 the SightX cache was refused at 2/58 s (counts
+x0.655 of a snapshot's) and at 3/58 s. The scan then fell back to the
+per-point snapshot camera, and with `point_settle_s=0` (safe only on the
+cache route) the patterns overlapped. Where the cache was not used, 30 s
+snapshot stalls came back.
+
+- **`nimbus lut-4dstem`, `examples/region_4dstem.ipynb` and
+  `examples/particle_4dstem.ipynb` take their frames from SightX's live cache
+  by default** (`--camera-cache` is on;
+  `CAMERA_CACHE = True`). SightX must be open on the microscope PC.
+  `--no-camera-cache` / `CAMERA_CACHE = False` is the deprecated snapshot
+  route. `run_lut_4dstem`'s own default is unchanged (`camera_cache=False`).
+- **No fallback to another camera.** The counts comparison with the snapshot
+  (`CACHE_COUNTS_RATIO`, `counts_ratio`) is removed. The carry-over check's
+  templates now come from the cache too (0.5 s settle, 5 discards), so it
+  judges lag only. Frames that lag at every discard count raise
+  `CameraCarryOverError` before any pattern. An inconclusive check (no
+  contrast between its two points) runs with 3 discards and says it is not
+  verified. The 0.1 s point settle stays the default.
+- **The exposure is given in camera steps.** `--exposure 3/58` is accepted;
+  `--exposure` and `ED_EXPOSURE` values that are not a whole number of 1/58 s
+  steps (to 0.5 %) are refused before anything moves, instead of being snapped
+  by the camera. `run_lut_4dstem(ed_exposure_step_s=...)` and
+  `exposure_in_steps()`; the step is archived (`ed_exposure_steps`). Exact
+  steps such as 2/58 are taken as asked (checked in the SightX GUI,
+  2026-12-21).
+- Mock only: the no-fallback route has not yet run on the column. The JEOL
+  server is unchanged.
+
 ### Fixed
 
 - **A resume no longer refuses a survey of the same field.** On the F200 on

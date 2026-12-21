@@ -453,6 +453,33 @@ SYNC_SCHEME_CACHE = ("per-point request (software): the MDP lookup table places 
                      "number or timestamp from the camera")
 
 
+#: How far a requested exposure may be from a whole number of camera steps.
+#: 1/58 s and the F200's measured step (17.2213 ms) differ by 0.12 %.
+EXPOSURE_STEP_TOLERANCE = 0.005
+
+
+def exposure_in_steps(exposure_s: float, step_s: float) -> int:
+    """``exposure_s`` as a whole number of camera steps, or ``ValueError``.
+
+    The F200's TVCAM_B takes multiples of 1/58 s and silently snaps any other
+    value: on 2026-12-10 and 11-20, 0.01 s and 0.1 s both ran at 51.7 ms.
+    Exact steps (2/58, checked 2026-12-21) are taken as asked.
+    """
+    exposure_s, step_s = float(exposure_s), float(step_s)
+    if not (np.isfinite(exposure_s) and step_s > 0):
+        raise ValueError(f"exposure {exposure_s!r} s with a step of {step_s!r} s")
+    n = int(round(exposure_s / step_s))
+    if n < 1 or abs(exposure_s - n * step_s) > EXPOSURE_STEP_TOLERANCE * n * step_s:
+        lower = max(1, int(np.floor(exposure_s / step_s)))
+        per = round(1.0 / step_s)
+        steps = sorted({lower, lower + 1})
+        options = " or ".join(f"{k}/{per} = {k * step_s:.4f} s" for k in steps)
+        raise ValueError(
+            f"exposure {exposure_s:g} s is not a whole number of camera steps "
+            f"(1/{per} s); the camera would expose something else. Use {options}.")
+    return n
+
+
 class CameraCacheUnavailable(RuntimeError):
     """SightX's live cache was asked for and cannot be used; nothing was moved."""
 
@@ -473,22 +500,23 @@ def require_camera_cache(microscope: Any) -> dict[str, Any]:
     return status
 
 
-#: With the SightX cache: the median total counts of its frames over the
-#: snapshot templates' must lie in this range, or the cache is not used. The
-#: carry-over score is a direction, so it can pass a frame whose counts are
-#: on another scale. Wide enough for a drifting beam current, not for a factor 2.
-CACHE_COUNTS_RATIO = (0.8, 1.25)
+#: With the SightX cache, the carry-over templates come from the cache too
+#: (2026-12-21), taken slowly enough that no frame can belong to another point:
+#: the server's survey settle after ``livestart`` and the most frames a hold
+#: may discard. Until 12-21 they were snapshots, and a "counts" comparison
+#: between the two routes decided which camera the scan used; the two routes
+#: read the same sensor but their counts differ by a factor that grows with
+#: the exposure (0.32 / 0.655 / 1.0 / 6.2 at 1-3, 6 x 1/58 s), so that check
+#: refused the cache at every exposure but 3/58 and fell back to the snapshot,
+#: once with a settle meant for the cache (overlapping patterns). User
+#: decision 2026-12-21: one camera route, SightX, and no check that chooses
+#: between routes. Why the counts differ is an open measurement, not a gate.
+CACHE_TEMPLATE_SETTLE_S = 0.5
+CACHE_TEMPLATE_DISCARD_FRAMES = 5
 
 
-def counts_ratio(templates_a: list[np.ndarray], templates_b: list[np.ndarray],
-                 labels: list[str], frames: list[np.ndarray]) -> float:
-    """Median of each frame's total counts over its own point's templates' mean."""
-    own = {"A": float(np.mean([np.sum(t, dtype=float) for t in templates_a])),
-           "B": float(np.mean([np.sum(t, dtype=float) for t in templates_b]))}
-    if min(own.values()) <= 0 or not frames:
-        return float("nan")
-    return float(np.median([np.sum(f, dtype=float) / own[k]
-                            for k, f in zip(labels, frames)]))
+class CameraCarryOverError(RuntimeError):
+    """The live camera's frames lag their point; nothing was acquired."""
 
 
 def carry_over_scores(templates_a: list[np.ndarray], templates_b: list[np.ndarray],
@@ -549,10 +577,10 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
     once and the live part is repeated per candidate count, so the check at
     0 discards scores exactly the frame a discard of 1 would throw away.
 
-    With ``a["camera_cache"]`` the live part reads SightX's cache while the
-    templates stay snapshots, so it also compares the two routes' counts
-    (``CACHE_COUNTS_RATIO``). It does not prove the same orientation: a
-    diffraction pattern turned by 180 degrees looks almost the same.
+    With ``a["camera_cache"]`` both parts read SightX's cache: the templates
+    with ``CACHE_TEMPLATE_SETTLE_S`` and ``CACHE_TEMPLATE_DISCARD_FRAMES``, the
+    live part as the scan will run. Like is compared with like, so the
+    verdict is about lag only, never about which route counts how.
     """
     held_mdp = getattr(microscope, "held_mdp", None)
     if held_mdp is None:
@@ -562,16 +590,25 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
               "setup_once": bool(a.get("setup_once", False)),
               "cache_reads": bool(a.get("cache_reads", False))}
     lut = {"A": tuple(targets["bright"]["lut"]), "B": tuple(targets["dark"]["lut"])}
-    with held_mdp(lease, **common) as held:
+    cache = bool(a.get("camera_cache", False))
+    template_hold = ({**common, "point_settle_s": CACHE_TEMPLATE_SETTLE_S,
+                      "camera_live": True,
+                      "discard_frames": CACHE_TEMPLATE_DISCARD_FRAMES,
+                      "lut_offset_stepping": bool(a.get("lut_offset_stepping", False)),
+                      **_cache_option(a)} if cache else common)
+    with held_mdp(lease, **template_hold) as held:
         if not held:
             return {"verdict": "inconclusive", "why": "the server has no MDP hold"}
+        if cache and not (getattr(microscope, "mdp_hold_reply", None) or {}).get(
+                "camera_cache"):
+            return {"verdict": "inconclusive",
+                    "why": "the server did not use SightX's cache (predates the option)"}
         template: dict[str, list[np.ndarray]] = {"A": [], "B": []}
         for k in ("A", "B", "A", "B"):
             template[k].append(np.asarray(
                 microscope.acquire_ed_at(lut[k], **a["ed_kwargs"]).frame.image))
     labels = ["A", "B"] * int(pairs)
     auto = a.get("discard_frames", 1) == "auto"
-    cache = bool(a.get("camera_cache", False))
     if auto:
         candidates = AUTO_CACHE_DISCARD_FRAMES if cache else AUTO_DISCARD_FRAMES
     else:
@@ -602,18 +639,14 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
                          "scores": [round(v, 3) for v in scores],
                          "residual_ratio": [round(v, 3) for v in residual_ratios(
                              template["A"], template["B"], labels, frames)]})
-        if cache:
-            ratio = counts_ratio(template["A"], template["B"], labels, frames)
-            attempts[-1]["counts_ratio"] = round(ratio, 3)
-            if not CACHE_COUNTS_RATIO[0] <= ratio <= CACHE_COUNTS_RATIO[1]:
-                attempts[-1]["verdict"] = "counts differ"
-        if attempts[-1]["verdict"] in ("pass", "counts differ"):
+        if attempts[-1]["verdict"] == "pass":
             break
     last = attempts[-1]
     return {"verdict": last["verdict"], "scores": last["scores"],
             "residual_ratio": last["residual_ratio"],
             "camera_route": "sightx_cache" if cache else "snapshot",
-            **({"counts_ratio": last["counts_ratio"]} if cache else {}),
+            **({"template_settle_s": CACHE_TEMPLATE_SETTLE_S,
+                "template_discard_frames": CACHE_TEMPLATE_DISCARD_FRAMES} if cache else {}),
             "labels": labels, "min_score": CARRY_OVER_MIN_SCORE,
             "discard_frames": last["discard_frames"] if last["verdict"] == "pass" else None,
             "chosen_by": "auto" if auto else "operator", "attempts": attempts,
@@ -638,6 +671,43 @@ AUTO_CACHE_DISCARD_FRAMES = (1, 2, 3)
 def _cache_option(a: dict) -> dict[str, bool]:
     """The hold option, only when asked for: other microscopes need not know it."""
     return {"camera_cache": True} if a.get("camera_cache") else {}
+
+
+def _settle_sightx_discards(carry_over: dict[str, Any], a: dict, notes: list[str]) -> None:
+    """The discard count for a SightX scan, or refuse. Never another camera route.
+
+    ``pass``: the count the check chose. ``carry-over`` (frames proven to lag
+    their point at every count tried): ``CameraCarryOverError``, before any
+    pattern. ``inconclusive`` with scores (A and B too alike to tell apart, as
+    on a field without contrast): the largest count of the candidates, said
+    plainly as unverified. ``inconclusive`` without scores means the server
+    could not run the check at all: ``CameraCacheUnavailable``.
+    """
+    verdict = carry_over["verdict"]
+    if verdict == "pass":
+        a["discard_frames"] = int(carry_over["discard_frames"])
+        return
+    attempts = carry_over.get("attempts") or []
+    if verdict == "carry-over":
+        tried = ", ".join(str(t["discard_frames"]) for t in attempts)
+        raise CameraCarryOverError(
+            f"SightX's frames lag their point at every discard count tried ({tried}; "
+            f"scores {carry_over.get('scores')}, own point +0.5, previous -0.5). Nothing "
+            "was acquired. Check that SightX's live image is running and untouched, or "
+            "give a larger discard_frames.")
+    if not attempts:
+        raise CameraCacheUnavailable(
+            f"the carry-over check could not run through SightX: {carry_over.get('why')}. "
+            "Nothing was acquired.")
+    if a.get("discard_frames", "auto") == "auto":
+        discard = max(AUTO_CACHE_DISCARD_FRAMES)
+    else:
+        discard = int(a["discard_frames"])
+    a["discard_frames"] = discard
+    carry_over["discard_frames"] = discard
+    notes.append(f"carry-over check inconclusive (scores {carry_over.get('scores')}): the "
+                 f"two check points look too alike to tell a lag. SightX's cache used with "
+                 f"{discard} discard(s) per point, NOT verified.")
 
 
 def residual_ratios(templates_a: list[np.ndarray], templates_b: list[np.ndarray],
@@ -1106,6 +1176,7 @@ def run_lut_4dstem(
     discard_frames: int | str = "auto",
     lut_offset_stepping: bool = False,
     camera_cache: bool = False,
+    ed_exposure_step_s: float | None = None,
     stop_requested: Callable[[], bool] | None = None,
     deposit_incomplete: bool | Callable[[Any], bool] = True,
 ) -> LUT4DResult:
@@ -1155,9 +1226,19 @@ def run_lut_4dstem(
     ``snapshot_rawdata()``, which on the F200 takes four exposures and stalls
     for 30 s about once in 200 calls. Turns ``camera_live`` on. SightX must be
     open: if it is not, ``CameraCacheUnavailable`` is raised before anything
-    moves. The carry-over check tries ``AUTO_CACHE_DISCARD_FRAMES`` and also
-    compares the counts with a snapshot's; if it does not pass, the scan uses
-    the per-point snapshot camera, as for ``camera_live``.
+    moves. The carry-over check tries ``AUTO_CACHE_DISCARD_FRAMES`` against
+    templates also read from the cache (``CACHE_TEMPLATE_SETTLE_S``,
+    ``CACHE_TEMPLATE_DISCARD_FRAMES``). **There is no fallback to another
+    camera route** (user decision 2026-12-21): frames proven to lag raise
+    ``CameraCarryOverError`` before any pattern; an inconclusive check (no
+    contrast between its two points) runs with the largest candidate count
+    and says so in the notes. Until 12-21 a counts comparison with the
+    snapshot could switch the scan to the per-point snapshot camera.
+
+    ``ed_exposure_step_s`` (2026-12-21): the camera's exposure step, e.g.
+    1/58 s for the F200's TVCAM_B. Given, an ``ed_exposure`` that is not a
+    whole number of steps (to 0.5 %), or is below one step, is refused before
+    anything moves instead of being snapped by the camera. None: unchecked.
 
     ``reference_survey`` (2026-12-13): an earlier MDP survey of the same field,
     the one ``region_px`` was picked on (by eye, or by particle finding). The
@@ -1194,6 +1275,8 @@ def run_lut_4dstem(
     if discard_frames != "auto" and not (isinstance(discard_frames, int)
                                          and 0 <= discard_frames <= 5):
         raise ValueError(f"discard_frames must be 0 to 5 or 'auto', got {discard_frames!r}")
+    exposure_steps = (exposure_in_steps(ed_exposure, ed_exposure_step_s)
+                      if ed_exposure_step_s is not None else None)
     if camera_cache:
         if not hold_mdp:
             raise ValueError("camera_cache keeps the camera live across an MDP hold: it "
@@ -1221,6 +1304,7 @@ def run_lut_4dstem(
         "cache_reads": cache_reads, "camera_live": camera_live,
         "discard_frames": discard_frames, "lut_offset_stepping": lut_offset_stepping,
         "camera_cache": camera_cache,
+        "ed_exposure_step_s": ed_exposure_step_s, "ed_exposure_steps": exposure_steps,
         "reference_survey_given": reference_survey is not None,
     }
     if extra_parameters:
@@ -1328,14 +1412,14 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
         # A live camera only for a scan it has been shown not to lag
         # (2026-11-29): anything else falls back to the per-point camera.
         carry_over = carry_over_check(microscope, targets, a)
-        if carry_over["verdict"] != "pass":
-            what = "SightX's live cache" if a.get("camera_cache") else "live camera"
-            counts = (f", counts x{carry_over['counts_ratio']:g} of a snapshot's"
-                      if "counts_ratio" in carry_over else "")
-            notes.append(f"{what} NOT used: carry-over check {carry_over['verdict']} "
-                         f"({carry_over.get('why') or carry_over.get('scores')}{counts}); the "
+        if a.get("camera_cache"):
+            # SightX is the only camera route (user, 2026-12-21): no fallback.
+            _settle_sightx_discards(carry_over, a, notes)
+        elif carry_over["verdict"] != "pass":
+            notes.append(f"live camera NOT used: carry-over check {carry_over['verdict']} "
+                         f"({carry_over.get('why') or carry_over.get('scores')}); the "
                          "camera was started and stopped per point.")
-            a["camera_live"] = a["camera_cache"] = False
+            a["camera_live"] = False
         else:
             a["discard_frames"] = int(carry_over["discard_frames"])
         if carry_over.get("chosen_by") == "auto" and carry_over.get("attempts"):

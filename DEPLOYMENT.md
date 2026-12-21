@@ -232,7 +232,7 @@ knows them; you declare the machine.
 ```bash
 # JEOL: Miniconda environment holding PyJEM
 nimbus stage-server --dest /media/usb --model f200 --ed-camera TVCAM_B
-# add --sightx-camera bottomCCD to use `lut-4dstem --camera-cache` (SightX must be open)
+# add --sightx-camera bottomCCD: lut-4dstem takes its frames from SightX by default (SightX must be open)
 
 # TFS: portable WinPython, no conda anywhere on that machine
 nimbus stage-server --dest /media/usb --vendor tfs \

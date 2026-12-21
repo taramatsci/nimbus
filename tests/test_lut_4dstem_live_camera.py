@@ -201,7 +201,7 @@ def test_the_jeol_client_sends_nothing_new_by_default():
 # --- the command ---------------------------------------------------------------------
 
 ARGS = ["--sample-id", "fkf-au-20261119-01", "--scan-shape", "4x4", "--step-m", "10e-9",
-        "--exposure", "0.05", "--survey-shape", "200x200", "--image-size", "3",
+        "--exposure", "3/58", "--survey-shape", "200x200", "--image-size", "3",
         "--binning", "2"]
 
 
@@ -210,8 +210,11 @@ def test_the_plan_names_the_reads_and_the_camera(capsys):
 
     cli.main(ARGS, microscope=_scope(), ask=lambda prompt: "no")
     out = capsys.readouterr().out
-    assert "reads       : every point" in out and "started and stopped per point" in out
-    cli.main(ARGS + ["--cache-reads", "--camera-live", "--discard-frames", "2"],
+    assert "reads       : every point" in out and "SIGHTX LIVE CACHE" in out
+    cli.main(ARGS + ["--no-camera-cache"], microscope=_scope(), ask=lambda prompt: "no")
+    assert "started and stopped per point" in capsys.readouterr().out
+    cli.main(ARGS + ["--cache-reads", "--no-camera-cache", "--camera-live",
+                     "--discard-frames", "2"],
              microscope=_scope(), ask=lambda prompt: "no")
     out = capsys.readouterr().out
     assert "once per hold" in out and "LIVE across the hold, 2 frame(s)" in out
