@@ -496,7 +496,8 @@ def require_camera_cache(microscope: Any) -> dict[str, Any]:
     if not status.get("available"):
         raise CameraCacheUnavailable(
             f"the SightX camera cache cannot be used: {status.get('reason')}. Nothing was "
-            "moved. Fix that and start again, or run without the camera cache.")
+            "moved. Open SightX on the microscope PC with its live image running, then "
+            "start again.")
     return status
 
 
