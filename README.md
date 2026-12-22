@@ -284,8 +284,8 @@ point from 1.64 s to 0.71 s on the F200 (2026-12-15):
 - `--camera-live` keeps the camera running between points. A check before the
   scan makes sure no frame carries over from the previous point and chooses how
   many frames to discard. (With the SightX cache below, the default, the camera
-  is always live; on the deprecated snapshot route a failed check goes back to
-  the per-point camera.)
+  is always live; with `--no-camera-cache --camera-live` a failed check goes
+  back to the per-point camera.)
 
 The camera frames come from **SightX's live image cache** (`--camera-cache`,
 the default since 2026-12-21) instead of PyJEM's snapshot call, which on the
@@ -294,9 +294,13 @@ microscope PC, and the server staged with `--sightx-camera <name>` (`bottomCCD`
 on the F200); if SightX is closed, the scan is refused before anything moves.
 The check before the scan compares SightX frames with SightX frames, and there
 is no fallback to another camera: frames that lag their point refuse the scan.
-`--no-camera-cache` is the deprecated snapshot route. On the column the cache
-ran at 0.45 s per point (2026-12-17, 3/58 s); the no-fallback version has run
-on the simulated microscope only.
+`--no-camera-cache` starts and stops the camera at each point, after the beam
+is on it, so no frame can hold another point; the picture is SightX's snapshot
+(`--snapshot-camera sightx`, the default, ~5 s stalls) or, as a control,
+detectorext's (`--snapshot-camera detectorext`, ~30 s stalls). The SightX one
+needs a server staged from this version (wire schema 1.5). On the column the
+cache ran at 0.4 s per point with no stall (225 patterns, 2/58 s, 2026-12-22);
+the per-point SightX camera has run on the simulated microscope only.
 
 `--exposure` is in whole camera steps of 1/58 s (`3/58`, `2/58`, …). Anything
 else is refused before the plan: the camera would silently snap it (0.01 s and

@@ -1,5 +1,5 @@
 {
-  "wire_version": "1.4",
+  "wire_version": "1.5",
   "about": "H-4: the client-server message shapes, staged with the server bundle. The client checks requests and replies against it; the server only reports its version and hash. Types: number, integer, string, boolean, null, any, ndarray, array (items, length), object (properties, required; extra fields allowed unless closed). A list of types means any of them. Edit -> bump wire_version (minor: additive; major: incompatible) and update tests/wire_schema.sha256.",
   "routes": {
     "ping": {"vendors": ["jeol", "tfs"], "request": {}, "reply": {"type": "null"}},
@@ -93,7 +93,7 @@
               "lut_offset_before": {"type": ["array", "null"]},
               "lut_offset_after": {"type": ["array", "null"]},
               "camera_call_s": {"type": ["number", "null"], "unit": "s"},
-              "camera_route": {"type": "string", "enum": ["snapshot", "sightx_cache"]},
+              "camera_route": {"type": "string", "enum": ["snapshot", "sightx_cache", "sightx_snapshot"]},
               "sightx_camera_name": {"type": ["string", "null"]},
               "handler_s": {"type": ["number", "null"], "unit": "s"},
               "calls_s": {
@@ -123,7 +123,8 @@
         "camera_live": {"type": "boolean"},
         "discard_frames": {"type": "integer"},
         "lut_offset_stepping": {"type": "boolean"},
-        "camera_cache": {"type": "boolean"}
+        "camera_cache": {"type": "boolean"},
+        "snapshot_camera": {"type": "string"}
       },
       "reply": {
         "type": "object",
@@ -142,7 +143,8 @@
           "lut_offset_refused": {"type": ["string", "null"]},
           "lut_offset_original": {"type": ["array", "null"]},
           "camera_cache": {"type": "boolean"},
-          "sightx_camera_name": {"type": ["string", "null"]}
+          "sightx_camera_name": {"type": ["string", "null"]},
+          "snapshot_camera": {"type": ["string", "null"]}
         }
       }
     },

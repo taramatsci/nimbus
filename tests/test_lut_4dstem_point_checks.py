@@ -92,7 +92,7 @@ def test_the_archive_records_the_setup_each_point_ran(tmp_path):
 
 
 def test_without_a_hold_the_setup_is_recorded_as_unknown(tmp_path):
-    _run(_scope(), tmp_path, hold_mdp=False)
+    _run(_scope(), tmp_path, hold_mdp=False, snapshot_camera="detectorext")
     setup = np.asarray(_acquisition(tmp_path)["mdp_point_setup_applied"][...])
     assert (setup == -1).all()
 

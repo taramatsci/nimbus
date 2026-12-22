@@ -71,8 +71,9 @@ def _discard(text: str) -> int | str:
 
 def _discard_text(args: argparse.Namespace) -> str:
     n = getattr(args, "discard_frames", "auto")
-    span = "1-3" if getattr(args, "camera_cache", False) else "0-2"
-    return (f"{span} frame(s), chosen by the carry-over check (auto)" if n == "auto"
+    if n == "auto" and getattr(args, "camera_cache", False):
+        return "5 frame(s), checked by the carry-over check (auto)"
+    return ("0-2 frame(s), chosen by the carry-over check (auto)" if n == "auto"
             else f"{n} frame(s)")
 
 
@@ -137,9 +138,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "per-point camera unless it passes")
     parser.add_argument("--discard-frames", type=_discard, default="auto", metavar="N|auto",
                         help="frames thrown away at each point before the one kept, or "
-                             "'auto' (default): the carry-over check tries 1, 2, 3 (SightX; "
-                             "0, 1, 2 with --no-camera-cache --camera-live) and the scan "
-                             "uses the first that passes")
+                             "'auto' (default): 5 with the SightX cache, checked by the "
+                             "carry-over check (fewer left a ghost of the previous point on "
+                             "the F200, 2026-12-22); with --no-camera-cache --camera-live "
+                             "the check tries 0, 1, 2 and uses the first that passes")
     parser.add_argument("--lut-offset", action="store_true",
                         help="load the point table once at the centre and move the beam "
                              "with set_LUT_offset at each point, instead of loading a table "
@@ -151,8 +153,14 @@ def build_parser() -> argparse.ArgumentParser:
                              "2026-12-21: SightX is the camera route). SightX must be open "
                              "on the microscope PC, or the scan is refused before anything "
                              "moves. There is no fallback: frames that lag their point "
-                             "refuse the scan. --no-camera-cache is the deprecated "
-                             "snapshot route, with its ~30 s stalls")
+                             "refuse the scan. --no-camera-cache starts and stops the "
+                             "camera at each point instead (see --snapshot-camera)")
+    parser.add_argument("--snapshot-camera", choices=("sightx", "detectorext"),
+                        default="sightx",
+                        help="where a per-point picture comes from when the camera is not "
+                             "live (--no-camera-cache): 'sightx' (default, SightX's "
+                             "snapshot, ~5 s stalls; SightX must be open) or 'detectorext' "
+                             "(TVCAM_B's snapshot, ~30 s stalls; kept as a control)")
     parser.add_argument("--note", default=None)
     return parser
 
@@ -188,7 +196,10 @@ def plan_text(args: argparse.Namespace) -> str:
                                   else f"LIVE across the hold, {_discard_text(args)} "
                                   "discarded per point, if the carry-over check "
                                   "passes" if getattr(args, "camera_live", False)
-                                  else "started and stopped per point"),
+                                  else "started and stopped per point, picture through "
+                                  + ("SightX (keep SightX open)"
+                                     if getattr(args, "snapshot_camera", "sightx") == "sightx"
+                                     else "detectorext (TVCAM_B)")),
             "  beam        : " + ("centre table once, LUT offset per point (read back each "
                                   "point)" if getattr(args, "lut_offset", False)
                                   else "lookup table per point")]),
@@ -369,11 +380,16 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
     if args.camera_cache and (args.no_mdp_hold or args.discard_frames == 0):
         print("refused: the SightX camera cache needs the MDP hold and at least one frame "
               "discarded per point (drop --no-mdp-hold / --discard-frames 0, or add the "
-              "deprecated --no-camera-cache)")
+              "per-point --no-camera-cache)")
         return 2
     if getattr(args, "lut_offset", False) and args.no_mdp_hold:
         print("refused: --lut-offset loads the table once per MDP hold, and --no-mdp-hold "
               "turns the hold off")
+        return 2
+    if (not args.camera_cache and args.no_mdp_hold
+            and getattr(args, "snapshot_camera", "sightx") == "sightx"):
+        print("refused: the per-point SightX camera is an option of the MDP hold, and "
+              "--no-mdp-hold turns the hold off (add --snapshot-camera detectorext)")
         return 2
     if args.camera_live and args.no_mdp_hold:
         print("refused: --camera-live keeps the camera live across an MDP hold, and "
@@ -422,6 +438,7 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
                 setup_once=not args.setup_every_point, cache_reads=args.cache_reads,
                 camera_live=args.camera_live, discard_frames=args.discard_frames,
                 lut_offset_stepping=args.lut_offset, camera_cache=args.camera_cache,
+                snapshot_camera=getattr(args, "snapshot_camera", "sightx"),
                 ed_exposure_step_s=TVCAM_B_EXPOSURE_STEP_S, stop_requested=stop,
                 deposit_incomplete=_ask_to_deposit(ask, progress,
                                                    resuming=args.resume_from is not None),
@@ -481,7 +498,8 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
             route = ("SightX live cache" if co.get("camera_route") == "sightx_cache"
                      else "live camera")
             print(f"  {route} used with {co['discard_frames']} discard(s) per point"
-                  + (" (chosen by nimbus)" if co.get("chosen_by") == "auto" else ""))
+                  + ((" (nimbus's default)" if co.get("camera_route") == "sightx_cache"
+                      else " (chosen by nimbus)") if co.get("chosen_by") == "auto" else ""))
     if seconds.size:
         print(f"time per point  : median {np.median(seconds):.2f} s, max {seconds.max():.2f} s")
     if result.timing:

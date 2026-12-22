@@ -496,7 +496,7 @@ def require_camera_cache(microscope: Any) -> dict[str, Any]:
     if not status.get("available"):
         raise CameraCacheUnavailable(
             f"the SightX camera cache cannot be used: {status.get('reason')}. Nothing was "
-            "moved. Open SightX on the microscope PC with its live image running, then "
+            "moved. Open SightX on the microscope PC (nimbus starts its camera itself), then "
             "start again.")
     return status
 
@@ -663,15 +663,40 @@ def carry_over_check(microscope: Any, targets: dict[str, Any], a: dict,
 AUTO_DISCARD_FRAMES = (0, 1, 2)
 
 
-#: The same for SightX's cache (2026-12-16). Never 0: the first new frame may
-#: have begun before the beam was in place. A frame costs one exposure here
-#: (~52 ms), not four, so one more candidate is cheap.
-AUTO_CACHE_DISCARD_FRAMES = (1, 2, 3)
+#: The same for SightX's cache: since 2026-12-22 one count, 5, checked but not
+#: chosen. **The check cannot choose it.** On the F200 (2026-12-22, 2/58 s, 15x15,
+#: the same box) the cache frames carried a ghost of the beam near the previous
+#: point: clearly at 1 discard, slightly at 2, none by eye at 5, which matched the
+#: per-point camera (hold correlation BF -0.54/-0.62, -0.57, -0.67; per-point
+#: -0.67). The check passed at 1 every time (scores +0.47..+0.50): a ghost of a
+#: few percent is far inside its +0.25 pass mark, and its residual was too noisy
+#: to judge (max 1.6 to 11 between runs). 3 and 4 are untested. A frame costs one
+#: exposure here, so 5 is ~0.17 s at 2/58 s (0.57 s per point against 0.42 at 1).
+AUTO_CACHE_DISCARD_FRAMES = (5,)
 
 
-def _cache_option(a: dict) -> dict[str, bool]:
-    """The hold option, only when asked for: other microscopes need not know it."""
-    return {"camera_cache": True} if a.get("camera_cache") else {}
+def _cache_option(a: dict) -> dict[str, Any]:
+    """The hold's camera options, only when asked for: other microscopes need not know them."""
+    if a.get("camera_cache"):
+        return {"camera_cache": True}
+    if not a.get("camera_live") and a.get("snapshot_camera", "detectorext") != "detectorext":
+        return {"snapshot_camera": a["snapshot_camera"]}
+    return {}
+
+
+#: Where a per-point picture can come from (``run_lut_4dstem``'s ``snapshot_camera``).
+SNAPSHOT_CAMERAS = ("sightx", "detectorext")
+
+
+def _require_sightx_snapshot(microscope: Any, a: dict, held: bool) -> None:
+    """Refuse, before any pattern, a per-point SightX camera the server did not apply."""
+    if a.get("camera_live") or a.get("snapshot_camera") != "sightx":
+        return
+    reply = getattr(microscope, "mdp_hold_reply", None) if held else None
+    if not held or (reply or {}).get("snapshot_camera") != "sightx":
+        raise CameraCacheUnavailable(
+            "the server did not take its per-point pictures through SightX: it predates the "
+            "option (2026-12-22, wire 1.5). Re-stage the server. No pattern was taken.")
 
 
 def _settle_sightx_discards(carry_over: dict[str, Any], a: dict, notes: list[str]) -> None:
@@ -694,8 +719,8 @@ def _settle_sightx_discards(carry_over: dict[str, Any], a: dict, notes: list[str
         raise CameraCarryOverError(
             f"SightX's frames lag their point at every discard count tried ({tried}; "
             f"scores {carry_over.get('scores')}, own point +0.5, previous -0.5). Nothing "
-            "was acquired. Check that SightX's live image is running and untouched, or "
-            "give a larger discard_frames.")
+            "was acquired. Check that SightX is open and untouched, give a larger "
+            "discard_frames (5 at most), or take the camera per point (camera_cache=False).")
     if not attempts:
         raise CameraCacheUnavailable(
             f"the carry-over check could not run through SightX: {carry_over.get('why')}. "
@@ -1177,6 +1202,7 @@ def run_lut_4dstem(
     discard_frames: int | str = "auto",
     lut_offset_stepping: bool = False,
     camera_cache: bool = False,
+    snapshot_camera: str = "sightx",
     ed_exposure_step_s: float | None = None,
     stop_requested: Callable[[], bool] | None = None,
     deposit_incomplete: bool | Callable[[Any], bool] = True,
@@ -1227,7 +1253,9 @@ def run_lut_4dstem(
     ``snapshot_rawdata()``, which on the F200 takes four exposures and stalls
     for 30 s about once in 200 calls. Turns ``camera_live`` on. SightX must be
     open: if it is not, ``CameraCacheUnavailable`` is raised before anything
-    moves. The carry-over check tries ``AUTO_CACHE_DISCARD_FRAMES`` against
+    moves. With ``discard_frames="auto"`` the scan discards 5 frames per point
+    (``AUTO_CACHE_DISCARD_FRAMES``, 2026-12-22: fewer left a ghost of the previous
+    point that the check did not see); the carry-over check runs at that count against
     templates also read from the cache (``CACHE_TEMPLATE_SETTLE_S``,
     ``CACHE_TEMPLATE_DISCARD_FRAMES``). **There is no fallback to another
     camera route** (user decision 2026-12-21): frames proven to lag raise
@@ -1235,6 +1263,16 @@ def run_lut_4dstem(
     contrast between its two points) runs with the largest candidate count
     and says so in the notes. Until 12-21 a counts comparison with the
     snapshot could switch the scan to the per-point snapshot camera.
+
+    ``snapshot_camera`` (2026-12-22): where the per-point picture comes from
+    when the camera is not live across the hold (``camera_live=False``, or a
+    detectorext live camera that failed its carry-over check). ``"sightx"``
+    (the default, user decision 2026-12-21: every camera route through SightX)
+    is SightX's ``snapshot_rawdata()``; ``"detectorext"`` is the older
+    ``TVCAM_B.snapshot_rawdata()``, kept as a control. The camera is started
+    after the beam is on the point either way, so no frame can hold another
+    point. ``"sightx"`` needs the hold and SightX open: refused before anything
+    moves otherwise, and by the hold when the server predates it.
 
     ``ed_exposure_step_s`` (2026-12-21): the camera's exposure step, e.g.
     1/58 s for the F200's TVCAM_B. Given, an ``ed_exposure`` that is not a
@@ -1278,6 +1316,16 @@ def run_lut_4dstem(
         raise ValueError(f"discard_frames must be 0 to 5 or 'auto', got {discard_frames!r}")
     exposure_steps = (exposure_in_steps(ed_exposure, ed_exposure_step_s)
                       if ed_exposure_step_s is not None else None)
+    if snapshot_camera not in SNAPSHOT_CAMERAS:
+        raise ValueError(f"snapshot_camera must be one of {SNAPSHOT_CAMERAS}, "
+                         f"got {snapshot_camera!r}")
+    if snapshot_camera == "sightx" and not camera_cache:
+        # The per-point picture may be needed: always without the live camera,
+        # and after a detectorext live camera fails its carry-over check.
+        if not hold_mdp:
+            raise ValueError("snapshot_camera='sightx' is an option of the MDP hold: it cannot "
+                             "run with hold_mdp=False (use snapshot_camera='detectorext')")
+        require_camera_cache(microscope)
     if camera_cache:
         if not hold_mdp:
             raise ValueError("camera_cache keeps the camera live across an MDP hold: it "
@@ -1304,7 +1352,7 @@ def run_lut_4dstem(
         "hold_mdp": hold_mdp, "point_settle_s": point_settle_s, "setup_once": setup_once,
         "cache_reads": cache_reads, "camera_live": camera_live,
         "discard_frames": discard_frames, "lut_offset_stepping": lut_offset_stepping,
-        "camera_cache": camera_cache,
+        "camera_cache": camera_cache, "snapshot_camera": snapshot_camera,
         "ed_exposure_step_s": ed_exposure_step_s, "ed_exposure_steps": exposure_steps,
         "reference_survey_given": reference_survey is not None,
     }
@@ -1344,7 +1392,7 @@ def run_lut_4dstem(
                     setup_once=setup_once, cache_reads=cache_reads,
                     camera_live=camera_live, discard_frames=discard_frames,
                     lut_offset_stepping=lut_offset_stepping, camera_cache=camera_cache,
-                    stop_requested=stop_requested))
+                    snapshot_camera=snapshot_camera, stop_requested=stop_requested))
             except ServerStopped as exc:
                 # Where the patterns taken so far are, for the operator's resume.
                 exc.run_directory = getattr(run_files, "directory", None)
@@ -1429,7 +1477,14 @@ def _scan(microscope, run_files, run, haadf, locals_) -> LUT4DResult:
                 f"{max(t['scores']):+.2f}" for t in carry_over["attempts"])
             chosen = (f"{carry_over['discard_frames']} frame(s) discarded per point"
                       if carry_over["verdict"] == "pass" else "none passed")
-            notes.append(f"discard frames chosen by nimbus: {chosen} (tried {tried}).")
+            notes.append(
+                f"discard frames: {chosen}, nimbus's default for the SightX cache (checked: "
+                f"{tried})." if a.get("camera_cache") else
+                f"discard frames chosen by nimbus: {chosen} (tried {tried}).")
+    if not a.get("camera_live"):
+        notes.append("camera: started and stopped per point, the picture through "
+                     + ("SightX's snapshot_rawdata" if a.get("snapshot_camera") == "sightx"
+                        else "detectorext's snapshot_rawdata (TVCAM_B)") + ".")
     taken = 0
     after = r_hold = r_bf = None
     mdp_held = False
@@ -1553,6 +1608,7 @@ def _mdp_hold(microscope: Any, a: dict):
                                   and a.get("discard_frames", 1) != "auto" else 1),
                   lut_offset_stepping=bool(a.get("lut_offset_stepping", False)),
                   **_cache_option(a)) as held:
+        _require_sightx_snapshot(microscope, a, bool(held))
         yield bool(held)
 
 
@@ -1587,7 +1643,9 @@ def _hold_options_applied(microscope: Any, held: bool) -> dict[str, Any]:
                              if reply.get("camera_cache") else "live")
                             + f" across the hold, {reply.get('discard_frames')} frame(s) "
                             "discarded per point") if reply.get("camera_live")
-            else "started and stopped per point",
+            else "started and stopped per point" + (
+                f", SightX snapshot ({reply.get('sightx_camera_name')})"
+                if reply.get("snapshot_camera") == "sightx" else ", detectorext snapshot"),
             "mdp_beam_positioning": "centre table once, LUT offset per point"
             if reply.get("lut_offset_stepping") else "lookup table per point"}
 

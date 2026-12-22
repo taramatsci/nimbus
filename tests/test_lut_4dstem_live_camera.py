@@ -108,7 +108,7 @@ def test_by_default_the_camera_starts_per_point_and_the_run_says_how_it_was_sync
     assert result.carry_over is None
     assert [h["camera_live"] for h in _holds(scope)] == [False]
     field = _acq(tmp_path)
-    assert str(field("camera_mode")) == "started and stopped per point"
+    assert str(field("camera_mode")).startswith("started and stopped per point")
     assert str(field("mdp_reads")) == "every point"
     assert str(field("synchronisation")) == SYNC_SCHEME and "no hardware trigger" in SYNC_SCHEME
 
@@ -136,25 +136,27 @@ def test_a_live_camera_that_lags_falls_back_to_the_per_point_camera(tmp_path):
     assert float(np.median(result.carry_over["scores"])) < -0.4
     assert [h["camera_live"] for h in _holds(scope)] == [False, True, False]
     assert any("live camera NOT used" in n for n in result.notes)
-    assert str(_acq(tmp_path)("camera_mode")) == "started and stopped per point"
+    assert str(_acq(tmp_path)("camera_mode")).startswith("started and stopped per point")
 
 
 def test_a_server_without_the_options_falls_back_and_says_why(tmp_path):
     scope = _scope()
     scope.supports_camera_hold_options = False
     with pytest.warns(RuntimeWarning, match="cached-reads / live-camera"):
-        result = _run(scope, tmp_path, camera_live=True, cache_reads=True)
+        result = _run(scope, tmp_path, camera_live=True, cache_reads=True,
+                      snapshot_camera="detectorext")
     assert result.done.all()
     assert result.carry_over["verdict"] == "inconclusive"
     assert "predates" in result.carry_over["why"]
     field = _acq(tmp_path)
-    assert str(field("camera_mode")) == "started and stopped per point"
+    assert str(field("camera_mode")).startswith("started and stopped per point")
     assert str(field("mdp_reads")) == "every point"
 
 
 def test_a_live_camera_without_a_hold_is_not_used(tmp_path):
     scope = _scope()
-    result = _run(scope, tmp_path, camera_live=True, hold_mdp=False)
+    result = _run(scope, tmp_path, camera_live=True, hold_mdp=False,
+                  snapshot_camera="detectorext")
     assert result.carry_over is None
     assert any("the hold was off" in n for n in result.notes)
     assert not any(h["camera_live"] for h in _holds(scope))
@@ -321,7 +323,8 @@ def test_an_offset_that_changed_during_the_exposure_marks_the_point_moved(tmp_pa
 
 def test_auto_uses_no_discard_when_the_first_frame_is_clean(tmp_path):
     scope = _scope(lag=0)
-    result = _run(scope, tmp_path, camera_live=True, cache_reads=True)
+    result = _run(scope, tmp_path, camera_live=True, cache_reads=True,
+                      snapshot_camera="detectorext")
     co = result.carry_over
     assert co["chosen_by"] == "auto" and co["verdict"] == "pass"
     assert co["discard_frames"] == 0 and len(co["attempts"]) == 1
@@ -351,7 +354,7 @@ def test_auto_falls_back_to_the_per_point_camera_when_no_count_passes(tmp_path):
     assert co["verdict"] != "pass" and co["discard_frames"] is None
     assert any("live camera NOT used" in n for n in result.notes)
     assert any("none passed" in n for n in result.notes)
-    assert str(_acq(tmp_path)("camera_mode")) == "started and stopped per point"
+    assert str(_acq(tmp_path)("camera_mode")).startswith("started and stopped per point")
 
 
 def test_an_operator_count_is_checked_alone(tmp_path):

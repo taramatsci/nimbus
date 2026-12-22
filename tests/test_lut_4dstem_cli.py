@@ -69,16 +69,16 @@ def test_a_scan_shows_its_progress(tmp_path, monkeypatch, capsys):
 def test_the_plan_says_how_the_mdp_will_be_used(capsys):
     cli.main(ARGS, microscope=_scope(), ask=lambda prompt: "no")
     assert "held across the scan" in capsys.readouterr().out
-    cli.main(ARGS + ["--no-mdp-hold", "--no-camera-cache"], microscope=_scope(),
-             ask=lambda prompt: "no")
+    cli.main(ARGS + ["--no-mdp-hold", "--no-camera-cache", "--snapshot-camera", "detectorext"],
+             microscope=_scope(), ask=lambda prompt: "no")
     assert "one session per point" in capsys.readouterr().out
 
 
 def test_no_mdp_hold_reaches_the_scan(tmp_path, monkeypatch):
     monkeypatch.setenv("NIMBUS_DATA_ROOT", str(tmp_path))
     scope = _scope()
-    cli.main(ARGS + ["--no-mdp-hold", "--no-camera-cache"], microscope=scope,
-             ask=lambda prompt: "scan")
+    cli.main(ARGS + ["--no-mdp-hold", "--no-camera-cache", "--snapshot-camera", "detectorext"],
+             microscope=scope, ask=lambda prompt: "scan")
     assert "mdp_hold_begin" not in [name for name, _ in scope.calls]
 
 
@@ -222,5 +222,37 @@ def test_discard_frames_defaults_to_auto_and_accepts_a_number():
 def test_the_plan_says_nimbus_chooses_the_discards(capsys):
     from nimbus.tools import lut_4dstem as cli
 
-    cli.main(ARGS + ["--camera-live"], microscope=_scope(), ask=lambda prompt: "no")
-    assert "chosen by the carry-over check (auto)" in capsys.readouterr().out
+    cli.main(ARGS, microscope=_scope(), ask=lambda prompt: "no")
+    assert "5 frame(s), checked by the carry-over check (auto)" in capsys.readouterr().out
+    cli.main(ARGS + ["--no-camera-cache", "--camera-live"], microscope=_scope(),
+             ask=lambda prompt: "no")
+    assert "0-2 frame(s), chosen by the carry-over check (auto)" in capsys.readouterr().out
+
+
+# --- the per-point camera through SightX (2026-12-22) ---------------------------------
+
+
+def test_the_per_point_camera_is_sightx_unless_asked_and_the_plan_says_so(capsys):
+    assert cli.build_parser().parse_args(ARGS).snapshot_camera == "sightx"
+    cli.main(ARGS + ["--no-camera-cache"], microscope=_scope(), ask=lambda prompt: "no")
+    assert "picture through SightX" in capsys.readouterr().out
+    cli.main(ARGS + ["--no-camera-cache", "--snapshot-camera", "detectorext"],
+             microscope=_scope(), ask=lambda prompt: "no")
+    assert "picture through detectorext" in capsys.readouterr().out
+
+
+def test_a_sightx_picture_without_a_hold_is_refused_before_anything_moves(capsys):
+    scope = _scope()
+    assert cli.main(ARGS + ["--no-camera-cache", "--no-mdp-hold"], microscope=scope,
+                    ask=lambda prompt: "scan") == 2
+    assert "--snapshot-camera detectorext" in capsys.readouterr().out and scope.calls == []
+
+
+def test_the_per_point_sightx_camera_reaches_the_hold(tmp_path, monkeypatch):
+    monkeypatch.setenv("NIMBUS_DATA_ROOT", str(tmp_path))
+    scope = _scope()
+    assert cli.main(ARGS + ["--no-camera-cache"], microscope=scope,
+                    ask=lambda prompt: "scan") == 0
+    (hold,) = [kw for name, kw in scope.calls if name == "mdp_hold_begin"]
+    assert hold["snapshot_camera"] == "sightx" and not hold["camera_live"]
+

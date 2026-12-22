@@ -39,8 +39,31 @@ snapshot stalls came back.
   `examples/particle_4dstem.ipynb` take their frames from SightX's live cache
   by default** (`--camera-cache` is on;
   `CAMERA_CACHE = True`). SightX must be open on the microscope PC.
-  `--no-camera-cache` / `CAMERA_CACHE = False` is the deprecated snapshot
-  route. `run_lut_4dstem`'s own default is unchanged (`camera_cache=False`).
+  `--no-camera-cache` / `CAMERA_CACHE = False` starts and stops the camera at
+  each point (below). `run_lut_4dstem`'s own default is unchanged
+  (`camera_cache=False`).
+- **The SightX cache discards 5 frames per point** (`discard_frames="auto"`,
+  2026-12-22), checked by the carry-over check at that count instead of the
+  check choosing 1, 2 or 3. On the F200 (2/58 s, 15×15, the same box) the
+  frames held a faint ghost of the beam near the previous point: clearly at 1
+  discard, slightly at 2, not by eye at 5, which matched the per-point camera
+  (hold correlation BF −0.54/−0.62, −0.57, −0.67; per point −0.67). The check
+  passed at 1 every time: a ghost of a few percent is inside its pass mark.
+  0.57 s per point at 5 against 0.42 at 1. 3 and 4 are untested. Runs taken
+  with fewer discards carry the ghost.
+- **The per-point camera goes through SightX too** (2026-12-22). When the camera
+  is not live across the hold, the picture at each point is SightX's
+  `snapshot_rawdata()` (5.2 s stalls on 12-17 instead of detectorext's 30 s, at
+  about the same rate). The camera starts only after the beam is on the point,
+  so no frame can hold another point. `run_lut_4dstem(snapshot_camera=...)` and
+  `nimbus lut-4dstem --snapshot-camera`: `"sightx"` (default) or `"detectorext"`,
+  which is kept as a control. `"sightx"` needs the MDP hold and SightX open;
+  otherwise it is refused before anything moves. The reply still names
+  `TVCAM_B`, so the ED calibration key is unchanged. In `region_4dstem.ipynb`,
+  `CAMERA_CACHE = False` no longer turns on the detectorext live camera.
+  **Server change: wire schema 1.5** (`mdp_hold_begin` takes `snapshot_camera`).
+  Re-stage the JEOL server, or a per-point SightX scan is refused at the hold
+  before any pattern.
 - **No fallback to another camera.** The counts comparison with the snapshot
   (`CACHE_COUNTS_RATIO`, `counts_ratio`) is removed. The carry-over check's
   templates now come from the cache too (0.5 s settle, 5 discards), so it
@@ -55,8 +78,9 @@ snapshot stalls came back.
   `exposure_in_steps()`; the step is archived (`ed_exposure_steps`). Exact
   steps such as 2/58 are taken as asked (checked in the SightX GUI,
   2026-12-21).
-- Mock only: the no-fallback route has not yet run on the column. The JEOL
-  server is unchanged.
+- The cache route ran on the column on 2026-12-22: 225 patterns at 0.4 s/pt,
+  no stall, carry-over clean at 1 and 2 discards. The per-point SightX camera
+  is mock only.
 
 ### Fixed
 

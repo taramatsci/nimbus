@@ -1234,7 +1234,8 @@ class JEOLMicroscopeBase:
                        point_settle_s: float | None = None, setup_once: bool = False,
                        cache_reads: bool = False, camera_live: bool = False,
                        discard_frames: int = 1, lut_offset_stepping: bool = False,
-                       camera_cache: bool = False) -> dict:
+                       camera_cache: bool = False,
+                       snapshot_camera: str = "detectorext") -> dict:
         """Open one MDP session on the server for the points that follow.
 
         ``point_settle_s`` (the wait after ``livestart`` at each held point,
@@ -1259,6 +1260,13 @@ class JEOLMicroscopeBase:
         ``camera_live``: frames from SightX's live image cache instead of
         ``snapshot_rawdata()``. A server that cannot do it raises; see
         ``check_camera_cache`` to ask first.
+
+        ``snapshot_camera`` (2026-12-22): the per-point camera when the camera is
+        not live, ``"detectorext"`` (the server's default) or ``"sightx"`` (the
+        same sensor through SightX's ``snapshot_rawdata()``, which stalls 5.2 s
+        instead of 30 s). Sent only when it is not the default, so an older
+        server is unaffected; one that ignores it echoes no ``snapshot_camera``,
+        and ``reply["snapshot_camera"]`` is then None.
         """
         self.require_capability("external_scan_controller", "holding the MDP for a scan")
         fields: dict[str, Any] = {"lease_s": None if lease_s is None else float(lease_s)}
@@ -1275,6 +1283,8 @@ class JEOLMicroscopeBase:
             fields["lut_offset_stepping"] = True
         if camera_cache:
             fields["camera_cache"] = True
+        if snapshot_camera != "detectorext":
+            fields["snapshot_camera"] = str(snapshot_camera)
         # CM is read once here, before the MDP is held, and every pattern in
         # the hold is calibrated at it: one optics read per point would cost a
         # round of lens reads in a scan that runs at ~1 s per point, and
@@ -1314,6 +1324,7 @@ class JEOLMicroscopeBase:
             warnings.warn("this server ignored the SightX live cache: it predates it "
                           "(2026-12-16). Re-stage it.", RuntimeWarning, stacklevel=2)
         reply.setdefault("camera_cache", False)
+        reply.setdefault("snapshot_camera", None)
         self.mdp_hold_reply = reply
         return reply
 
@@ -1361,7 +1372,7 @@ class JEOLMicroscopeBase:
                  point_settle_s: float | None = None, setup_once: bool = False,
                  cache_reads: bool = False, camera_live: bool = False,
                  discard_frames: int = 1, lut_offset_stepping: bool = False,
-                 camera_cache: bool = False):
+                 camera_cache: bool = False, snapshot_camera: str = "detectorext"):
         """Hold the MDP across a block of ``acquire_ed_at`` calls; always released.
 
         Yields True when held, False when the server predates the hold -- the
@@ -1377,7 +1388,9 @@ class JEOLMicroscopeBase:
                                 cache_reads=cache_reads, camera_live=camera_live,
                                 discard_frames=discard_frames,
                                 lut_offset_stepping=lut_offset_stepping,
-                                **({"camera_cache": True} if camera_cache else {}))
+                                **({"camera_cache": True} if camera_cache else {}),
+                                **({"snapshot_camera": snapshot_camera}
+                                   if snapshot_camera != "detectorext" else {}))
         except StaleServerError:
             warnings.warn("this server has no MDP hold (re-stage it): every point opens and "
                           "releases its own MDP session, ~2.4 s each", RuntimeWarning,
