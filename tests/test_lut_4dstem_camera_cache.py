@@ -426,8 +426,13 @@ def test_the_launcher_carries_the_sightx_name(tmp_path):
 
 
 class _SightXSnapshot(_SightX):
+    refuse = 0                      # how many snapshots answer "not Active" first
+
     def snapshot_rawdata(self):
         self.log.append("sightx_snapshot")
+        if self.refuse:
+            self.refuse -= 1
+            return {"status": "Select Detector is not Active!"}
         return np.full(16, 7, dtype="<u2").tobytes()
 
 
@@ -537,4 +542,34 @@ def test_a_server_that_ignores_the_per_point_sightx_camera_is_refused_before_a_p
 def test_a_per_point_sightx_picture_needs_the_hold():
     with pytest.raises(ValueError, match="hold_mdp=False"):
         _run(_scope(), None, hold_mdp=False)
+
+
+def test_a_not_active_refusal_restarts_sightx_and_takes_the_picture_again():
+    # F200 2026-12-22: "Select Detector is not Active!" after 23 and 40 good points.
+    control = _snapshot_control()
+    control.SIGHTX_SNAPSHOT_RETRY_WAIT_S = 0.0
+    control.mdp_hold_begin(lease_s=60, snapshot_camera="sightx")
+    control.acquire_ed_at(0.0, 0.0, 0.05, samples=2)
+    control.sightx.refuse = 2
+    out = control.acquire_ed_at(0.1, 0.0, 0.05, samples=2)
+    control.mdp_hold_end()
+    assert int(out["image"][0, 0]) == 7
+    log = control.log
+    # every attempt is started and stopped: 1 + 3 pictures, 4 starts and 4 stops
+    assert log.count("sightx_snapshot") == 4
+    assert log.count("sightx_livestart") == 4 and log.count("sightx_livestop") == 4
+
+
+def test_a_camera_that_stays_not_active_ends_the_point_with_the_reason():
+    from nimbus.servers.jeol.server import CameraNotActive
+
+    control = _snapshot_control()
+    control.SIGHTX_SNAPSHOT_RETRY_WAIT_S = 0.0
+    control.mdp_hold_begin(lease_s=60, snapshot_camera="sightx")
+    control.sightx.refuse = 99
+    with pytest.raises(CameraNotActive, match="not Active"):
+        control.acquire_ed_at(0.0, 0.0, 0.05, samples=2)
+    control.mdp_hold_end()
+    assert control.log.count("sightx_snapshot") == control.SIGHTX_SNAPSHOT_ATTEMPTS
+    assert control.log.count("sightx_livestart") == control.log.count("sightx_livestop")
 

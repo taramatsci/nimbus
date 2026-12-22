@@ -3968,6 +3968,11 @@ class JEOLControl:
     #: Where a held point's per-point picture comes from (``mdp_hold_begin``).
     SNAPSHOT_CAMERAS = ("detectorext", "sightx")
 
+    #: Per-point SightX pictures tried in total when the camera says "not Active",
+    #: and the wait between the stop and the next start (2026-12-22).
+    SIGHTX_SNAPSHOT_ATTEMPTS = 3
+    SIGHTX_SNAPSHOT_RETRY_WAIT_S = 0.3
+
     def _read_sightx_snapshot(self, hold, exposure_s, image_size=None, binning=None,
                               calls=None):
         """A per-point picture through SightX's ``snapshot_rawdata()`` (2026-12-22).
@@ -3976,13 +3981,39 @@ class JEOLControl:
         live, set, read back, snapshot, stop), on SightX's handle for the same
         sensor, opened once per hold. The reply still names the ED camera, so
         the calibration key is unchanged; the route is in the hold's reply.
+
+        **Retried on "not Active"** (F200, 2026-12-22: ``Select Detector is not
+        Active!`` after 23 and after 40 good points, two runs in a row; the same
+        refusal the screen camera gave on 2026-12-04, see
+        ``_beam_frame_with_retry``). Only that refusal is retried: the camera has
+        been stopped by ``_camera_live`` and is started afresh, and the beam
+        stays on the point, so the new frame still begins after the beam is in
+        place. Any other failure raises at once.
         """
+        import time as _time
+
         state = hold["snapshot_sightx"]
         if state["det"] is None:
             with _timed(calls, "camera.open_handle"):
                 state["det"] = state["module"].Detector(state["name"])
-        return self._read_camera_frame(state["det"], state["name"], exposure_s,
-                                       image_size=image_size, binning=binning, calls=calls)
+        for attempt in range(1, self.SIGHTX_SNAPSHOT_ATTEMPTS + 1):
+            self._last_livestart_reply = None
+            try:
+                return self._read_camera_frame(state["det"], state["name"], exposure_s,
+                                               image_size=image_size, binning=binning,
+                                               calls=calls)
+            except CameraNotActive as exc:
+                state["refusals"] = state.get("refusals", 0) + 1
+                print("[WARN] SightX %r refused a per-point picture (attempt %d of %d; "
+                      "point %d of the hold; %d refusal(s) in this hold; livestart() "
+                      "answered %r): %s"
+                      % (state["name"], attempt, self.SIGHTX_SNAPSHOT_ATTEMPTS,
+                         hold.get("points", 0) + 1, state["refusals"],
+                         self._last_livestart_reply, exc))
+                if attempt == self.SIGHTX_SNAPSHOT_ATTEMPTS:
+                    raise
+                with _timed(calls, "camera.retry_wait"):
+                    _time.sleep(self.SIGHTX_SNAPSHOT_RETRY_WAIT_S)
 
     def _held_camera_handle(self, hold, camera_name, calls):
         """The camera handle: opened per point, or once per hold when cached.
