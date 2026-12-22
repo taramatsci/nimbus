@@ -105,8 +105,8 @@ def test_the_plan_names_the_point_settle_and_setup(capsys):
 def test_the_point_options_reach_the_hold(tmp_path, monkeypatch):
     monkeypatch.setenv("NIMBUS_DATA_ROOT", str(tmp_path))
     scope = _scope()
-    cli.main(ARGS + ["--point-settle", "0.05", "--setup-every-point"], microscope=scope,
-             ask=lambda prompt: "scan")
+    cli.main(ARGS + ["--camera-cache", "--point-settle", "0.05", "--setup-every-point"],
+             microscope=scope, ask=lambda prompt: "scan")
     *check, scan = [kw for name, kw in scope.calls if name == "mdp_hold_begin"]
     assert scan["point_settle_s"] == 0.05 and scan["setup_once"] is False
     assert check[-1]["point_settle_s"] == 0.05        # the check runs as the scan will
@@ -181,8 +181,8 @@ def test_a_scan_over_the_size_limit_is_refused_after_the_first_pattern(tmp_path,
     scope = _scope()
     with pytest.raises(ValueError, match="raise the limit \\(--max-gb\\)"):
         cli.main(ARGS + ["--max-gb", "1e-9"], microscope=scope, ask=lambda prompt: "scan")
-    # Templates (4) and the SightX check (8) come first; then one pattern.
-    assert [n for n, _ in scope.calls].count("acquire_ed_at") == 4 + 8 + 1
+    # The default camera is per point (2026-12-22): no check, then one pattern.
+    assert [n for n, _ in scope.calls].count("acquire_ed_at") == 1
 
 
 def test_the_plan_says_how_the_beam_is_placed(capsys):
@@ -222,7 +222,7 @@ def test_discard_frames_defaults_to_auto_and_accepts_a_number():
 def test_the_plan_says_nimbus_chooses_the_discards(capsys):
     from nimbus.tools import lut_4dstem as cli
 
-    cli.main(ARGS, microscope=_scope(), ask=lambda prompt: "no")
+    cli.main(ARGS + ["--camera-cache"], microscope=_scope(), ask=lambda prompt: "no")
     assert "5 frame(s), checked by the carry-over check (auto)" in capsys.readouterr().out
     cli.main(ARGS + ["--no-camera-cache", "--camera-live"], microscope=_scope(),
              ask=lambda prompt: "no")
@@ -255,4 +255,13 @@ def test_the_per_point_sightx_camera_reaches_the_hold(tmp_path, monkeypatch):
                     ask=lambda prompt: "scan") == 0
     (hold,) = [kw for name, kw in scope.calls if name == "mdp_hold_begin"]
     assert hold["snapshot_camera"] == "sightx" and not hold["camera_live"]
+
+
+def test_the_default_camera_is_per_point_through_sightx(capsys):
+    # User decision 2026-12-22: the cache's faint halo at 5 discards stayed in the
+    # descan-corrected average; per point it did not.
+    args = cli.build_parser().parse_args(ARGS)
+    assert args.camera_cache is False and args.snapshot_camera == "sightx"
+    cli.main(ARGS, microscope=_scope(), ask=lambda prompt: "no")
+    assert "started and stopped per point, picture through SightX" in capsys.readouterr().out
 

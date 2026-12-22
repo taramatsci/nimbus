@@ -121,8 +121,8 @@ def test_a_failed_targeting_check_is_one_refused_line(tmp_path, monkeypatch, cap
 def test_a_server_stop_mid_scan_says_stopped_and_how_to_go_on(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("NIMBUS_DATA_ROOT", str(tmp_path))
     scope = _scope()
-    # After the SightX check's templates (4) and live frames (8): the sixth pattern.
-    scope.inject("acquire_ed_at", faults.server_stopped("acquire_ed_at"), at=4 + 8 + 5)
+    # The default camera is per point (2026-12-22), so no check comes first: the sixth pattern.
+    scope.inject("acquire_ed_at", faults.server_stopped("acquire_ed_at"), at=5)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         code = cli.main(ARGS, microscope=scope, ask=_scan_then_no)
@@ -150,8 +150,8 @@ def test_a_refused_resume_keeps_the_earlier_patterns_and_says_so(tmp_path, monke
                                                                  capsys):
     monkeypatch.setenv("NIMBUS_DATA_ROOT", str(tmp_path))
     scope = _scope()
-    # After the SightX check's templates (4) and live frames (8): the sixth pattern.
-    scope.inject("acquire_ed_at", faults.server_stopped("acquire_ed_at"), at=4 + 8 + 5)
+    # The default camera is per point (2026-12-22), so no check comes first: the sixth pattern.
+    scope.inject("acquire_ed_at", faults.server_stopped("acquire_ed_at"), at=5)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         cli.main(ARGS, microscope=scope, ask=_scan_then_no)

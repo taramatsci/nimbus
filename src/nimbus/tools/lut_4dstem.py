@@ -148,13 +148,15 @@ def build_parser() -> argparse.ArgumentParser:
                              "per point (~0.3 s). The offset is read back at every point and "
                              "a mismatch stops the scan. Held session only; off by default")
     parser.add_argument("--camera-cache", action=argparse.BooleanOptionalAction,
-                        default=True,
-                        help="frames from SightX's live image cache (the default since "
-                             "2026-12-21: SightX is the camera route). SightX must be open "
-                             "on the microscope PC, or the scan is refused before anything "
-                             "moves. There is no fallback: frames that lag their point "
-                             "refuse the scan. --no-camera-cache starts and stops the "
-                             "camera at each point instead (see --snapshot-camera)")
+                        default=False,
+                        help="frames from SightX's live image cache (~0.58 s per point), "
+                             "5 frames discarded per point. Off by default since "
+                             "2026-12-22: even at 5 discards the descan-corrected average "
+                             "kept a faint halo from the previous point. Without it (the "
+                             "default) the camera is started and stopped at each point "
+                             "through SightX (~0.70 s per point), so no frame can hold "
+                             "another point (see --snapshot-camera). SightX must be open "
+                             "either way, or the scan is refused before anything moves")
     parser.add_argument("--snapshot-camera", choices=("sightx", "detectorext"),
                         default="sightx",
                         help="where a per-point picture comes from when the camera is not "

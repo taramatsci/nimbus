@@ -210,7 +210,7 @@ ARGS = ["--sample-id", "fkf-au-20261119-01", "--scan-shape", "4x4", "--step-m", 
 def test_the_plan_names_the_reads_and_the_camera(capsys):
     from nimbus.tools import lut_4dstem as cli
 
-    cli.main(ARGS, microscope=_scope(), ask=lambda prompt: "no")
+    cli.main(ARGS + ["--camera-cache"], microscope=_scope(), ask=lambda prompt: "no")
     out = capsys.readouterr().out
     assert "reads       : every point" in out and "SIGHTX LIVE CACHE" in out
     cli.main(ARGS + ["--no-camera-cache"], microscope=_scope(), ask=lambda prompt: "no")

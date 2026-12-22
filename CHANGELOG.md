@@ -36,12 +36,14 @@ cache route) the patterns overlapped. Where the cache was not used, 30 s
 snapshot stalls came back.
 
 - **`nimbus lut-4dstem`, `examples/region_4dstem.ipynb` and
-  `examples/particle_4dstem.ipynb` take their frames from SightX's live cache
-  by default** (`--camera-cache` is on;
-  `CAMERA_CACHE = True`). SightX must be open on the microscope PC.
-  `--no-camera-cache` / `CAMERA_CACHE = False` starts and stops the camera at
-  each point (below). `run_lut_4dstem`'s own default is unchanged
-  (`camera_cache=False`).
+  `examples/particle_4dstem.ipynb` start and stop the camera at each point
+  through SightX by default** (user decision 2026-12-22; `--camera-cache` is
+  off, `CAMERA_CACHE = False`, as `run_lut_4dstem`'s own default). On the F200
+  (same carbon box, 15×15, 2/58 s) it ran at 0.70 s per point with no 30 s
+  stall, and its descan-corrected average showed no halo. The SightX cache
+  (`--camera-cache` / `CAMERA_CACHE = True`) ran at 0.58 s per point, but even
+  at 5 discards its descan-corrected average kept a faint halo of the previous
+  point. SightX must be open on the microscope PC either way.
 - **The SightX cache discards 5 frames per point** (`discard_frames="auto"`,
   2026-12-22), checked by the carry-over check at that count instead of the
   check choosing 1, 2 or 3. On the F200 (2/58 s, 15×15, the same box) the

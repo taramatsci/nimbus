@@ -287,20 +287,21 @@ point from 1.64 s to 0.71 s on the F200 (2026-12-15):
   is always live; with `--no-camera-cache --camera-live` a failed check goes
   back to the per-point camera.)
 
-The camera frames come from **SightX's live image cache** (`--camera-cache`,
-the default since 2026-12-21) instead of PyJEM's snapshot call, which on the
-F200 stalls for 30 s about once in 70 points. It needs SightX open on the
-microscope PC, and the server staged with `--sightx-camera <name>` (`bottomCCD`
-on the F200); if SightX is closed, the scan is refused before anything moves.
-The check before the scan compares SightX frames with SightX frames, and there
-is no fallback to another camera: frames that lag their point refuse the scan.
-`--no-camera-cache` starts and stops the camera at each point, after the beam
-is on it, so no frame can hold another point; the picture is SightX's snapshot
-(`--snapshot-camera sightx`, the default, ~5 s stalls) or, as a control,
-detectorext's (`--snapshot-camera detectorext`, ~30 s stalls). The SightX one
-needs a server staged from this version (wire schema 1.5). On the column the
-cache ran at 0.4 s per point with no stall (225 patterns, 2/58 s, 2026-12-22);
-the per-point SightX camera has run on the simulated microscope only.
+By default the camera is **started and stopped at each point through SightX**,
+after the beam is on the point, so no pattern can hold another point
+(`--snapshot-camera sightx`; `detectorext` is kept as a control, with its 30 s
+stalls). On the F200 on 2026-12-22 this ran at 0.70 s per point with no 30 s
+stall; SightX answered "not Active" at about 1 point in 13, and nimbus retries
+that point. It needs SightX open on the microscope PC and the server staged
+from this version with `--sightx-camera <name>` (`bottomCCD` on the F200,
+wire schema 1.5); if SightX is closed, the scan is refused before anything
+moves.
+
+`--camera-cache` takes the frames from **SightX's live image cache** instead
+(0.58 s per point), throwing away 5 frames after each beam move. Even at 5 a
+faint halo of the previous point stayed in the descan-corrected average, and
+the check before the scan does not see it, so use it only when speed matters
+more.
 
 `--exposure` is in whole camera steps of 1/58 s (`3/58`, `2/58`, …). Anything
 else is refused before the plan: the camera would silently snap it (0.01 s and
