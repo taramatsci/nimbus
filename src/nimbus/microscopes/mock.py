@@ -694,6 +694,9 @@ class DetectorMockMicroscope(MockMicroscope):
         #: False: a server older than LUT offset stepping (2026-12-14): it
         #: ignores the option and its reply lacks it.
         self.supports_lut_offset_stepping = True
+        #: False: a server older than the per-point SightX camera (2026-12-22):
+        #: it ignores ``snapshot_camera`` and its reply lacks it.
+        self.supports_sightx_snapshot = True
         #: A reason string: the server refuses offset stepping with it, as one
         #: whose controller reads back no LUTOffset would.
         self.lut_offset_refusal: str | None = None
@@ -752,7 +755,8 @@ class DetectorMockMicroscope(MockMicroscope):
 
     def mdp_hold_begin(self, lease_s=None, *, point_settle_s=None, setup_once=False,
                        cache_reads=False, camera_live=False, discard_frames=1,
-                       lut_offset_stepping=False, camera_cache=False):
+                       lut_offset_stepping=False, camera_cache=False,
+                       snapshot_camera="detectorext"):
         import warnings
 
         from .server_build import StaleServerError
@@ -762,7 +766,14 @@ class DetectorMockMicroscope(MockMicroscope):
         self._record("mdp_hold_begin", lease_s=lease_s, point_settle_s=point_settle_s,
                      setup_once=setup_once, cache_reads=cache_reads, camera_live=camera_live,
                      discard_frames=discard_frames, lut_offset_stepping=lut_offset_stepping,
-                     camera_cache=camera_cache)
+                     camera_cache=camera_cache,
+                     **({"snapshot_camera": snapshot_camera}
+                        if snapshot_camera != "detectorext" else {}))
+        if snapshot_camera not in ("detectorext", "sightx"):
+            raise ValueError(f"snapshot_camera must be detectorext or sightx, got {snapshot_camera!r}")
+        sightx_snapshot = snapshot_camera == "sightx" and not camera_live
+        if sightx_snapshot and self.camera_cache_refusal is not None:
+            raise RuntimeError(self.camera_cache_refusal)
         if camera_cache:
             if self.camera_cache_refusal is not None:
                 raise RuntimeError(self.camera_cache_refusal)
@@ -775,7 +786,8 @@ class DetectorMockMicroscope(MockMicroscope):
         self.mdp_hold_options = {"camera_live": live,
                                  "discard_frames": int(discard_frames) if live else 0,
                                  "setup_once": bool(setup_once), "lut_offset": offset,
-                                 "camera_cache": live and bool(camera_cache)}
+                                 "camera_cache": live and bool(camera_cache),
+                                 "snapshot_camera": None if live else snapshot_camera}
         self._live_exposures = []
         self._held_points = 0
         reply = {"held": True, "lease_s": lease_s}
@@ -783,7 +795,10 @@ class DetectorMockMicroscope(MockMicroscope):
             reply.update(cache_reads=bool(cache_reads), cache_refresh_points=25,
                          camera_live=live, discard_frames=int(discard_frames) if live else 0,
                          camera_cache=live and bool(camera_cache),
-                         sightx_camera_name="bottomCCD" if camera_cache else None)
+                         sightx_camera_name="bottomCCD" if camera_cache or sightx_snapshot
+                         else None)
+            if self.supports_sightx_snapshot:
+                reply["snapshot_camera"] = None if live else snapshot_camera
         elif cache_reads or camera_live:
             warnings.warn("this server ignored the cached-reads / live-camera options",
                           RuntimeWarning, stacklevel=2)
@@ -826,7 +841,8 @@ class DetectorMockMicroscope(MockMicroscope):
 
     def held_mdp(self, lease_s=None, *, point_settle_s=None, setup_once=False,
                  cache_reads=False, camera_live=False, discard_frames=1,
-                 lut_offset_stepping=False, camera_cache=False):
+                 lut_offset_stepping=False, camera_cache=False,
+                 snapshot_camera="detectorext"):
         from .jeol.base import JEOLMicroscopeBase
 
         return JEOLMicroscopeBase.held_mdp(self, lease_s, point_settle_s=point_settle_s,
@@ -834,7 +850,8 @@ class DetectorMockMicroscope(MockMicroscope):
                                            camera_live=camera_live,
                                            discard_frames=discard_frames,
                                            lut_offset_stepping=lut_offset_stepping,
-                                           camera_cache=camera_cache)
+                                           camera_cache=camera_cache,
+                                           snapshot_camera=snapshot_camera)
 
     def _end_hold(self):
         # The server ends a hold before any other MDP instruction.
@@ -922,7 +939,8 @@ class DetectorMockMicroscope(MockMicroscope):
             "camera_call_s": float(exposure),
             "calls_s": calls_s,
             "reads_cached": False, "camera_live": live, "frames_discarded": discards,
-            "camera_route": "sightx_cache" if cached else "snapshot",
+            "camera_route": "sightx_cache" if cached else "sightx_snapshot"
+            if self.mdp_held and options.get("snapshot_camera") == "sightx" else "snapshot",
             "handler_s": handler_s,
             "client_call_s": _time.monotonic() - t_start,
             "client_decode_s": 0.0,

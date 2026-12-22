@@ -3,6 +3,9 @@
 On the F200 ``snapshot_rawdata()`` stalled for 30 s in 8 of 1792 calls and the
 cache in 0 of 6003 frames. On the column with the MDP held (2026-12-17) it
 passed at 51.7 ms and was refused by the counts check at 17.2 and 103.4 ms.
+2026-12-21: the counts check and the fallback are gone; SightX is the only
+camera route of a cache scan, and its check compares cache frames with cache
+templates.
 """
 
 from __future__ import annotations
@@ -12,10 +15,15 @@ import pytest
 
 zmq = pytest.importorskip("zmq", reason="the server module imports pyzmq")
 
-from nimbus.experiments.lut_4dstem import CameraCacheUnavailable  # noqa: E402
+from nimbus.experiments.lut_4dstem import (  # noqa: E402
+    CameraCacheUnavailable,
+    CameraCarryOverError,
+    exposure_in_steps,
+)
 from nimbus.experiments.lut_4dstem.lut_4dstem import (  # noqa: E402
+    CACHE_TEMPLATE_DISCARD_FRAMES,
+    CACHE_TEMPLATE_SETTLE_S,
     SYNC_SCHEME_CACHE,
-    counts_ratio,
 )
 from nimbus.servers.jeol.server import _READ_ONLY, JEOLControl, _dispatch  # noqa: E402
 from tests.test_jeol_ed_at import _control  # noqa: E402
@@ -227,9 +235,11 @@ def test_a_run_uses_the_cache_and_the_archive_says_so(tmp_path):
     assert result.done.all()
     co = result.carry_over
     assert co["verdict"] == "pass" and co["camera_route"] == "sightx_cache"
-    assert co["discard_frames"] == 1 and co["counts_ratio"] == pytest.approx(1.0, abs=0.2)
-    # Templates by snapshot, then the check and the scan through the cache.
-    assert [h["camera_cache"] for h in _holds(scope)] == [False, True, True]
+    assert co["discard_frames"] == 5 and "counts_ratio" not in co
+    # Templates, the check and the scan: every hold through the cache.
+    assert [h["camera_cache"] for h in _holds(scope)] == [True, True, True]
+    assert co["template_discard_frames"] == CACHE_TEMPLATE_DISCARD_FRAMES
+    assert co["template_settle_s"] == CACHE_TEMPLATE_SETTLE_S
     field = _acq(tmp_path)
     assert field("camera_mode").startswith("SightX live cache (bottomCCD)")
     assert field("synchronisation") == SYNC_SCHEME_CACHE
@@ -237,7 +247,7 @@ def test_a_run_uses_the_cache_and_the_archive_says_so(tmp_path):
 
 def test_without_the_option_nothing_asks_for_the_cache(tmp_path):
     scope = _scope()
-    _run(scope, tmp_path, camera_live=True)
+    _run(scope, tmp_path, camera_live=True, snapshot_camera="detectorext")
     assert not any(h["camera_cache"] for h in _holds(scope))
     assert not any(name == "check_camera_cache" for name, _ in scope.calls)
 
@@ -251,23 +261,78 @@ def test_sightx_closed_refuses_before_anything_moves_or_is_written(tmp_path):
     assert not list(tmp_path.rglob("*"))
 
 
-def test_a_cache_that_lags_needs_more_skips(tmp_path):
+def test_auto_discards_five_and_the_check_runs_at_five_only(tmp_path):
+    # 2026-12-22: at 1 and 2 discards the frames held a ghost of the previous
+    # point that the check passed; 5 matched the per-point camera.
     result = _run(_scope(lag=2), tmp_path, camera_cache=True)
-    assert [t["discard_frames"] for t in result.carry_over["attempts"]] == [1, 2]
-    assert result.carry_over["discard_frames"] == 2 and result.done.all()
+    assert [t["discard_frames"] for t in result.carry_over["attempts"]] == [5]
+    assert result.carry_over["discard_frames"] == 5 and result.done.all()
 
 
-def test_counts_on_another_scale_fall_back_to_the_snapshot_camera(tmp_path):
+
+
+def test_counts_on_another_scale_than_the_snapshot_do_not_change_the_route(tmp_path):
+    # 2026-12-21: x0.655 at 2/58 sent the scan to the snapshot camera.
     scope = _scope()
     scope.camera_cache_transform = lambda image: np.asarray(image) * 2
     result = _run(scope, tmp_path, camera_cache=True)
-    assert result.carry_over["verdict"] == "counts differ"
-    assert result.carry_over["counts_ratio"] == pytest.approx(2.0, abs=0.3)
-    assert result.done.all()
-    assert _holds(scope)[-1]["camera_cache"] is False
-    assert _holds(scope)[-1]["camera_live"] is False
-    assert any("SightX's live cache NOT used" in n for n in result.notes)
-    assert _acq(tmp_path)("camera_mode") == "started and stopped per point"
+    assert result.carry_over["verdict"] == "pass" and result.done.all()
+    assert all(h["camera_cache"] for h in _holds(scope))
+    assert not any("NOT used" in n for n in result.notes)
+    assert _acq(tmp_path)("camera_mode").startswith("SightX live cache")
+
+
+def test_the_templates_wait_for_the_beam_and_the_scan_keeps_its_own_settle(tmp_path):
+    scope = _scope()
+    _run(scope, tmp_path, camera_cache=True, point_settle_s=0.1)
+    template, *rest = _holds(scope)
+    assert template["discard_frames"] == CACHE_TEMPLATE_DISCARD_FRAMES
+    assert template["point_settle_s"] == CACHE_TEMPLATE_SETTLE_S
+    assert [h["point_settle_s"] for h in rest] == [0.1, 0.1]
+
+
+def test_a_cache_that_lags_past_every_count_refuses_and_never_falls_back(tmp_path):
+    scope = _scope(lag=4)                 # the templates (5 discards) are clean; 2 lag
+    with pytest.raises(CameraCarryOverError, match="lag their point"):
+        _run(scope, tmp_path, camera_cache=True, discard_frames=2)
+    assert not any(not h["camera_cache"] for h in _holds(scope))
+    assert scope.haadf_inserted and not scope.mdp_held
+    assert scope._ed_at_calls == 4 + 1 * 8           # templates and the check, no pattern
+
+
+def test_an_inconclusive_check_runs_unverified_with_the_most_discards(tmp_path):
+    import nimbus.experiments.lut_4dstem.lut_4dstem as mod
+
+    scope = _scope()
+    original = mod.judge_carry_over
+    mod.judge_carry_over = lambda scores, *args, **kw: "inconclusive"
+    try:
+        result = _run(scope, tmp_path, camera_cache=True)
+    finally:
+        mod.judge_carry_over = original
+    assert result.done.all() and result.carry_over["discard_frames"] == 5
+    assert _holds(scope)[-1]["discard_frames"] == 5 and _holds(scope)[-1]["camera_cache"]
+    assert any("NOT verified" in n for n in result.notes)
+
+
+@pytest.mark.parametrize("seconds, steps", [(1 / 58, 1), (2 / 58, 2), (3 / 58, 3),
+                                            (0.0517, 3), (0.017221, 1)])
+def test_exposures_on_a_camera_step_are_taken(seconds, steps):
+    assert exposure_in_steps(seconds, 1 / 58) == steps
+
+
+@pytest.mark.parametrize("seconds", [0.01, 0.1, 0.05, 0.0, -1 / 58])
+def test_exposures_off_a_step_are_refused_with_the_neighbours(seconds):
+    with pytest.raises(ValueError, match="not a whole number of camera steps"):
+        exposure_in_steps(seconds, 1 / 58)
+
+
+def test_an_exposure_off_a_step_refuses_the_run_before_anything_moves(tmp_path):
+    scope = _scope()
+    with pytest.raises(ValueError, match="2/58 = 0.0345 s or 3/58"):
+        _run(scope, tmp_path, camera_cache=True, ed_exposure=0.05,
+             ed_exposure_step_s=1 / 58)
+    assert scope.calls == [] and not list(tmp_path.rglob("*"))
 
 
 def test_sightx_lost_mid_scan_keeps_the_patterns_and_the_run_can_be_resumed(tmp_path):
@@ -287,12 +352,6 @@ def test_sightx_lost_mid_scan_keeps_the_patterns_and_the_run_can_be_resumed(tmp_
 def test_options_that_cannot_work_together_are_refused(tmp_path, kwargs, match):
     with pytest.raises(ValueError, match=match):
         _run(_scope(), tmp_path, camera_cache=True, **kwargs)
-
-
-def test_counts_ratio_is_against_the_frames_own_point():
-    a, b = np.full((4, 4), 10.0), np.full((4, 4), 1000.0)
-    assert counts_ratio([a, a], [b, b], ["A", "B"], [a, b]) == pytest.approx(1.0)
-    assert np.isnan(counts_ratio([a * 0, a * 0], [b, b], ["A"], [a]))
 
 
 # --- the client, the command line and the staged launcher ------------------------------
@@ -321,7 +380,7 @@ def test_a_server_older_than_the_cache_is_unavailable_not_an_error():
     assert status["available"] is False and "re-stage" in status["reason"]
 
 
-CLI_ARGS = ["--sample-id", "fkf-au-20261118-01", "--scan-shape", "4x4", "--exposure", "0.05",
+CLI_ARGS = ["--sample-id", "fkf-au-20261118-01", "--scan-shape", "4x4", "--exposure", "3/58",
             "--survey-shape", "200x200", "--image-size", "3", "--binning", "2"]
 
 
@@ -333,8 +392,8 @@ def test_the_command_line_runs_it_and_says_so(tmp_path, monkeypatch, capsys):
     assert cli.main(CLI_ARGS + ["--camera-cache"], microscope=scope,
                     ask=lambda prompt: "scan") == 0
     out = capsys.readouterr().out
-    assert "SIGHTX LIVE CACHE" in out and "1-3 frame(s)" in out
-    assert "SightX live cache used with 1 discard(s) per point" in out
+    assert "SIGHTX LIVE CACHE" in out and "5 frame(s), checked" in out
+    assert "SightX live cache used with 5 discard(s) per point" in out
     assert _holds(scope)[-1]["camera_cache"] is True
 
 
@@ -361,3 +420,156 @@ def test_the_launcher_carries_the_sightx_name(tmp_path):
     assert "--ed-camera TVCAM_B --sightx-camera bottomCCD" in launcher.read_text()
     with pytest.raises(ValueError, match="JEOL setting"):
         stage(tmp_path / "tfs", vendor="tfs", sightx_camera="x", allow_no_revision=True)
+
+
+# --- the per-point camera through SightX (2026-12-22) ---------------------------------
+
+
+class _SightXSnapshot(_SightX):
+    refuse = 0                      # how many snapshots answer "not Active" first
+
+    def snapshot_rawdata(self):
+        self.log.append("sightx_snapshot")
+        if self.refuse:
+            self.refuse -= 1
+            return {"status": "Select Detector is not Active!"}
+        return np.full(16, 7, dtype="<u2").tobytes()
+
+
+def _snapshot_control():
+    """The real per-point camera sequence, on a fake SightX; detectorext stays the stub."""
+    control = _cache_control()
+    control.sightx = _SightXSnapshot(control.log)
+    control._import_sightx = lambda: control.sightx
+    stub = control._read_camera_frame             # logs "camera": the detectorext route
+    real = JEOLControl._read_camera_frame.__get__(control)
+    control._read_camera_frame = (
+        lambda det, name, *args, **kwargs:
+        real(det, name, *args, **kwargs) if det is control.sightx else stub(det, name, *args, **kwargs))
+    control._camera_live = JEOLControl._camera_live.__get__(control)
+    return control
+
+
+def test_a_per_point_sightx_picture_starts_and_stops_sightx_at_every_point():
+    control = _snapshot_control()
+    reply = control.mdp_hold_begin(lease_s=60, snapshot_camera="sightx")
+    assert reply["snapshot_camera"] == "sightx" and reply["sightx_camera_name"] == "bottomCCD"
+    outs = [control.acquire_ed_at(x, 0.0, 0.05, samples=2) for x in (0.0, 0.1)]
+    control.mdp_hold_end()
+    for out in outs:
+        assert out["camera_name"] == "TVCAM_B"          # the calibration key is unchanged
+        assert out["beam"]["camera_route"] == "sightx_snapshot"
+        assert out["beam"]["sightx_camera_name"] == "bottomCCD"
+        assert out["image"].shape == (4, 4) and int(out["image"][0, 0]) == 7   # SightX's bytes
+    log = control.log
+    assert log.count("sightx_snapshot") == 2
+    assert log.count("sightx_livestart") == 2 and log.count("sightx_livestop") == 2
+    assert "camera" not in log and "cache_on" not in log    # neither detectorext nor the cache
+    # the camera is started only after the beam is on the point
+    first_mdp_live = log.index("livestart")
+    assert first_mdp_live < log.index("sightx_livestart")
+
+
+def test_without_the_option_the_per_point_picture_is_still_detectorext():
+    control = _snapshot_control()
+    reply = control.mdp_hold_begin(lease_s=60)
+    assert reply["snapshot_camera"] == "detectorext"
+    out = control.acquire_ed_at(0.0, 0.0, 0.05, samples=2)
+    control.mdp_hold_end()
+    assert out["beam"]["camera_route"] == "snapshot"
+    assert "sightx_snapshot" not in control.log
+
+
+def test_a_per_point_sightx_picture_is_refused_before_the_session_when_sightx_is_closed():
+    control = _snapshot_control()
+    control.sightx.connected = False
+    with pytest.raises(RuntimeError, match="SightX does not answer"):
+        control.mdp_hold_begin(lease_s=60, snapshot_camera="sightx")
+    assert "mdp_on" not in control.log
+
+
+def test_an_unknown_per_point_camera_is_refused():
+    with pytest.raises(ValueError, match="snapshot_camera"):
+        _snapshot_control().mdp_hold_begin(lease_s=60, snapshot_camera="femtus")
+
+
+def test_the_dispatcher_passes_the_per_point_camera():
+    control = _snapshot_control()
+    out = _dispatch(control, {"type": "mdp_hold_begin", "lease_s": 60,
+                              "snapshot_camera": "sightx"})
+    assert out["reply_data"]["snapshot_camera"] == "sightx"
+    control.mdp_hold_end()
+
+
+def test_a_scan_takes_its_per_point_pictures_through_sightx_by_default(tmp_path):
+    scope = _scope()
+    result = _run(scope, tmp_path)
+    (hold,) = _holds(scope)
+    assert hold["snapshot_camera"] == "sightx" and not hold["camera_live"]
+    assert any(name == "check_camera_cache" for name, _ in scope.calls)
+    assert any("through SightX's snapshot_rawdata" in n for n in result.notes)
+    assert "SightX snapshot (bottomCCD)" in str(_acq(tmp_path)("camera_mode"))
+
+
+def test_detectorext_stays_available_as_the_control(tmp_path):
+    scope = _scope()
+    result = _run(scope, tmp_path, snapshot_camera="detectorext")
+    (hold,) = _holds(scope)
+    assert "snapshot_camera" not in hold
+    assert not any(name == "check_camera_cache" for name, _ in scope.calls)
+    assert any("detectorext's snapshot_rawdata" in n for n in result.notes)
+    assert "detectorext snapshot" in str(_acq(tmp_path)("camera_mode"))
+
+
+def test_a_per_point_sightx_picture_with_sightx_closed_refuses_before_anything_moves(tmp_path):
+    scope = _scope()
+    scope.camera_cache_refusal = "SightX does not answer"
+    with pytest.raises(CameraCacheUnavailable, match="SightX does not answer"):
+        _run(scope, tmp_path)
+    assert [name for name, _ in scope.calls] == ["check_camera_cache"]
+    assert not list(tmp_path.rglob("*"))
+
+
+def test_a_server_that_ignores_the_per_point_sightx_camera_is_refused_before_a_pattern(tmp_path):
+    scope = _scope()
+    scope.supports_sightx_snapshot = False
+    with pytest.raises(CameraCacheUnavailable, match="Re-stage the server"):
+        _run(scope, tmp_path)
+    assert not any(name == "acquire_ed_at" for name, _ in scope.calls)
+    assert not scope.mdp_held                      # the hold was released
+
+
+def test_a_per_point_sightx_picture_needs_the_hold():
+    with pytest.raises(ValueError, match="hold_mdp=False"):
+        _run(_scope(), None, hold_mdp=False)
+
+
+def test_a_not_active_refusal_restarts_sightx_and_takes_the_picture_again():
+    # F200 2026-12-22: "Select Detector is not Active!" after 23 and 40 good points.
+    control = _snapshot_control()
+    control.SIGHTX_SNAPSHOT_RETRY_WAIT_S = 0.0
+    control.mdp_hold_begin(lease_s=60, snapshot_camera="sightx")
+    control.acquire_ed_at(0.0, 0.0, 0.05, samples=2)
+    control.sightx.refuse = 2
+    out = control.acquire_ed_at(0.1, 0.0, 0.05, samples=2)
+    control.mdp_hold_end()
+    assert int(out["image"][0, 0]) == 7
+    log = control.log
+    # every attempt is started and stopped: 1 + 3 pictures, 4 starts and 4 stops
+    assert log.count("sightx_snapshot") == 4
+    assert log.count("sightx_livestart") == 4 and log.count("sightx_livestop") == 4
+
+
+def test_a_camera_that_stays_not_active_ends_the_point_with_the_reason():
+    from nimbus.servers.jeol.server import CameraNotActive
+
+    control = _snapshot_control()
+    control.SIGHTX_SNAPSHOT_RETRY_WAIT_S = 0.0
+    control.mdp_hold_begin(lease_s=60, snapshot_camera="sightx")
+    control.sightx.refuse = 99
+    with pytest.raises(CameraNotActive, match="not Active"):
+        control.acquire_ed_at(0.0, 0.0, 0.05, samples=2)
+    control.mdp_hold_end()
+    assert control.log.count("sightx_snapshot") == control.SIGHTX_SNAPSHOT_ATTEMPTS
+    assert control.log.count("sightx_livestart") == control.log.count("sightx_livestop")
+

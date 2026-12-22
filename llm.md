@@ -348,8 +348,13 @@ column; not yet run on the microscope.**
   (`sightx.get_image_cache`) because `snapshot_rawdata()` takes four exposures
   and stalls for 30 s about once in 200 calls on the F200 (8 in 1792; cache 0 in
   6003). The cache returns the latest frame with no number, so a frame is new
-  when its bytes changed, at least one new frame is skipped per point, and the
-  carry-over check also compares its counts with a snapshot's. SightX closed =
+  when its bytes changed, and at least one new frame is skipped per point.
+  **Since 2026-12-21 it is the camera route** (CLI and region notebook default)
+  with no fallback: the carry-over check's templates are cache frames too
+  (0.5 s settle, 5 discards), lagging frames raise `CameraCarryOverError`, and
+  the old counts comparison with a snapshot (which refused the cache at every
+  exposure but 3/58) is gone. `ed_exposure_step_s` refuses an exposure that is
+  not a whole number of camera steps. SightX closed =
   `CameraCacheUnavailable` before anything moves, never a silent fallback.
   Patterns stay filed under `--ed-camera`'s name (the calibration key);
   `--sightx-camera` is the same camera's name in SightX.

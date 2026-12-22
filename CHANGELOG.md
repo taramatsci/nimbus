@@ -27,6 +27,63 @@ route has run on the column. The JEOL server is unchanged.
   `route`, `cl3`, `olf_reference` and `stage_z_um`. Both example notebooks
   have `ROUTE` and `CL3`.
 
+### Changed — SightX is the camera route of a 4D-STEM scan (user decision 2026-12-21)
+
+On the F200 on 2026-12-21 the SightX cache was refused at 2/58 s (counts
+x0.655 of a snapshot's) and at 3/58 s. The scan then fell back to the
+per-point snapshot camera, and with `point_settle_s=0` (safe only on the
+cache route) the patterns overlapped. Where the cache was not used, 30 s
+snapshot stalls came back.
+
+- **`nimbus lut-4dstem`, `examples/region_4dstem.ipynb` and
+  `examples/particle_4dstem.ipynb` start and stop the camera at each point
+  through SightX by default** (user decision 2026-12-22; `--camera-cache` is
+  off, `CAMERA_CACHE = False`, as `run_lut_4dstem`'s own default). On the F200
+  (same carbon box, 15×15, 2/58 s) it ran at 0.70 s per point with no 30 s
+  stall, and its descan-corrected average showed no halo. The SightX cache
+  (`--camera-cache` / `CAMERA_CACHE = True`) ran at 0.58 s per point, but even
+  at 5 discards its descan-corrected average kept a faint halo of the previous
+  point. SightX must be open on the microscope PC either way.
+- **The SightX cache discards 5 frames per point** (`discard_frames="auto"`,
+  2026-12-22), checked by the carry-over check at that count instead of the
+  check choosing 1, 2 or 3. On the F200 (2/58 s, 15×15, the same box) the
+  frames held a faint ghost of the beam near the previous point: clearly at 1
+  discard, slightly at 2, not by eye at 5, which matched the per-point camera
+  (hold correlation BF −0.54/−0.62, −0.57, −0.67; per point −0.67). The check
+  passed at 1 every time: a ghost of a few percent is inside its pass mark.
+  0.57 s per point at 5 against 0.42 at 1. 3 and 4 are untested. Runs taken
+  with fewer discards carry the ghost.
+- **The per-point camera goes through SightX too** (2026-12-22). When the camera
+  is not live across the hold, the picture at each point is SightX's
+  `snapshot_rawdata()` (5.2 s stalls on 12-17 instead of detectorext's 30 s, at
+  about the same rate). The camera starts only after the beam is on the point,
+  so no frame can hold another point. `run_lut_4dstem(snapshot_camera=...)` and
+  `nimbus lut-4dstem --snapshot-camera`: `"sightx"` (default) or `"detectorext"`,
+  which is kept as a control. `"sightx"` needs the MDP hold and SightX open;
+  otherwise it is refused before anything moves. The reply still names
+  `TVCAM_B`, so the ED calibration key is unchanged. In `region_4dstem.ipynb`,
+  `CAMERA_CACHE = False` no longer turns on the detectorext live camera.
+  **Server change: wire schema 1.5** (`mdp_hold_begin` takes `snapshot_camera`).
+  Re-stage the JEOL server, or a per-point SightX scan is refused at the hold
+  before any pattern.
+- **No fallback to another camera.** The counts comparison with the snapshot
+  (`CACHE_COUNTS_RATIO`, `counts_ratio`) is removed. The carry-over check's
+  templates now come from the cache too (0.5 s settle, 5 discards), so it
+  judges lag only. Frames that lag at every discard count raise
+  `CameraCarryOverError` before any pattern. An inconclusive check (no
+  contrast between its two points) runs with 3 discards and says it is not
+  verified. The 0.1 s point settle stays the default.
+- **The exposure is given in camera steps.** `--exposure 3/58` is accepted;
+  `--exposure` and `ED_EXPOSURE` values that are not a whole number of 1/58 s
+  steps (to 0.5 %) are refused before anything moves, instead of being snapped
+  by the camera. `run_lut_4dstem(ed_exposure_step_s=...)` and
+  `exposure_in_steps()`; the step is archived (`ed_exposure_steps`). Exact
+  steps such as 2/58 are taken as asked (checked in the SightX GUI,
+  2026-12-21).
+- The cache route ran on the column on 2026-12-22: 225 patterns at 0.4 s/pt,
+  no stall, carry-over clean at 1 and 2 discards. The per-point SightX camera
+  is mock only.
+
 ### Fixed
 
 - **A resume no longer refuses a survey of the same field.** On the F200 on

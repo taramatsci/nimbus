@@ -398,7 +398,7 @@ def test_an_old_server_without_the_hold_still_scans_one_session_per_point(tmp_pa
     scope = _scope()
     scope.supports_mdp_hold = False
     with pytest.warns(RuntimeWarning, match="no MDP hold"):
-        result = _run(scope, tmp_path, scan_shape=(4, 4))
+        result = _run(scope, tmp_path, scan_shape=(4, 4), snapshot_camera="detectorext")
     assert result.done.all()
     assert not any(kw["held"] for name, kw in scope.calls if name == "acquire_ed_at")
 
@@ -416,8 +416,19 @@ def test_the_archive_says_how_the_mdp_was_used(tmp_path):
 
 def test_hold_mdp_false_keeps_one_session_per_point(tmp_path):
     scope = _scope()
-    _run(scope, tmp_path, scan_shape=(4, 4), hold_mdp=False)
+    _run(scope, tmp_path, scan_shape=(4, 4), hold_mdp=False, snapshot_camera="detectorext")
     assert "mdp_hold_begin" not in _names(scope)
+
+
+def test_a_server_without_the_hold_refuses_the_per_point_sightx_camera(tmp_path):
+    from nimbus.experiments.lut_4dstem import CameraCacheUnavailable
+
+    scope = _scope()
+    scope.supports_mdp_hold = False
+    with pytest.warns(RuntimeWarning, match="no MDP hold"), \
+            pytest.raises(CameraCacheUnavailable, match="Re-stage the server"):
+        _run(scope, tmp_path, scan_shape=(4, 4))
+    assert "acquire_ed_at" not in _names(scope)
 
 
 # --- held-point options (2026-11-26) -------------------------------------------------

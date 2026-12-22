@@ -2,10 +2,12 @@
 
 from .lut_4dstem import (
     CameraCacheUnavailable,
+    CameraCarryOverError,
     LUT4DResult,
     RegistrationError,
     TargetingError,
     describe_targeting,
+    exposure_in_steps,
     grid_px,
     grid_px_from_metres,
     hold_correlation,
@@ -20,10 +22,12 @@ from .lut_4dstem import (
 
 __all__ = [
     "CameraCacheUnavailable",
+    "CameraCarryOverError",
     "LUT4DResult",
     "RegistrationError",
     "TargetingError",
     "describe_targeting",
+    "exposure_in_steps",
     "grid_px",
     "grid_px_from_metres",
     "hold_correlation",

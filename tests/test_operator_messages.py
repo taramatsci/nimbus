@@ -21,7 +21,7 @@ from nimbus.runs.errors import Disposition, ServerStopped, classify
 from nimbus.tools import lut_4dstem as cli
 
 ARGS = ["--sample-id", "fkf-au-20261119-01", "--scan-shape", "4x4", "--step-m", "10e-9",
-        "--exposure", "0.05", "--survey-shape", "200x200", "--image-size", "3",
+        "--exposure", "3/58", "--survey-shape", "200x200", "--image-size", "3",
         "--binning", "2"]
 
 
@@ -121,6 +121,7 @@ def test_a_failed_targeting_check_is_one_refused_line(tmp_path, monkeypatch, cap
 def test_a_server_stop_mid_scan_says_stopped_and_how_to_go_on(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("NIMBUS_DATA_ROOT", str(tmp_path))
     scope = _scope()
+    # The default camera is per point (2026-12-22), so no check comes first: the sixth pattern.
     scope.inject("acquire_ed_at", faults.server_stopped("acquire_ed_at"), at=5)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
@@ -149,6 +150,7 @@ def test_a_refused_resume_keeps_the_earlier_patterns_and_says_so(tmp_path, monke
                                                                  capsys):
     monkeypatch.setenv("NIMBUS_DATA_ROOT", str(tmp_path))
     scope = _scope()
+    # The default camera is per point (2026-12-22), so no check comes first: the sixth pattern.
     scope.inject("acquire_ed_at", faults.server_stopped("acquire_ed_at"), at=5)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)

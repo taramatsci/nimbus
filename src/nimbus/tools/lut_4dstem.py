@@ -1,7 +1,7 @@
 """Point-by-point 4D-STEM on a JEOL, with the beam placed by the MDP lookup table.
 
     nimbus lut-4dstem --sample-id fkf-au-20261120-01 --scan-shape 4x4 \\
-        --step-m 10e-9 --exposure 0.0172
+        --step-m 10e-9 --exposure 3/58
 
 One MDP survey (the HAADF in), a targeting check on it, the HAADF out once, a
 TVCAM_B pattern per point, the HAADF put back. See
@@ -34,18 +34,29 @@ def _region(text: str) -> tuple[int, int, int, int]:
     return tuple(parts)  # type: ignore[return-value]
 
 
-#: TVCAM_B's (the SkySight's) shortest exposure, seconds: one sensor frame at
-#: 58 frames/s (manual EM-04500SKY §4.2.2c). Asked for 0.01 s on 2026-12-10, it
-#: exposed 51.7 ms; a request below one frame is never what the camera does.
-TVCAM_B_SHORTEST_EXPOSURE_S = 1.0 / 58.0
+#: TVCAM_B's (the SkySight's) exposure step, seconds: one sensor frame at
+#: 58 frames/s (manual EM-04500SKY §4.2.2c). The camera takes whole steps and
+#: snaps anything else (0.01 s and 0.1 s both ran at 51.7 ms); exact steps are
+#: taken as asked (2/58 checked in the GUI, 2026-12-21). This tool drives the
+#: F200, so the step is the F200's camera's.
+TVCAM_B_EXPOSURE_STEP_S = 1.0 / 58.0
 
 
-def _short_exposure_warning(exposure_s: float) -> str:
-    if exposure_s >= TVCAM_B_SHORTEST_EXPOSURE_S * 0.99:
-        return ""
-    return (f"\n                WARNING: below the camera's shortest exposure "
-            f"({TVCAM_B_SHORTEST_EXPOSURE_S * 1e3:.1f} ms): it will expose longer. The "
-            "exposure it used is reported after the first pattern and archived")
+def _exposure(text: str) -> float:
+    """``--exposure``: seconds, as ``3/58`` (camera steps) or a decimal."""
+    try:
+        if "/" in text:
+            num, den = text.split("/")
+            return float(num) / float(den)
+        return float(text)
+    except (ValueError, ZeroDivisionError):
+        raise argparse.ArgumentTypeError(
+            f"--exposure is seconds, e.g. 3/58 (three camera steps) or 0.0517, got {text!r}")
+
+
+def _exposure_text(exposure_s: float) -> str:
+    n = round(exposure_s / TVCAM_B_EXPOSURE_STEP_S)
+    return f"{n}/58 s ({exposure_s * 1e3:.1f} ms)"
 
 
 def _discard(text: str) -> int | str:
@@ -60,8 +71,9 @@ def _discard(text: str) -> int | str:
 
 def _discard_text(args: argparse.Namespace) -> str:
     n = getattr(args, "discard_frames", "auto")
-    span = "1-3" if getattr(args, "camera_cache", False) else "0-2"
-    return (f"{span} frame(s), chosen by the carry-over check (auto)" if n == "auto"
+    if n == "auto" and getattr(args, "camera_cache", False):
+        return "5 frame(s), checked by the carry-over check (auto)"
+    return ("0-2 frame(s), chosen by the carry-over check (auto)" if n == "auto"
             else f"{n} frame(s)")
 
 
@@ -79,10 +91,11 @@ def build_parser() -> argparse.ArgumentParser:
                       help="top,left,height,width of the scan in survey pixels")
     parser.add_argument("--centre-m", type=float, nargs=2, default=(0.0, 0.0),
                         metavar=("X", "Y"), help="grid centre in metres, with --step-m")
-    parser.add_argument("--exposure", type=float, required=True,
-                        help="TVCAM_B exposure per pattern, seconds. The camera sets the "
-                             "nearest it can (multiples of 1/58 s, at least 0.0172 s) and "
-                             "the read-back is what is archived")
+    parser.add_argument("--exposure", type=_exposure, required=True,
+                        help="TVCAM_B exposure per pattern, in camera steps of 1/58 s: "
+                             "e.g. 3/58. Anything that is not a whole number of steps is "
+                             "refused (the camera would snap it). The read-back is what is "
+                             "archived")
     parser.add_argument("--survey-dwell", type=float, default=2e-5)
     parser.add_argument("--survey-shape", type=_pair, default=(256, 256))
     parser.add_argument("--binning", type=int, default=None)
@@ -119,26 +132,37 @@ def build_parser() -> argparse.ArgumentParser:
                              "illumination once per hold (refreshed every 25 points) "
                              "instead of at every point. Held session only; off by default")
     parser.add_argument("--camera-live", action="store_true",
-                        help="keep the camera live across the hold, discarding "
-                             "--discard-frames per point, instead of starting and stopping "
-                             "it per point. A carry-over check runs first and the scan "
-                             "falls back to the per-point camera unless it passes. Off by "
-                             "default")
+                        help="with --no-camera-cache only: keep the snapshot camera live "
+                             "across the hold, discarding --discard-frames per point. A "
+                             "carry-over check runs first and the scan falls back to the "
+                             "per-point camera unless it passes")
     parser.add_argument("--discard-frames", type=_discard, default="auto", metavar="N|auto",
-                        help="with --camera-live: frames thrown away at each point before "
-                             "the one kept, 0 to 5, or 'auto' (default): the carry-over "
-                             "check tries 0, 1, 2 and the scan uses the first that passes")
+                        help="frames thrown away at each point before the one kept, or "
+                             "'auto' (default): 5 with the SightX cache, checked by the "
+                             "carry-over check (fewer left a ghost of the previous point on "
+                             "the F200, 2026-12-22); with --no-camera-cache --camera-live "
+                             "the check tries 0, 1, 2 and uses the first that passes")
     parser.add_argument("--lut-offset", action="store_true",
                         help="load the point table once at the centre and move the beam "
                              "with set_LUT_offset at each point, instead of loading a table "
                              "per point (~0.3 s). The offset is read back at every point and "
                              "a mismatch stops the scan. Held session only; off by default")
-    parser.add_argument("--camera-cache", action="store_true",
-                        help="take the live camera's frames from SightX's image cache, "
-                             "which avoids the snapshot call and its ~30 s stalls (implies "
-                             "--camera-live). SightX must be open on the microscope PC; if "
-                             "it is not, the scan is refused before anything moves. Not yet "
-                             "run on the column. Off by default")
+    parser.add_argument("--camera-cache", action=argparse.BooleanOptionalAction,
+                        default=False,
+                        help="frames from SightX's live image cache (~0.58 s per point), "
+                             "5 frames discarded per point. Off by default since "
+                             "2026-12-22: even at 5 discards the descan-corrected average "
+                             "kept a faint halo from the previous point. Without it (the "
+                             "default) the camera is started and stopped at each point "
+                             "through SightX (~0.70 s per point), so no frame can hold "
+                             "another point (see --snapshot-camera). SightX must be open "
+                             "either way, or the scan is refused before anything moves")
+    parser.add_argument("--snapshot-camera", choices=("sightx", "detectorext"),
+                        default="sightx",
+                        help="where a per-point picture comes from when the camera is not "
+                             "live (--no-camera-cache): 'sightx' (default, SightX's "
+                             "snapshot, ~5 s stalls; SightX must be open) or 'detectorext' "
+                             "(TVCAM_B's snapshot, ~30 s stalls; kept as a control)")
     parser.add_argument("--note", default=None)
     return parser
 
@@ -157,8 +181,8 @@ def plan_text(args: argparse.Namespace) -> str:
            else f"bright >= {args.min_targeting_ratio:g} x dark")
         + ", else "
         + ("continue (override)" if args.allow_failed_targeting else "STOP before any pattern"),
-        f"  patterns    : TVCAM_B {args.exposure:g} s each, HAADF OUT once; stop above "
-        f"{args.max_saturated_fraction:.2%} saturated" + _short_exposure_warning(args.exposure),
+        f"  patterns    : TVCAM_B {_exposure_text(args.exposure)} each, HAADF OUT once; "
+        f"stop above {args.max_saturated_fraction:.2%} saturated",
         "  MDP         : " + ("one session per point" if getattr(args, "no_mdp_hold", False)
                                else "one session held across the scan (released on every path); "
                                f"point settle {getattr(args, 'point_settle', 0.1):g} s, dwell/scan "
@@ -168,13 +192,16 @@ def plan_text(args: argparse.Namespace) -> str:
             "  reads       : " + ("once per hold, refreshed every 25 points"
                                   if getattr(args, "cache_reads", False) else "every point"),
             "  camera      : " + (f"SIGHTX LIVE CACHE (keep SightX open and untouched), "
-                                  f"{_discard_text(args)} skipped per point, if the "
-                                  "carry-over check passes; on the F200 only at 51.7 ms"
+                                  f"{_discard_text(args)} skipped per point; frames "
+                                  "that lag their point STOP the scan before any pattern"
                                   if getattr(args, "camera_cache", False)
                                   else f"LIVE across the hold, {_discard_text(args)} "
                                   "discarded per point, if the carry-over check "
                                   "passes" if getattr(args, "camera_live", False)
-                                  else "started and stopped per point"),
+                                  else "started and stopped per point, picture through "
+                                  + ("SightX (keep SightX open)"
+                                     if getattr(args, "snapshot_camera", "sightx") == "sightx"
+                                     else "detectorext (TVCAM_B)")),
             "  beam        : " + ("centre table once, LUT offset per point (read back each "
                                   "point)" if getattr(args, "lut_offset", False)
                                   else "lookup table per point")]),
@@ -341,17 +368,30 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
               "date being the PREPARATION date; a new material needs "
               "`nimbus materials add <name> --elements <symbols>`.")
         return 2
-    if (args.camera_live and args.discard_frames != "auto"
+    try:
+        from ..experiments.lut_4dstem import exposure_in_steps
+
+        exposure_in_steps(args.exposure, TVCAM_B_EXPOSURE_STEP_S)
+    except ValueError as exc:
+        print(f"refused: {exc}")
+        return 2
+    if ((args.camera_live or args.camera_cache) and args.discard_frames != "auto"
             and not 0 <= args.discard_frames <= 5):
         print(f"refused: --discard-frames must be 0 to 5, got {args.discard_frames}")
         return 2
     if args.camera_cache and (args.no_mdp_hold or args.discard_frames == 0):
-        print("refused: --camera-cache needs the MDP hold and at least one frame discarded "
-              "per point (drop --no-mdp-hold / --discard-frames 0)")
+        print("refused: the SightX camera cache needs the MDP hold and at least one frame "
+              "discarded per point (drop --no-mdp-hold / --discard-frames 0, or add the "
+              "per-point --no-camera-cache)")
         return 2
     if getattr(args, "lut_offset", False) and args.no_mdp_hold:
         print("refused: --lut-offset loads the table once per MDP hold, and --no-mdp-hold "
               "turns the hold off")
+        return 2
+    if (not args.camera_cache and args.no_mdp_hold
+            and getattr(args, "snapshot_camera", "sightx") == "sightx"):
+        print("refused: the per-point SightX camera is an option of the MDP hold, and "
+              "--no-mdp-hold turns the hold off (add --snapshot-camera detectorext)")
         return 2
     if args.camera_live and args.no_mdp_hold:
         print("refused: --camera-live keeps the camera live across an MDP hold, and "
@@ -364,6 +404,7 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
 
     from ..experiments.lut_4dstem import (
         CameraCacheUnavailable,
+        CameraCarryOverError,
         TargetingError,
         describe_targeting,
         run_lut_4dstem,
@@ -399,11 +440,12 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
                 setup_once=not args.setup_every_point, cache_reads=args.cache_reads,
                 camera_live=args.camera_live, discard_frames=args.discard_frames,
                 lut_offset_stepping=args.lut_offset, camera_cache=args.camera_cache,
-                stop_requested=stop,
+                snapshot_camera=getattr(args, "snapshot_camera", "sightx"),
+                ed_exposure_step_s=TVCAM_B_EXPOSURE_STEP_S, stop_requested=stop,
                 deposit_incomplete=_ask_to_deposit(ask, progress,
                                                    resuming=args.resume_from is not None),
             )
-    except (CameraCacheUnavailable, TargetingError, ResumeError) as exc:
+    except (CameraCacheUnavailable, CameraCarryOverError, TargetingError, ResumeError) as exc:
         # Expected refusals, each before a pattern: one line, not a traceback
         # (column test 2026-12-18).
         print(f"refused: {exc}")
@@ -453,14 +495,13 @@ def main(argv: list[str] | None = None, *, microscope: Any = None,
             print(f"  {t['discard_frames']} discard(s): {t['verdict']}, scores "
                   f"{min(t['scores']):+.2f} to {max(t['scores']):+.2f}"
                   + (f", residual ratio {min(rr):.2f} to {max(rr):.2f} (1 = clean)"
-                     if rr else "")
-                  + (f", counts x{t['counts_ratio']:g} of a snapshot's"
-                     if "counts_ratio" in t else ""))
+                     if rr else ""))
         if co.get("verdict") == "pass":
             route = ("SightX live cache" if co.get("camera_route") == "sightx_cache"
                      else "live camera")
             print(f"  {route} used with {co['discard_frames']} discard(s) per point"
-                  + (" (chosen by nimbus)" if co.get("chosen_by") == "auto" else ""))
+                  + ((" (nimbus's default)" if co.get("camera_route") == "sightx_cache"
+                      else " (chosen by nimbus)") if co.get("chosen_by") == "auto" else ""))
     if seconds.size:
         print(f"time per point  : median {np.median(seconds):.2f} s, max {seconds.max():.2f} s")
     if result.timing:

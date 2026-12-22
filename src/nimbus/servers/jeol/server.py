@@ -3822,11 +3822,14 @@ class JEOLControl:
             if hold is not None and hold.get("camera_live") else 0,
             # Which call the frame came from (2026-12-16).
             "camera_route": "sightx_cache" if hold is not None and hold.get("camera_cache")
+            else "sightx_snapshot" if hold is not None and hold.get("snapshot_sightx")
             else "snapshot",
             "handler_s": float(_time.perf_counter() - t_handler),
         }
         if hold is not None and hold.get("camera_cache"):
             reply["beam"]["sightx_camera_name"] = hold["cache_camera"]["name"]
+        elif hold is not None and hold.get("snapshot_sightx"):
+            reply["beam"]["sightx_camera_name"] = hold["snapshot_sightx"]["name"]
         if hold is not None:
             # What this point did, so a run's archive can say which way it ran.
             reply["beam"]["point_setup"] = hold.get("last_setup")
@@ -3931,6 +3934,9 @@ class JEOLControl:
                 image, settings, actual_us, output = self._read_live_camera_frame(
                     hold, cam, cam_name, exposure_s, image_size=image_size,
                     binning=binning, calls=calls)
+            elif hold is not None and hold.get("snapshot_sightx"):
+                image, settings, actual_us, output = self._read_sightx_snapshot(
+                    hold, exposure_s, image_size=image_size, binning=binning, calls=calls)
             else:
                 image, settings, actual_us, output = self._read_camera_frame(
                     cam, cam_name, exposure_s, image_size=image_size, binning=binning,
@@ -3958,6 +3964,56 @@ class JEOLControl:
 
     #: The most frames a live-camera hold may discard per point.
     MDP_DISCARD_FRAMES_MAX = 5
+
+    #: Where a held point's per-point picture comes from (``mdp_hold_begin``).
+    SNAPSHOT_CAMERAS = ("detectorext", "sightx")
+
+    #: Per-point SightX pictures tried in total when the camera says "not Active",
+    #: and the wait between the stop and the next start (2026-12-22).
+    SIGHTX_SNAPSHOT_ATTEMPTS = 3
+    SIGHTX_SNAPSHOT_RETRY_WAIT_S = 0.3
+
+    def _read_sightx_snapshot(self, hold, exposure_s, image_size=None, binning=None,
+                              calls=None):
+        """A per-point picture through SightX's ``snapshot_rawdata()`` (2026-12-22).
+
+        The same sequence as the detectorext snapshot (``_read_camera_frame``:
+        live, set, read back, snapshot, stop), on SightX's handle for the same
+        sensor, opened once per hold. The reply still names the ED camera, so
+        the calibration key is unchanged; the route is in the hold's reply.
+
+        **Retried on "not Active"** (F200, 2026-12-22: ``Select Detector is not
+        Active!`` after 23 and after 40 good points, two runs in a row; the same
+        refusal the screen camera gave on 2026-12-04, see
+        ``_beam_frame_with_retry``). Only that refusal is retried: the camera has
+        been stopped by ``_camera_live`` and is started afresh, and the beam
+        stays on the point, so the new frame still begins after the beam is in
+        place. Any other failure raises at once.
+        """
+        import time as _time
+
+        state = hold["snapshot_sightx"]
+        if state["det"] is None:
+            with _timed(calls, "camera.open_handle"):
+                state["det"] = state["module"].Detector(state["name"])
+        for attempt in range(1, self.SIGHTX_SNAPSHOT_ATTEMPTS + 1):
+            self._last_livestart_reply = None
+            try:
+                return self._read_camera_frame(state["det"], state["name"], exposure_s,
+                                               image_size=image_size, binning=binning,
+                                               calls=calls)
+            except CameraNotActive as exc:
+                state["refusals"] = state.get("refusals", 0) + 1
+                print("[WARN] SightX %r refused a per-point picture (attempt %d of %d; "
+                      "point %d of the hold; %d refusal(s) in this hold; livestart() "
+                      "answered %r): %s"
+                      % (state["name"], attempt, self.SIGHTX_SNAPSHOT_ATTEMPTS,
+                         hold.get("points", 0) + 1, state["refusals"],
+                         self._last_livestart_reply, exc))
+                if attempt == self.SIGHTX_SNAPSHOT_ATTEMPTS:
+                    raise
+                with _timed(calls, "camera.retry_wait"):
+                    _time.sleep(self.SIGHTX_SNAPSHOT_RETRY_WAIT_S)
 
     def _held_camera_handle(self, hold, camera_name, calls):
         """The camera handle: opened per point, or once per hold when cached.
@@ -4199,7 +4255,8 @@ class JEOLControl:
 
     def mdp_hold_begin(self, lease_s=None, point_settle_s=None, setup_once=False,
                        cache_reads=False, camera_live=False, discard_frames=1,
-                       lut_offset_stepping=False, camera_cache=False):
+                       lut_offset_stepping=False, camera_cache=False,
+                       snapshot_camera="detectorext"):
         """Open ONE MDP session for the points that follow, with a lease.
 
         ``point_settle_s`` and ``setup_once`` speed up each held point (see
@@ -4222,6 +4279,15 @@ class JEOLControl:
         with ``camera_live``, frames come from SightX's live image cache, see
         ``_read_cached_camera_frame``. Refused before the session opens when
         SightX cannot provide it; never swapped for the snapshot route here.
+
+        ``snapshot_camera`` (2026-12-22): the per-point camera, used when the
+        camera is not live across the hold. ``"detectorext"`` (the default, as
+        before) is ``TVCAM_B.snapshot_rawdata()``, which stalls for 30 s about
+        once in 70 points on the F200. ``"sightx"`` is the same sensor through
+        SightX's own ``snapshot_rawdata()`` (12-17 arm D: stalls of 5.2 s at
+        about the same rate). Both start the camera after the beam is on the
+        point, so no frame can belong to another point. Refused before the
+        session opens when SightX cannot provide it; never swapped here.
         """
         import contextlib as _contextlib
         import time as _time
@@ -4238,6 +4304,13 @@ class JEOLControl:
         if camera_live and not (0 <= discard <= self.MDP_DISCARD_FRAMES_MAX):
             raise ValueError("discard_frames must be between 0 and %d, got %r"
                              % (self.MDP_DISCARD_FRAMES_MAX, discard_frames))
+        if snapshot_camera not in self.SNAPSHOT_CAMERAS:
+            raise ValueError("snapshot_camera must be one of %s, got %r"
+                             % (", ".join(self.SNAPSHOT_CAMERAS), snapshot_camera))
+        snapshot_sightx = None
+        if snapshot_camera == "sightx" and not camera_live:
+            module, sightx_name = self._sightx_for_cache()
+            snapshot_sightx = {"module": module, "name": sightx_name, "det": None}
         cache_camera = None
         if camera_cache:
             if not camera_live:
@@ -4263,6 +4336,7 @@ class JEOLControl:
                           "last_setup": None, "cache_reads": bool(cache_reads),
                           "camera_live": bool(camera_live),
                           "camera_cache": bool(camera_cache), "cache_camera": cache_camera,
+                          "snapshot_sightx": snapshot_sightx,
                           "discard_frames": discard if camera_live else 0,
                           "lut_offset": None}
         offset_reply = (self._begin_lut_offset_stepping(self._mdp_hold, stack)
@@ -4287,7 +4361,8 @@ class JEOLControl:
                 "camera_live": bool(camera_live),
                 "discard_frames": discard if camera_live else 0,
                 "camera_cache": bool(camera_cache),
-                "sightx_camera_name": cache_camera["name"] if cache_camera else None,
+                "sightx_camera_name": (cache_camera or snapshot_sightx or {}).get("name"),
+                "snapshot_camera": None if camera_live else snapshot_camera,
                 **offset_reply}
 
     #: How far the LUT offset read back may sit from the one set, in the
@@ -6037,7 +6112,8 @@ def _dispatch(microscope, msg, lock=None):
                     camera_live=bool(msg.get("camera_live", False)),
                     discard_frames=int(msg.get("discard_frames", 1)),
                     lut_offset_stepping=bool(msg.get("lut_offset_stepping", False)),
-                    camera_cache=bool(msg.get("camera_cache", False)))}
+                    camera_cache=bool(msg.get("camera_cache", False)),
+                    snapshot_camera=str(msg.get("snapshot_camera", "detectorext")))}
     elif instruction == "check_camera_cache":
         return {"reply_message": "ok", "reply_data": microscope.check_camera_cache()}
     elif instruction == "mdp_hold_end":
