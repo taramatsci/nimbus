@@ -5,9 +5,14 @@
     nimbus correct-descan <run> --fit parabola --to 128 128
 
 The pattern moves on the camera as the beam moves over the field. quantEM
-measures each pattern's centre of mass, fits it over the scan (a plane by
+measures each pattern's centre of mass (its median taken off and its faint
+pixels zeroed first, for measuring only), fits it over the scan (a plane by
 default) and resamples every pattern so its fitted origin sits at one place.
-The raw cube is never changed.
+``--method brightest`` measures the direct beam's brightest spot instead. The
+raw cube is never changed.
+
+Every run is checked: the direct beam's spread across the scan, before and
+after. The exit code is 1 when it was NOT removed (the file is written).
 
 By default a new file is written beside the archive,
 ``acquisition_descan_corrected.nxs``: a copy of the archive with the corrected
@@ -28,7 +33,8 @@ import json
 import sys
 
 from ..processing.descan import (
-    FIT_METHODS, INTERPOLATIONS, DescanError, correct_descan)
+    BACKGROUNDS, BEAM_WINDOW_PX, DEFAULT_THRESHOLD, FIT_METHODS, INTERPOLATIONS, METHODS,
+    DescanError, correct_descan)
 
 
 def _progress(stage: str, done: int, total: int) -> None:
@@ -46,6 +52,19 @@ def main(argv: list[str] | None = None) -> int:
                              "raw one, instead of a new file")
     parser.add_argument("--out", help="the new file's path (default: "
                                       "acquisition_descan_corrected.nxs beside the archive)")
+    parser.add_argument("--method", choices=METHODS, default="com",
+                        help="how each origin is measured: com (quantEM's centre of mass, "
+                             "default) or brightest (the direct beam's brightest spot)")
+    parser.add_argument("--background", choices=BACKGROUNDS, default="median",
+                        help="with com: take each pattern's median off and zero its faint "
+                             "pixels before measuring (default), or none (the whole frame)")
+    parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
+                        metavar="FRACTION",
+                        help="with --background median: zero pixels below this fraction of "
+                             f"the pattern's peak (default {DEFAULT_THRESHOLD:g}; 0 = off)")
+    parser.add_argument("--beam-window", type=int, default=BEAM_WINDOW_PX, metavar="PX",
+                        help="half-width of the window the direct beam is centred in, for "
+                             f"--method brightest and the check (default {BEAM_WINDOW_PX})")
     parser.add_argument("--fit", choices=FIT_METHODS, default="plane",
                         help="quantEM's fit of the origins over the scan (default: plane)")
     parser.add_argument("--to", nargs=2, type=float, metavar=("ROW", "COL"),
@@ -67,7 +86,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         result = correct_descan(
-            args.run, output="append" if args.append else "new", fit=args.fit,
+            args.run, output="append" if args.append else "new", method=args.method,
+            background=args.background, threshold=args.threshold or None,
+            beam_window_px=args.beam_window, fit=args.fit,
             target_px=tuple(args.to) if args.to else None,
             interpolation=args.interpolation, dtype=args.dtype, out_path=args.out,
             overwrite=args.overwrite, max_residual_px=args.max_residual,
@@ -86,6 +107,10 @@ def main(argv: list[str] | None = None) -> int:
         print(result.summary())
         for note in result.record.get("notes", []):
             print(f"  note: {note}")
+    if result.check.get("verdict") == "NOT removed":
+        print("WARNING: the direct beam still moves across the scan after the correction. "
+              "Try --method brightest, or another --fit, with --overwrite.", file=sys.stderr)
+        return 1
     return 0
 
 

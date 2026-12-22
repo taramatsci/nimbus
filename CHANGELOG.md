@@ -39,8 +39,25 @@ route has run on the column. The JEOL server is unchanged.
   output carries an `NXprocess` record: quantEM's version and commit, the fit,
   the residual, the measured and fitted origins, the plane in px per step and
   px per nm. `--max-residual` refuses, writing nothing. Needs `nimbus[quantem]`
-  (torch), never on the instrument PC. Tested on synthetic and simulated runs
-  only.
+  (torch), never on the instrument PC.
+  - **The background comes off before the centre of mass is measured** (each
+    pattern's median subtracted, pixels under 5 % of its peak zeroed:
+    `--background median`, `--threshold`; for measuring only, the shifted
+    patterns are unaltered). Measured on the whole frame, two 20x20
+    cross-grating runs on the F200 (2026-12-22, ~1000 px frames) gave about half
+    the expected descan and 1.6-5.1 px rms scatter; on a synthetic run with a
+    camera offset, 5 % of it. `--background none` keeps the whole frame.
+  - **`--method brightest`**: the direct beam's brightest spot, refined to a
+    centroid (`--beam-window`), instead of quantEM's centre of mass; quantEM
+    still fits and shifts.
+  - **Every correction is checked**: the direct beam is found by its brightest
+    spot in the raw and corrected patterns, and its spread across the scan
+    printed before and after, with `removed` or `NOT removed` (over 2 px left;
+    exit code 1, the file is still written).
+  - torch's CUDA probe warnings are silenced (pcstem44 has no usable GPU driver).
+
+  Tested on synthetic and simulated runs; the two F200 runs were corrected
+  before these changes.
 
 ### Fixed
 

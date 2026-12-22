@@ -17,7 +17,8 @@ h5py = pytest.importorskip("h5py")
 
 from nimbus.processing import descan  # noqa: E402
 from nimbus.processing.descan import (  # noqa: E402
-    APPENDED_GROUP, CORRECTED_NAME, CUBE_DATA, CUBE_GROUP, DescanError, resolve_archive)
+    APPENDED_GROUP, CORRECTED_NAME, CUBE_DATA, CUBE_GROUP, DescanError, beam_positions,
+    for_measurement, resolve_archive)
 
 R, C, H, W = 6, 7, 48, 48
 SLOPE = ((1.5, -0.3), (-0.2, 0.8))   # d(row)/d(r, c), d(col)/d(r, c), px per step
@@ -28,7 +29,7 @@ def _true(r: int, c: int) -> tuple[float, float]:
 
 
 def make_run(directory: Path, *, untaken: int = 2, complete: bool | None = True,
-             empty_cube: bool = False) -> Path:
+             empty_cube: bool = False, offset: float = 0.0) -> Path:
     """A run directory shaped like a nimbus 4D-STEM archive, with a known descan."""
     directory.mkdir(parents=True, exist_ok=True)
     yy, xx = np.mgrid[0:H, 0:W]
@@ -37,7 +38,8 @@ def make_run(directory: Path, *, untaken: int = 2, complete: bool | None = True,
     for r in range(R):
         for c in range(C):
             cy, cx = _true(r, c)
-            cube[r, c] = np.rint(4000 * np.exp(-((yy - cy) ** 2 + (xx - cx) ** 2) / 18.0))
+            cube[r, c] = np.rint(offset + 4000 * np.exp(-((yy - cy) ** 2 + (xx - cx) ** 2)
+                                                      / 18.0))
     if untaken:
         done[-1, -untaken:] = False
         cube[-1, -untaken:] = 0
@@ -122,6 +124,31 @@ def test_cli_refuses_a_missing_run(tmp_path, capsys):
     assert "refused: no archive" in capsys.readouterr().err
 
 
+def test_the_background_comes_off_for_measuring_only():
+    block = np.full((2, 20, 20), 300.0, np.float32)
+    block[:, 5, 7] += 1000
+    block[1, 15, 15] += 20                               # faint: under 5 % of the peak
+    shown = for_measurement(block)
+    assert shown[0].sum() == 1000 and shown[1, 15, 15] == 0
+    assert np.array_equal(for_measurement(block, "none"), block)
+    assert block[0, 0, 0] == 300                         # the input is not altered
+    with pytest.raises(ValueError, match="background must be"):
+        for_measurement(block, "mean")
+
+
+def test_the_brightest_spot_is_found_and_centred_saturated_or_not():
+    yy, xx = np.mgrid[0:96, 0:96]
+    block = np.full((3, 96, 96), 200.0, np.float32)
+    block[0] += 3000 * (np.hypot(yy - 40.3, xx - 61.7) < 8)            # flat-topped disc
+    block[1] += 3000 * np.exp(-((yy - 70.0) ** 2 + (xx - 20.5) ** 2) / 10)
+    block[1, 5, 5] = 9000                                               # one hot pixel
+    block[2] = 0                                                        # empty
+    found = beam_positions(block)
+    assert np.allclose(found[0], (40.3, 61.7), atol=0.3)
+    assert np.allclose(found[1], (70.0, 20.5), atol=0.3)
+    assert np.isnan(found[2]).all()
+
+
 # --- with quantEM -------------------------------------------------------------
 
 
@@ -163,8 +190,9 @@ def test_new_file_recovers_the_plane_and_centres_every_pattern(tmp_path, quantem
         record = json.loads(h[f"{CUBE_GROUP}/descan_correction/details/record"][()])
         assert h[f"{CUBE_GROUP}/descan_correction"].attrs["NX_class"] == "NXprocess"
     assert record["program"]["name"] == "quantem" and record["fit"] == "plane"
-    assert record["source_sha256"] and record["notes"] == [descan.WRAP_NOTE,
-                                                           descan.BACKGROUND_NOTE]
+    assert record["source_sha256"] and record["notes"] == [descan.WRAP_NOTE]
+    assert record["method"] == "com" and record["background"] == "median"
+    assert record["check"]["verdict"] == "removed" and result.check["after_px"][0] < 0.5
     with h5py.File(run / "acquisition.nxs") as h:          # the raw archive untouched
         assert h[CUBE_DATA].dtype == np.uint16 and APPENDED_GROUP not in h
 
@@ -213,6 +241,38 @@ def test_an_incomplete_or_empty_run_is_refused(tmp_path, quantem):
         descan.correct_descan(make_run(tmp_path / "run-1", complete=False))
     with pytest.raises(DescanError, match="too few"):
         descan.correct_descan(make_run(tmp_path / "run-2", empty_cube=True))
+
+
+def test_background_left_in_is_caught_by_the_check(tmp_path, quantem):
+    run = make_run(tmp_path / "run-1", offset=300.0)
+    bad = descan.correct_descan(run, background="none")
+    assert bad.check["verdict"] == "NOT removed"
+    assert abs(bad.plane["px_per_step"][0]) < 0.5 * SLOPE[0][0]          # under-measured
+    assert descan.BACKGROUND_NOTE in bad.record["notes"]
+    good = descan.correct_descan(run, overwrite=True)
+    assert good.check["verdict"] == "removed"
+    assert np.allclose(good.plane["px_per_step"][0], SLOPE[0][0], atol=0.05)
+
+
+def test_the_brightest_spot_method(tmp_path, quantem):
+    run = make_run(tmp_path / "run-1", offset=300.0)
+    result = descan.correct_descan(run, method="brightest", fit="parabola")
+    assert result.check["verdict"] == "removed" and result.check["independent"] is False
+    assert result.record["background"] is None and result.method == "brightest"
+    with h5py.File(result.output) as h:
+        details = h[f"{CUBE_GROUP}/descan_correction/details"]
+        assert details["beam_before_px"].shape == (R, C, 2)
+        assert details["beam_after_px"].shape == (R, C, 2)
+    assert "brightest spot" in result.summary()
+
+
+def test_cli_exits_1_when_the_descan_is_not_removed(tmp_path, quantem, capsys):
+    from nimbus.tools.correct_descan import main
+
+    run = make_run(tmp_path / "run-1", offset=300.0)
+    assert main([str(run), "--background", "none"]) == 1
+    assert "still moves" in capsys.readouterr().err
+    assert main([str(run), "--overwrite", "--method", "brightest"]) == 0
 
 
 def test_cli_writes_and_prints_the_record(tmp_path, quantem, capsys):
