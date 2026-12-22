@@ -116,7 +116,7 @@ there ends any MDP hold, blanks the beam and refuses exposures until cleared.
 | `catalog/` | ELN/repository deposition. `record.py` (the record and its `instrument:`/`operator:` tags, built from the tree), `backends/base.py` (protocol), `backends/kadi.py` (refuses to update a record another account created), `backends/memory.py`, `config.py` |
 | `tools/` | The `nimbus` CLI. One subcommand per module; see §8 |
 | `companion/` | Optional browser live view over ZMQ for remote operation |
-| `processing/` | Image analysis used to *decide where to point the beam* — particle finding, tilt stacks, `probe_metrics.py` (probe, disc, sharpness, convergence angle; numpy only, each with a confidence), `drift.py` (survey-to-survey shift by low-passed phase correlation, judged by the correlation of the overlap after 2 px smoothing; the best other candidate shift is recorded, and a close one marks the match `ambiguous`, e.g. one period off on a periodic specimen: warned, not refused), `particle_targets.py` (found particles with scan boxes, and their overlay plot), `ed_ring_fit.py` (the reciprocal scale from a gold pattern, behind `nimbus ed-calibration fit`; refuses an ambiguous indexing) and `point_timing.py` (where the time of a LUT 4D-STEM point goes, call by call). Never used to acquire. The arithmetic behind `nimbus verify-targeting` (does the parked beam land where the image says) is the top-level `targeting.py` |
+| `processing/` | Image analysis used to *decide where to point the beam* — particle finding, tilt stacks, `probe_metrics.py` (probe, disc, sharpness, convergence angle; numpy only, each with a confidence), `drift.py` (survey-to-survey shift by low-passed phase correlation, judged by the correlation of the overlap after 2 px smoothing; the best other candidate shift is recorded, and a close one marks the match `ambiguous`, e.g. one period off on a periodic specimen: warned, not refused), `particle_targets.py` (found particles with scan boxes, and their overlay plot), `ed_ring_fit.py` (the reciprocal scale from a gold pattern, behind `nimbus ed-calibration fit`; refuses an ambiguous indexing) `point_timing.py` (where the time of a LUT 4D-STEM point goes, call by call) and `descan.py` (`correct_descan`: a finished 4D-STEM run's descan corrected by quantEM, which does the fitting; nimbus finds the run, feeds it the taken points and archives an `NXprocess` record, as a new file or appended beside the raw cube). Never used to acquire. The arithmetic behind `nimbus verify-targeting` (does the parked beam land where the image says) is the top-level `targeting.py` |
 | `examples/` (repo root, not in the wheel) | **Workflows**: notebooks that put the building blocks in order for a whole session — the loop and the choices visible in cells. Each defaults to `MOCK = True`; `tests/test_examples.py` runs every one on the mock |
 
 ---
@@ -571,7 +571,7 @@ module in `tools/` imported lazily.
 `stage-server`, `login`, `logout`, `preview`, `plot-4d`, `deposit`, `package`,
 `materials`, `camera-lengths`, `ed-calibration`, `import-capture`,
 `verify-targeting`, `probe-currents`, `nbd-session`, `lut-4dstem`, `watchdog`,
-`companion`.
+`correct-descan` (quantEM, after the scan), `companion`.
 
 **The command line is not the main interface and should not become one.** A
 session that finds targets and points the beam has parameters, branching and

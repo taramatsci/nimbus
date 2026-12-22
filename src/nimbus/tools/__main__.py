@@ -63,6 +63,10 @@ COMMANDS: dict[str, tuple[str, str]] = {
         "nimbus.tools.check_points",
         "check a 4D-STEM run's stalled or stale patterns against their neighbours",
     ),
+    "correct-descan": (
+        "nimbus.tools.correct_descan",
+        "correct a 4D-STEM run's descan with quantEM (a new file, or appended)",
+    ),
     "watchdog": (
         "nimbus.runs.watchdog",
         "watch the archive disk and running scans; ask a scan to stop when unsafe",

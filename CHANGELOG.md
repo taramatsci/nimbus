@@ -26,6 +26,38 @@ route has run on the column. The JEOL server is unchanged.
 - `align_nanobeam(route=..., cl3=..., passes=...)`. The summary carries
   `route`, `cl3`, `olf_reference` and `stage_z_um`. Both example notebooks
   have `ROUTE` and `CL3`.
+- **`nimbus correct-descan <run>`** and `nimbus.processing.descan.correct_descan`:
+  the descan of a 4D-STEM run corrected by quantEM, after the scan. quantEM's
+  `CenterOfMassOriginModel` measures each pattern's centre of mass, fits it over
+  the scan (a plane by default, user 2026-12-22; `--fit parabola|bezier_two|constant`)
+  and resamples every pattern so its fitted origin sits at one place. The run is
+  a run id, a run directory or its `acquisition.nxs`. By default a new file,
+  `acquisition_descan_corrected.nxs`, is written beside the archive: a copy with
+  the corrected cube in the raw one's place, so `plot-4d` and quantEM's
+  `read_nxem` read it unchanged. `--append` adds the corrected cube to the
+  archive itself instead, beside the raw cube, which is never changed. Each
+  output carries an `NXprocess` record: quantEM's version and commit, the fit,
+  the residual, the measured and fitted origins, the plane in px per step and
+  px per nm. `--max-residual` refuses, writing nothing. Needs `nimbus[quantem]`
+  (torch), never on the instrument PC.
+  - **The background comes off before the centre of mass is measured** (each
+    pattern's median subtracted, pixels under 5 % of its peak zeroed:
+    `--background median`, `--threshold`; for measuring only, the shifted
+    patterns are unaltered). Measured on the whole frame, two 20x20
+    cross-grating runs on the F200 (2026-12-22, ~1000 px frames) gave about half
+    the expected descan and 1.6-5.1 px rms scatter; on a synthetic run with a
+    camera offset, 5 % of it. `--background none` keeps the whole frame.
+  - **`--method brightest`**: the direct beam's brightest spot, refined to a
+    centroid (`--beam-window`), instead of quantEM's centre of mass; quantEM
+    still fits and shifts.
+  - **Every correction is checked**: the direct beam is found by its brightest
+    spot in the raw and corrected patterns, and its spread across the scan
+    printed before and after, with `removed` or `NOT removed` (over 2 px left;
+    exit code 1, the file is still written).
+  - torch's CUDA probe warnings are silenced (pcstem44 has no usable GPU driver).
+
+  Tested on synthetic and simulated runs; the two F200 runs were corrected
+  before these changes.
 
 ### Changed — SightX is the camera route of a 4D-STEM scan (user decision 2026-12-21)
 

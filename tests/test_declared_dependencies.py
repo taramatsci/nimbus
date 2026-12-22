@@ -48,6 +48,7 @@ DECLARED = {
     "kadi_apy": ("kadi-apy", "catalog"),
     "boto3": ("boto3", "largetier"),
     "quantem": ("quantem", "quantem"),
+    "torch": ("torch", "quantem"),
     "matplotlib": ("matplotlib", "plot"),
     # Agent branch only; listed so a merge does not have to edit this table.
     "mcp": ("mcp", "mcp"),
